@@ -1,0 +1,15 @@
+Build (from Linux or Windows, with Zig 0.11+ as the C compiler; mingw-w64 gcc works the same way):
+  zig cc -target x86_64-windows-gnu -Os -s -municode -Ishim -Wl,--subsystem,windows main.c link.c tunecheck.c tunecpu.c tunegpu.c adlod8.c gputune.c fans.c osd.c update.c gpurgb.c adlx/ADLXHelper/Windows/C/ADLXHelper.c adlx/Platform/Windows/WinAPIs.c app.rc -o Panel.exe \
+      -lgdiplus -ldwmapi -lwinhttp -lsetupapi -lhid -luser32 -lgdi32 -lshell32 -ladvapi32 -lcomdlg32 -lole32
+art/app.ico is the window/tray/exe icon and art/panel_wordmark.png (resource 4) is the header wordmark; both come from
+/workspace/aiocontrol-icon/. art/fonts/Manrope-{Regular,Medium,SemiBold,Bold}.ttf are resources 5-8 (SIL OFL, from /workspace/aiocontrol-icon/fonts/;
+the static files, not the variable font). art/AMDFamily17.bin (resource 2) and art/RyzenSMU.bin (resource 3) are the signed PawnIO
+modules from https://github.com/namazso/PawnIO.Modules/releases/tag/0.2.11 (same files LibreHardwareMonitor ships).
+art/LpcIO.bin (resource 9) is LpcIO.bin from the same 0.2.11 release (sha256 b3896a1c...7eb45e), used by the Fans tab.
+adlx/ is AMD's ADLX SDK "SDK" folder (https://github.com/GPUOpen-LibrariesAndSDKs/ADLX); its licence is adlx/ADLX SDK License Agreement.pdf.
+shim/Windows.h only maps the SDK's "Windows.h" include onto <windows.h> for case-sensitive builds.
+
+Analysis (build.sh, after a clean compile): compile with
+  -Wall -Wextra -Wformat=2 -Wformat-overflow=2 -Wstringop-overflow=4 -Warray-bounds=2,
+run gcc -fanalyzer on every .c (mingw target), and cppcheck --enable=warning,performance,portability
+--inconclusive --check-level=exhaustive. ANALYZE=0 ./build.sh skips that step.

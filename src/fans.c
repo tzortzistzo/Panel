@@ -1,0 +1,1191 @@
+/* fans.c - the Fans tab: monitoring (phase 1) and control of the two confirmed outputs (phase 2).
+ *
+ * Motherboard: the Nuvoton Super I/O hardware monitor (an ASUS ROG STRIX B850-I GAMING WIFI has an NCT6701D,
+ * chip ID 0xD8 revision 0x06; LibreHardwareMonitor SuperIOHardware.cs), reached through the PawnIO driver and
+ * its signed LpcIO module (PawnIO.Modules 0.2.11 LpcIO.bin, embedded as resource 9), the same module and calls
+ * LibreHardwareMonitor uses (PawnIo/LpcIO.cs: ioctl_select_slot, ioctl_find_bars, ioctl_pio_inb/outb,
+ * ioctl_superio_inb/outb). Every access holds LibreHardwareMonitor's ISA bus mutex Global\Access_ISABUS.HTP.Method,
+ * so Fan Control / LibreHardwareMonitor / HWiNFO-style tools that honour it never interleave with us.
+ *
+ * Reading writes only:
+ *  - config mode: 0x87 0x87 to 0x2E (or 0x4E) to enter, 0xAA to exit (Winbond/Nuvoton standard sequence);
+ *  - config register 0x07 (logical device select): ioctl_find_bars selects every logical device to read its base
+ *    address (that is how the LpcIO module learns which ports we may read), then we select 0x0B (hardware monitor);
+ *  - the hardware monitor's own index port (base+5) and its bank-select register 0x4E (base+6), which is how a
+ *    banked register is read on these chips; the bank in use before is put back after each reading.
+ * Config 0x28 (I/O space lock) and 0x30 (activate) are never written; LHM doesn't write them for the NCT6701D either.
+ *
+ * Control (only when "Panel control" is on, only Chassis Fan = channel 0 on the B850-I, and only as LHM's
+ * Nct677X.SetControl does it): mode register 0x102 <- 0 (manual) and PWM command 0x109 <- duty, with both saved
+ * before the first write and written back on release. CPU Fan, Extra Flow Fan and AIO Pump are never written.
+ * Radeon: ADLX manual fan tuning (tunegpu.c: gpuFanSave / gpuFanApply / gpuFanRestore).
+ *
+ * Radeon readings: temperatures and fan RPM from ADLX GPU metrics (tunegpu.c), fan % from ADL's PMLog sensor
+ * ADL_PMLOG_FAN_PERCENTAGE (what LibreHardwareMonitor's AmdGpu.cs, and so Fan Control, shows as the GPU fan). */
+#include <windows.h>
+#include <winioctl.h>
+#include <tlhelp32.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <wchar.h>
+#include <stdarg.h>
+#include "fans.h"
+#include "tune.h"
+
+#define PIO_DEVTYPE   (41394u << 16)
+#define PIO_LOAD      (PIO_DEVTYPE | (0x821u << 2))
+#define PIO_EXECUTE   (PIO_DEVTYPE | (0x841u << 2))
+#define RES_LPCIO     9
+
+/* ---------------------------------------------------------------- PawnIO + LpcIO */
+static HANDLE g_pio = INVALID_HANDLE_VALUE, g_isa;
+static CRITICAL_SECTION g_pioCs;          /* the worker and Copy diagnostics share the module */
+
+static int pioExec(const char *fn, const unsigned long long *in, int nin, unsigned long long *out, int nout)
+{
+    BYTE buf[32 + 8 * 4];
+    unsigned long long o[2] = { 0, 0 };
+    DWORD ret = 0;
+    memset(buf, 0, sizeof buf);
+    lstrcpynA((char *)buf, fn, 32);
+    if (nin) memcpy(buf + 32, in, 8 * nin);
+    BOOL ok = DeviceIoControl(g_pio, PIO_EXECUTE, buf, 32 + 8 * nin, nout ? o : NULL, 8 * nout, &ret, NULL);
+    if (out && nout) memcpy(out, o, 8 * nout);
+    return ok && (int)ret >= 8 * nout;
+}
+
+static int pioOpen(int *state)
+{
+    if (g_pio != INVALID_HANDLE_VALUE) return 1;
+    HRSRC r = FindResourceW(NULL, MAKEINTRESOURCEW(RES_LPCIO), (LPCWSTR)RT_RCDATA);
+    HGLOBAL g = r ? LoadResource(NULL, r) : NULL;
+    const void *bin = g ? LockResource(g) : NULL;
+    DWORD sz = r ? SizeofResource(NULL, r) : 0, ret = 0;
+    if (!bin) { *state = SIO_NO_MODULE; return 0; }
+    HANDLE h = CreateFileW(L"\\\\?\\GLOBALROOT\\Device\\PawnIO", GENERIC_READ | GENERIC_WRITE,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        *state = GetLastError() == ERROR_ACCESS_DENIED ? SIO_NO_ACCESS : SIO_NO_PAWNIO;
+        return 0;
+    }
+    if (!DeviceIoControl(h, PIO_LOAD, (void *)bin, sz, NULL, 0, &ret, NULL)) {
+        CloseHandle(h);
+        *state = SIO_NO_MODULE;
+        return 0;
+    }
+    g_pio = h;
+    return 1;
+}
+
+static int isaLock(DWORD ms)
+{
+    if (!g_isa) g_isa = CreateMutexW(NULL, FALSE, L"Global\\Access_ISABUS.HTP.Method");
+    if (!g_isa) return 1;
+    DWORD w = WaitForSingleObject(g_isa, ms);
+    return w == WAIT_OBJECT_0 || w == WAIT_ABANDONED;
+}
+static void isaUnlock(void) { if (g_isa) ReleaseMutex(g_isa); }
+
+static int portOut(int port, int v) { unsigned long long in[2] = { (unsigned)port, (unsigned)v & 0xFF }; return pioExec("ioctl_pio_outb", in, 2, NULL, 0); }
+static int portIn(int port, int *v) { unsigned long long in[1] = { (unsigned)port }, o[1] = { 0 }; int ok = pioExec("ioctl_pio_inb", in, 1, o, 1); *v = ok ? (int)(o[0] & 0xFF) : -1; return ok; }
+static int cfgIn(int reg) { unsigned long long in[1] = { (unsigned)reg }, o[1] = { 0 }; return pioExec("ioctl_superio_inb", in, 1, o, 1) ? (int)(o[0] & 0xFF) : -1; }
+static int cfgOut(int reg, int v) { unsigned long long in[2] = { (unsigned)reg, (unsigned)v & 0xFF }; return pioExec("ioctl_superio_outb", in, 2, NULL, 0); }
+static int cfgInW(int reg) { int h = cfgIn(reg), l = cfgIn(reg + 1); return h < 0 || l < 0 ? -1 : (h << 8) | l; }
+
+/* ---------------------------------------------------------------- the chip */
+static int g_sio = SIO_WAIT, g_chipId, g_rev, g_slot = -1, g_base, g_baseRaw, g_baseAlt, g_ldnAct = -1, g_lock28 = -1, g_vendor;
+static int g_kind;                        /* 1 NCT6701D, 2 NCT6799D/6798D/6797D/6796D-S (D4 2B, D8 02 ...), 3 other Nuvoton NCT67xx */
+static wchar_t g_chip[32], g_board[64], g_detectLog[1024];
+static int g_bank0 = -1;                  /* bank found before our first read */
+
+/* LHM's map for NCT6701D (Nct677X.cs: else-branch PWM out registers) and Linux nct6775's NCT6775_REG_PWM_READ */
+static const int PWM_OUT_LHM6701[FAN_MAXCH] = { 0x001, 0x003, 0x011, 0x013, 0x015, 0x017, 0x029 };
+static const int PWM_OUT_LINUX[FAN_MAXCH]   = { 0x001, 0x003, 0x011, 0x013, 0x015, 0xA09, 0xB09 };
+static const int FAN_BANK[FAN_MAXCH]        = { 0x100, 0x200, 0x300, 0x800, 0x900, 0xA00, 0xB00 };
+static const int FAN_COUNT[FAN_MAXCH]       = { 0x4B0, 0x4B2, 0x4B4, 0x4B6, 0x4B8, 0x4BA, 0x4CC };   /* 13-bit counts (LHM) */
+static const int FAN_RPM16[FAN_MAXCH]       = { 0x4C0, 0x4C2, 0x4C4, 0x4C6, 0x4C8, 0x4CA, 0x4CE };   /* 16-bit RPM (Linux NCT6779_REG_FAN) */
+
+/* one banked hardware-monitor register: index 0x4E <- bank, index <- reg, read data */
+static int hwm(int addr)
+{
+    int v = -1;
+    if (!portOut(g_base + 5, 0x4E) || !portOut(g_base + 6, (addr >> 8) & 0xFF) ||
+        !portOut(g_base + 5, addr & 0xFF) || !portIn(g_base + 6, &v)) return -1;
+    return v;
+}
+
+static void hwmBegin(void)
+{
+    if (g_bank0 >= 0) return;
+    int v = -1;
+    if (portOut(g_base + 5, 0x4E) && portIn(g_base + 6, &v)) g_bank0 = v;   /* restored as it was */
+}
+
+static void hwmEnd(void)                  /* put the bank back the way the firmware left it */
+{
+    if (g_bank0 < 0) return;
+    portOut(g_base + 5, 0x4E);
+    portOut(g_base + 6, g_bank0);
+}
+
+static void boardName(void)
+{
+    HKEY k;
+    wchar_t m[64] = L"", p[64] = L"";
+    DWORD sz;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"HARDWARE\\DESCRIPTION\\System\\BIOS", 0, KEY_READ, &k) == ERROR_SUCCESS) {
+        sz = sizeof m; RegQueryValueExW(k, L"BaseBoardManufacturer", NULL, NULL, (BYTE *)m, &sz);
+        sz = sizeof p; RegQueryValueExW(k, L"BaseBoardProduct", NULL, NULL, (BYTE *)p, &sz);
+        RegCloseKey(k);
+    }
+    m[63] = p[63] = 0;
+    lstrcpynW(g_board, p[0] ? p : L"Unknown board", 64);
+    (void)m;
+}
+
+static int isB850I(void) { return !lstrcmpiW(g_board, L"ROG STRIX B850-I GAMING WIFI"); }
+
+static void dlog(const wchar_t *fmt, ...)
+{
+    wchar_t t[200];
+    va_list a;
+    va_start(a, fmt);
+    vswprintf(t, 200, fmt, a);
+    va_end(a);
+    if (lstrlenW(g_detectLog) + lstrlenW(t) + 3 < 1024) { lstrcatW(g_detectLog, t); lstrcatW(g_detectLog, L"\r\n"); }
+}
+
+/* LHM LpcIO.cs DetectWinbondFintek, Nuvoton part only, minus its two config writes (0x28 lock, 0x30 activate) */
+static int detect(void)
+{
+    g_detectLog[0] = 0;
+    for (int slot = 0; slot < 2; slot++) {
+        int port = slot ? 0x4E : 0x2E;
+        unsigned long long in[1] = { (unsigned)slot };
+        if (!pioExec("ioctl_select_slot", in, 1, NULL, 0)) { dlog(L"slot %d (0x%02X): select failed", slot, port); continue; }
+        portOut(port, 0x87);
+        portOut(port, 0x87);
+        int id = cfgIn(0x20), rev = cfgIn(0x21);
+        dlog(L"slot %d (0x%02X): chip ID %02X, revision %02X", slot, port, id & 0xFF, rev & 0xFF);
+        if (id < 0 || id == 0x00 || id == 0xFF) { portOut(port, 0xAA); continue; }
+        int kind = 0;
+        const wchar_t *nm = NULL;
+        if (id == 0xD8 && rev == 0x06) { kind = 1; nm = L"Nuvoton NCT6701D"; }
+        else if (id == 0xD8 && rev == 0x02) { kind = 2; nm = L"Nuvoton NCT6799D"; }
+        else if (id == 0xD8 && rev == 0x01) { kind = 2; nm = L"Nuvoton NCT6796D-S"; }
+        else if (id == 0xD4 && rev == 0x2B) { kind = 2; nm = L"Nuvoton NCT6798D"; }
+        else if (id == 0xD4 && rev == 0x51) { kind = 2; nm = L"Nuvoton NCT6797D"; }
+        else if (id >= 0xC5 && id <= 0xD8) { kind = 3; nm = L"Nuvoton NCT67xx"; }
+        if (!kind) { dlog(L"  not a Nuvoton NCT67xx hardware monitor"); portOut(port, 0xAA); continue; }
+        if (!pioExec("ioctl_find_bars", NULL, 0, NULL, 0)) dlog(L"  ioctl_find_bars failed");
+        cfgOut(0x07, 0x0B);                                   /* logical device 0x0B: hardware monitor */
+        g_ldnAct = cfgIn(0x30);
+        int a = cfgInW(0x60);
+        Sleep(1);
+        int v = cfgInW(0x60);
+        int alt = cfgInW(0x64);
+        Sleep(1);
+        int altv = cfgInW(0x64);
+        g_lock28 = cfgIn(0x28);
+        portOut(port, 0xAA);
+        dlog(L"  LDN 0x0B: active (0x30) = %02X, base 0x60/61 = %04X (again %04X), alternate 0x64/65 = %04X, config 0x28 = %02X",
+             g_ldnAct & 0xFF, a & 0xFFFF, v & 0xFFFF, alt & 0xFFFF, g_lock28 & 0xFF);
+        if (a != v || a < 0) { dlog(L"  base address verification failed"); continue; }
+        int base = a & 0xFFF8;                                /* the low 3 bits are not part of it (Linux masks them) */
+        if (base < 0x100 && kind == 1 && alt == altv && alt > 0) base = alt & 0xFFF8;   /* the D8 family may use 0x64/65 (LHM) */
+        g_chipId = id; g_rev = rev; g_slot = slot; g_baseRaw = a; g_baseAlt = alt; g_base = base; g_kind = kind;
+        lstrcpynW(g_chip, nm, 32);
+        if (base < 0x100 || base > 0xFFF0) { dlog(L"  invalid base address %04X", base); return SIO_UNKNOWN; }
+        int dummy;
+        if (!portIn(base + 5, &dummy)) {
+            dlog(L"  PawnIO refused port %04X: the BAR the LpcIO module found does not cover it (raw base %04X)", base + 5, a);
+            return SIO_DENIED;
+        }
+        hwmBegin();
+        int vh = hwm(0x804F), vl = hwm(0x004F);
+        g_vendor = (vh << 8) | vl;
+        dlog(L"  hardware monitor at %04X, bank before %d, vendor ID %04X (Nuvoton is 5CA3)", base, g_bank0, g_vendor & 0xFFFF);
+        hwmEnd();
+        if (kind != 1 && g_vendor != 0x5CA3) return SIO_BADVENDOR;
+        return SIO_OK;
+    }
+    return SIO_NOT_FOUND;
+}
+
+static float t6701(int raw)                /* LHM DecodeNct6701Temperature */
+{
+    if (raw < 0 || raw == 0x00 || raw == 0xA0 || (raw >= 0x7E && raw <= 0x80)) return NAN;
+    return (float)(signed char)raw;
+}
+
+static float tAlt(int raw)                 /* LHM alternate registers: signed byte, 0 or > 125 discarded */
+{
+    if (raw < 0) return NAN;
+    int t = (signed char)raw;
+    return t <= 0 || t > 125 ? NAN : (float)t;
+}
+
+/* ---------------------------------------------------------------- ADL PMLog (fan %), read-only */
+#define ADL_MAX_PATH 256
+typedef void *(__stdcall *ADL_MALLOC)(int);
+typedef struct {
+    int iSize, iAdapterIndex;
+    char strUDID[ADL_MAX_PATH];
+    int iBusNumber, iDeviceNumber, iFunctionNumber, iVendorID;
+    char strAdapterName[ADL_MAX_PATH], strDisplayName[ADL_MAX_PATH];
+    int iPresent, iExist;
+    char strDriverPath[ADL_MAX_PATH], strDriverPathExt[ADL_MAX_PATH], strPNPString[ADL_MAX_PATH];
+    int iOSDisplayIndex, iInfoMask, iInfoValue;
+} AdlInfoX2;
+typedef struct { int supported, value; } AdlSensor;
+typedef struct { int size; AdlSensor sensors[256]; } AdlPmLog;
+enum { PM_EDGE = 8, PM_MEM = 9, PM_FAN_RPM = 14, PM_FAN_PCT = 15, PM_HOTSPOT = 27 };
+typedef int (*PFN_Create)(ADL_MALLOC, int, void **);
+typedef int (*PFN_InfoX4)(void *, int, int *, AdlInfoX2 **);
+typedef int (*PFN_PmLog)(void *, int, AdlPmLog *);
+static PFN_PmLog pPmLog;
+static void *g_adl;
+static int g_adlAdapter = -1, g_adlTried;
+static AdlPmLog g_pm;
+static int g_pmOk;
+
+static void *__stdcall adlAlloc(int n) { return malloc(n); }
+
+static void adlInit(void)
+{
+    if (g_adlTried) return;
+    g_adlTried = 1;
+    HMODULE dll = LoadLibraryExW(L"atiadlxx.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!dll) return;
+    PFN_Create cr = (PFN_Create)(void *)GetProcAddress(dll, "ADL2_Main_Control_Create");
+    PFN_InfoX4 info = (PFN_InfoX4)(void *)GetProcAddress(dll, "ADL2_Adapter_AdapterInfoX4_Get");
+    pPmLog = (PFN_PmLog)(void *)GetProcAddress(dll, "ADL2_New_QueryPMLogData_Get");
+    if (!cr || !info || !pPmLog || cr(adlAlloc, 1, &g_adl) != 0) { pPmLog = NULL; return; }
+    int n = 0;
+    AdlInfoX2 *a = NULL;
+    if (info(g_adl, -1, &n, &a) != 0 || !a) { pPmLog = NULL; return; }
+    for (int i = 0; i < n && g_adlAdapter < 0; i++) {
+        if (!strstr(a[i].strPNPString, "VEN_1002") || !a[i].iPresent) continue;
+        memset(&g_pm, 0, sizeof g_pm);
+        g_pm.size = sizeof g_pm;
+        if (pPmLog(g_adl, a[i].iAdapterIndex, &g_pm) == 0 && g_pm.sensors[PM_FAN_RPM].supported) g_adlAdapter = a[i].iAdapterIndex;
+    }
+    free(a);
+}
+
+static void adlRead(void)
+{
+    adlInit();
+    g_pmOk = 0;
+    if (!pPmLog || g_adlAdapter < 0) return;
+    memset(&g_pm, 0, sizeof g_pm);
+    g_pm.size = sizeof g_pm;
+    g_pmOk = pPmLog(g_adl, g_adlAdapter, &g_pm) == 0;
+}
+
+/* ---------------------------------------------------------------- shared view */
+static CRITICAL_SECTION g_cs;
+static FanView g_next, g_view;
+static GpuFanInfo g_gpu;
+static HWND g_notify;
+static UINT g_msg;
+
+/* ---------------------------------------------------------------- other fan software */
+enum { PR_FANCONTROL = 1, PR_ARMOURY = 2, PR_GCC = 4, PR_ICUE = 8 };
+static int procScan(void)
+{
+    static const struct { const wchar_t *exe; int f; } P[] = {
+        { L"FanControl.exe", PR_FANCONTROL },
+        { L"ArmouryCrate.exe", PR_ARMOURY }, { L"ArmouryCrate.Service.exe", PR_ARMOURY }, { L"AsusFanControlService.exe", PR_ARMOURY },
+        { L"GCC.exe", PR_GCC }, { L"GigabyteControlCenter.exe", PR_GCC }, { L"GCCService.exe", PR_GCC },
+        { L"iCUE.exe", PR_ICUE },
+    };
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return 0;
+    PROCESSENTRY32W pe;
+    memset(&pe, 0, sizeof pe);
+    pe.dwSize = sizeof pe;
+    int found = 0;
+    for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe))
+        for (unsigned i = 0; i < sizeof P / sizeof P[0]; i++) if (!lstrcmpiW(pe.szExeFile, P[i].exe)) found |= P[i].f;
+    CloseHandle(snap);
+    return found;
+}
+
+/* ---------------------------------------------------------------- NVMe temperatures (read-only)
+ * IOCTL_STORAGE_QUERY_PROPERTY: StorageDeviceTemperatureProperty (Windows 10+), else the NVMe SMART / health
+ * log page 02h through StorageDeviceProtocolSpecificProperty (what LibreHardwareMonitor's WindowsNVMeSmart does). */
+typedef struct { int disk; wchar_t letter; wchar_t model[48]; HANDLE h; float t; ULONGLONG at; } Ssd;
+static Ssd g_ssd[FAN_MAXSSD];
+static int g_nssd;
+
+static int ssdScan(void)                        /* returns 1 if a drive is new (no reading yet) */
+{
+    Ssd old[FAN_MAXSSD];                        /* the last readings carry over to the same disk after a rescan */
+    int nold = g_nssd;
+    memcpy(old, g_ssd, sizeof old);
+    for (int i = 0; i < g_nssd; i++) if (g_ssd[i].h != INVALID_HANDLE_VALUE) CloseHandle(g_ssd[i].h);
+    g_nssd = 0;
+    int seen[64] = { 0 };
+    for (wchar_t L = 'C'; L <= 'Z' && g_nssd < FAN_MAXSSD; L++) {
+        wchar_t root[4] = { L, ':', '\\', 0 }, vol[8] = { '\\', '\\', '.', '\\', L, ':', 0 };
+        if (GetDriveTypeW(root) != DRIVE_FIXED) continue;
+        HANDLE h = CreateFileW(vol, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        STORAGE_DEVICE_NUMBER dn;
+        DWORD ret = 0;
+        BOOL ok = DeviceIoControl(h, IOCTL_STORAGE_GET_DEVICE_NUMBER, NULL, 0, &dn, sizeof dn, &ret, NULL);
+        CloseHandle(h);
+        if (!ok || dn.DeviceType != FILE_DEVICE_DISK || dn.DeviceNumber >= 64 || seen[dn.DeviceNumber]) continue;
+        seen[dn.DeviceNumber] = 1;
+        wchar_t pd[32];
+        swprintf(pd, 32, L"\\\\.\\PhysicalDrive%lu", dn.DeviceNumber);
+        h = CreateFileW(pd, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        if (h == INVALID_HANDLE_VALUE) h = CreateFileW(pd, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        STORAGE_PROPERTY_QUERY q;
+        memset(&q, 0, sizeof q);
+        q.PropertyId = StorageDeviceProperty;
+        q.QueryType = PropertyStandardQuery;
+        BYTE buf[1024];
+        memset(buf, 0, sizeof buf);
+        if (!DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, &q, sizeof q, buf, sizeof buf, &ret, NULL)) { CloseHandle(h); continue; }
+        buf[sizeof buf - 1] = 0;                       /* the product id string below must end inside buf */
+        STORAGE_DEVICE_DESCRIPTOR *d = (STORAGE_DEVICE_DESCRIPTOR *)buf;
+        if (d->BusType != BusTypeNvme) { CloseHandle(h); continue; }
+        Ssd *s = &g_ssd[g_nssd++];
+        memset(s, 0, sizeof *s);
+        s->h = h; s->disk = (int)dn.DeviceNumber; s->letter = L; s->t = NAN;
+        char m[48] = "";
+        if (d->ProductIdOffset && d->ProductIdOffset < sizeof buf) lstrcpynA(m, (char *)buf + d->ProductIdOffset, 48);
+        for (int k = lstrlenA(m) - 1; k >= 0 && m[k] == ' '; k--) m[k] = 0;
+        MultiByteToWideChar(CP_ACP, 0, m, -1, s->model, 48);
+    }
+    int fresh = 0;
+    for (int i = 0; i < g_nssd; i++) {
+        int k = 0;
+        while (k < nold && old[k].disk != g_ssd[i].disk) k++;
+        if (k < nold && old[k].at) { g_ssd[i].t = old[k].t; g_ssd[i].at = old[k].at; }
+        else fresh = 1;
+    }
+    return fresh;
+}
+
+static float ssdTemp(HANDLE h)
+{
+    BYTE buf[1024];
+    DWORD ret = 0;
+    STORAGE_PROPERTY_QUERY q;
+    memset(&q, 0, sizeof q);
+    q.PropertyId = StorageDeviceTemperatureProperty;
+    q.QueryType = PropertyStandardQuery;
+    memset(buf, 0, sizeof buf);
+    if (DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, &q, sizeof q, buf, sizeof buf, &ret, NULL) &&
+        ret >= sizeof(STORAGE_TEMPERATURE_DATA_DESCRIPTOR)) {
+        STORAGE_TEMPERATURE_DATA_DESCRIPTOR *t = (STORAGE_TEMPERATURE_DATA_DESCRIPTOR *)buf;
+        if (t->InfoCount > 0) return (float)t->TemperatureInfo[0].Temperature;      /* index 0: the composite */
+    }
+    /* the NVMe health log: bytes 1..2 = composite temperature in kelvin */
+    DWORD len = FIELD_OFFSET(STORAGE_PROPERTY_QUERY, AdditionalParameters) + sizeof(STORAGE_PROTOCOL_SPECIFIC_DATA) + 512;
+    memset(buf, 0, sizeof buf);
+    STORAGE_PROPERTY_QUERY *pq = (STORAGE_PROPERTY_QUERY *)buf;
+    STORAGE_PROTOCOL_SPECIFIC_DATA *pd = (STORAGE_PROTOCOL_SPECIFIC_DATA *)pq->AdditionalParameters;
+    pq->PropertyId = StorageDeviceProtocolSpecificProperty;
+    pq->QueryType = PropertyStandardQuery;
+    pd->ProtocolType = ProtocolTypeNvme;
+    pd->DataType = NVMeDataTypeLogPage;
+    pd->ProtocolDataRequestValue = 2;                 /* NVME_LOG_PAGE_HEALTH_INFO */
+    pd->ProtocolDataOffset = sizeof(STORAGE_PROTOCOL_SPECIFIC_DATA);
+    pd->ProtocolDataLength = 512;
+    if (!DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, buf, len, buf, len, &ret, NULL)) return NAN;
+    STORAGE_PROTOCOL_DATA_DESCRIPTOR *dd = (STORAGE_PROTOCOL_DATA_DESCRIPTOR *)buf;
+    BYTE *log = (BYTE *)&dd->ProtocolSpecificData + dd->ProtocolSpecificData.ProtocolDataOffset;
+    if (dd->ProtocolSpecificData.ProtocolDataLength < 3 || log + 3 > buf + sizeof buf) return NAN;
+    int k = log[1] | (log[2] << 8);
+    return k > 0 ? (float)(k - 273) : NAN;
+}
+
+static int plausible(float t)                  /* no probe / not wired: hidden and never used by a curve */
+{
+    if (isnan(t) || t <= -40 || t >= 125) return 0;
+    int r = (int)lroundf(t);
+    return r != -61 && r != -55 && r != 127;
+}
+
+/* UI hold: a value that has been valid stays on the Sensors list (and srcHold) for 30 s through a missed
+ * read; curves see src[] as NAN once it is older than 6 s, then the failsafe's own 3 s run (100% after ~9 s lost).
+ * A sensor that has never been valid (T-Sensor at -61) is never shown. */
+#define HOLD_UI   30000ull
+#define HOLD_CURVE 6000ull                      /* a value counts for the curves 6 s after its last good read */
+static float g_holdT[FSRC_N];
+static ULONGLONG g_holdAt[FSRC_N];
+static float g_senHoldT[FAN_MAXSEN];
+static ULONGLONG g_senHoldAt[FAN_MAXSEN];
+static wchar_t g_senHoldName[FAN_MAXSEN][40];
+static int g_senHoldN;
+static int g_holdChRpm[FAN_MAXCH], g_holdChPwm[FAN_MAXCH], g_holdChMode[FAN_MAXCH];
+static ULONGLONG g_holdChAt[FAN_MAXCH];
+static int g_holdGpuRpm = -1, g_holdGpuPct = -1;
+static ULONGLONG g_holdGpuAt;
+
+static void holdSrc(int i, float t, ULONGLONG now, FanView *v)
+{
+    if (plausible(t)) { g_holdT[i] = t; g_holdAt[i] = now; }
+    int fresh = g_holdAt[i] && now - g_holdAt[i] <= HOLD_CURVE;
+    v->src[i] = fresh ? g_holdT[i] : NAN;                       /* curves / failsafe: lost after 6 s */
+    v->srcHold[i] = g_holdAt[i] ? g_holdT[i] : NAN;
+    v->srcShow[i] = g_holdAt[i] && now - g_holdAt[i] <= HOLD_UI; /* Sensors row: last value for 30 s */
+}
+
+static void addSen(FanView *v, const wchar_t *name, float t)
+{
+    if (v->nsen >= FAN_MAXSEN || !plausible(t)) return;
+    lstrcpynW(v->sen[v->nsen].name, name, 40);
+    v->sen[v->nsen].t = t;
+    v->nsen++;
+}
+
+/* LHM Nct677X.cs for NCT6701D, "CPU" = index 22 (PECI_1_CAL): its own register 0x4F5 first; when that is not
+ * valid, any source-selected register whose source byte is PECI_1_CAL (29) supplies it, as LHM's loop does. */
+static float cpu6701(void)
+{
+    float t = t6701(hwm(0x4F5));
+    if (!isnan(t)) return t;
+    static const int sel[][2] = { { 0x073, 0x100 }, { 0x027, 0x621 }, { 0x672, 0xC27 }, { 0x674, 0xC28 }, { 0x676, 0xC29 },
+                                  { 0x678, 0xC2A }, { 0x67A, 0xC2B }, { 0x150, 0x622 }, { 0x670, 0xC26 }, { 0x07B, 0x900 } };
+    for (unsigned i = 0; i < sizeof sel / sizeof sel[0]; i++) {
+        if (hwm(sel[i][1]) != 29) continue;
+        t = t6701(hwm(sel[i][0]));
+        if (!isnan(t)) return t;
+    }
+    return NAN;
+}
+
+static int g_ch0Cmd = -1;                      /* channel 0 PWM command register 0x109, read every second */
+
+static int readBoard(FanView *v)
+{
+    static const wchar_t *b850i[FAN_MAXCH] = { L"Chassis Fan", L"CPU Fan", NULL, NULL, NULL, L"Extra Flow Fan", L"AIO Pump" };
+    v->nch = FAN_MAXCH;
+    v->src[FSRC_MB] = NAN;
+    for (int i = 0; i < FAN_MAXCH; i++) {
+        FanCh *c = &v->ch[i];
+        c->rpm = c->pwm = c->mode = -1;
+        c->shown = isB850I() ? b850i[i] != NULL : 1;
+        if (isB850I() && b850i[i]) lstrcpyW(c->name, b850i[i]);
+        else wsprintfW(c->name, L"Fan #%d", i + 1);
+    }
+    if (g_sio != SIO_OK) return 1;
+    if (!isaLock(10)) return 0;                                /* someone else is on the bus: skip this second */
+    EnterCriticalSection(&g_pioCs);
+    hwmBegin();
+    for (int i = 0; i < FAN_MAXCH; i++) {
+        FanCh *c = &v->ch[i];
+        int hi = hwm(FAN_COUNT[i]), lo = hwm(FAN_COUNT[i] + 1);
+        if (hi >= 0 && lo >= 0) {
+            int count = (hi << 5) | (lo & 0x1F);
+            c->rpm = count >= 0x1FFF ? 0 : count >= 0x15 ? (int)(1.35e6 / count + 0.5) : -1;
+        }
+        c->pwm = hwm(g_kind == 1 ? PWM_OUT_LHM6701[i] : PWM_OUT_LINUX[i]);
+        int m = hwm(FAN_BANK[i] + 2);
+        c->mode = m < 0 ? -1 : (m >> 4) & 0x0F;
+    }
+    g_ch0Cmd = hwm(FAN_BANK[0] + 9);
+    if (g_kind == 1 && isB850I()) {                            /* LHM: CPU = index 22, Motherboard = SYSTIN, T-Sensor = AUXTIN3 */
+        float mb = t6701(hwm(0x490));
+        addSen(v, L"CPU (motherboard)", cpu6701());
+        addSen(v, L"Motherboard", mb);
+        addSen(v, L"T-Sensor", t6701(hwm(0x495)));
+        if (plausible(mb)) v->src[FSRC_MB] = mb;
+    } else if (g_kind == 1) {
+        float mb = t6701(hwm(0x490));
+        addSen(v, L"SYSTIN", mb);
+        addSen(v, L"CPUTIN", t6701(hwm(0x491)));
+        addSen(v, L"AUXTIN3", t6701(hwm(0x495)));
+        if (plausible(mb)) v->src[FSRC_MB] = mb;
+    } else {
+        float mb = tAlt(hwm(0x490));
+        addSen(v, L"SYSTIN", mb);
+        addSen(v, L"CPUTIN", tAlt(hwm(0x491)));
+        addSen(v, L"AUXTIN0", tAlt(hwm(0x492)));
+        addSen(v, L"AUXTIN1", tAlt(hwm(0x493)));
+        if (plausible(mb)) v->src[FSRC_MB] = mb;
+    }
+    hwmEnd();
+    LeaveCriticalSection(&g_pioCs);
+    isaUnlock();
+    return 1;
+}
+
+/* ================================================================ control (phase 2)
+ * Chassis Fan = NCT6701D channel 0, exactly as LibreHardwareMonitor's Nct677X.SetControl does for this chip:
+ *   before the first write: read and keep the mode register 0x102 and the PWM command register 0x109;
+ *   take:    0x102 <- 0x00 (manual), 0x109 <- PWM (0..255);
+ *   restore: 0x102 <- saved mode, 0x109 <- saved command.
+ * Each write is a banked write (index 0x4E <- 0x01, index <- 0x02 / 0x09, data <- value) inside the ISA bus mutex,
+ * through PawnIO LpcIO ioctl_pio_outb. LHM writes no Super I/O config register for this (its I/O-space unlock
+ * is skipped for the NCT6701D), so neither do we. The other headers are never written. */
+#define REG_MODE0 0x102
+#define REG_CMD0  0x109
+#define MARK_MAGIC 0x464E4150u                  /* "PANF" */
+typedef struct { unsigned magic; int ch0, mode, cmd, gpu; GpuFanSave g; } FanMarker;
+
+static CRITICAL_SECTION g_ctlCs;
+static FanCfg g_cfg;
+static volatile LONG g_halt;
+static ULONGLONG g_delayUntil;
+static int g_delayArm;                          /* started with --tray: arm the delay on the first loop */
+static float g_extCpu = NAN, g_extCool = NAN;
+static ULONGLONG g_extAt;
+typedef struct { int taken, saved, lastPct, lastPwm, heldOk; float held; ULONGLONG pendSince, failSince, wroteAt; } Ctl;
+static volatile LONG g_gpuNudge;
+void fanNudgeGpu(void) { InterlockedExchange(&g_gpuNudge, 1); }
+static Ctl g_c[FAN_NT];
+static int g_mode0 = -1, g_cmd0 = -1;           /* channel 0 as found before Panel's first write */
+static GpuFanSave g_gsave;
+static FanMarker g_pend;                        /* left over from a run that was killed: restore it first */
+static int g_procs;
+static volatile LONG g_man[FAN_NT] = { -1, -1 };   /* manual override, never saved */
+#define MANUAL_LIMIT 80.0f                      /* above this the curve takes over again */
+
+static void hwmW(int addr, int v)
+{
+    portOut(g_base + 5, 0x4E);
+    portOut(g_base + 6, (addr >> 8) & 0xFF);
+    portOut(g_base + 5, addr & 0xFF);
+    portOut(g_base + 6, v & 0xFF);
+}
+
+static int ch0Write(int mode, int cmd, DWORD wait)
+{
+    if (g_sio != SIO_OK || !isaLock(wait)) return 0;
+    EnterCriticalSection(&g_pioCs);
+    hwmBegin();
+    hwmW(REG_MODE0, mode);
+    hwmW(REG_CMD0, cmd);
+    int rb = hwm(REG_MODE0), ok = rb >= 0 && (rb & 0xF0) == (mode & 0xF0);   /* the mode bits took */
+    hwmEnd();
+    LeaveCriticalSection(&g_pioCs);
+    isaUnlock();
+    return ok;
+}
+
+static int ch0Save(void)
+{
+    if (g_sio != SIO_OK || !isaLock(200)) return 0;
+    EnterCriticalSection(&g_pioCs);
+    hwmBegin();
+    g_mode0 = hwm(REG_MODE0);
+    g_cmd0 = hwm(REG_CMD0);
+    hwmEnd();
+    LeaveCriticalSection(&g_pioCs);
+    isaUnlock();
+    return g_mode0 >= 0 && g_cmd0 >= 0;
+}
+
+static void markerWrite(void)
+{
+    FanMarker m;
+    memset(&m, 0, sizeof m);
+    m.magic = MARK_MAGIC;
+    m.ch0 = g_c[FT_CHASSIS].saved; m.mode = g_mode0; m.cmd = g_cmd0;
+    m.gpu = g_c[FT_GPU].saved; m.g = g_gsave;
+    HKEY k;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\TitanControl", 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) != ERROR_SUCCESS) return;
+    if (m.ch0 || m.gpu) RegSetValueExW(k, L"FanRestore", 0, REG_BINARY, (const BYTE *)&m, sizeof m);
+    else RegDeleteValueW(k, L"FanRestore");
+    RegCloseKey(k);
+}
+
+static void markerRead(void)
+{
+    HKEY k;
+    DWORD sz = sizeof g_pend, type = 0;
+    memset(&g_pend, 0, sizeof g_pend);
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\TitanControl", 0, KEY_READ, &k) != ERROR_SUCCESS) return;
+    if (RegQueryValueExW(k, L"FanRestore", NULL, &type, (BYTE *)&g_pend, &sz) != ERROR_SUCCESS || type != REG_BINARY ||
+        sz != sizeof g_pend || g_pend.magic != MARK_MAGIC) memset(&g_pend, 0, sizeof g_pend);
+    RegCloseKey(k);
+}
+
+static void releaseOne(int t, DWORD wait)
+{
+    Ctl *c = &g_c[t];
+    int ok = 1;
+    if (c->saved) ok = t == FT_CHASSIS ? ch0Write(g_mode0, g_cmd0, wait) : gpuFanRestore(&g_gsave);
+    if (ok) memset(c, 0, sizeof *c);
+    else c->taken = 0;                          /* keep what to restore: tried again next second, or at the next start */
+    markerWrite();
+}
+
+static int evalCurve(const FanCurve *f, float t)
+{
+    const Curve *c = &f->cv;
+    int n = c->n < 1 ? 1 : c->n;
+    if (t <= c->x[0]) return c->y[0];
+    if (t > c->x[n - 1]) return 100;
+    for (int i = 1; i < n; i++)
+        if (t <= c->x[i]) {
+            float a = (t - c->x[i - 1]) / (float)(c->x[i] - c->x[i - 1]);
+            return (int)lroundf(c->y[i - 1] + a * (c->y[i] - c->y[i - 1]));
+        }
+    return c->y[n - 1];
+}
+
+/* a sensor that is gone (or a mix with one of its sensors gone) is a failure: the fan goes to 100% after 3 s */
+static float curveInput(const FanView *v, const FanCurve *f)
+{
+    if (f->mix == FMIX_ONE) return f->src >= 0 && f->src < FSRC_N ? v->src[f->src] : NAN;
+    float mx = -1000, sum = 0;
+    int n = 0;
+    for (int i = 0; i < FSRC_N; i++) {
+        if (!(f->mask & (1u << i))) continue;
+        if (isnan(v->src[i])) return NAN;
+        if (v->src[i] > mx) mx = v->src[i];
+        sum += v->src[i];
+        n++;
+    }
+    if (!n) return NAN;
+    return f->mix == FMIX_MAX ? mx : sum / n;
+}
+
+static void control(FanView *v, const GpuFanInfo *gi, ULONGLONG now)
+{
+    EnterCriticalSection(&g_ctlCs);
+    FanCfg cfg = g_cfg;
+    v->canCtl[FT_CHASSIS] = g_sio == SIO_OK && g_kind == 1 && isB850I();
+    v->canCtl[FT_GPU] = gi->ok && gi->mft;
+
+    /* a killed run left a fan on Panel's value: put it back first */
+    if (g_pend.ch0 && v->canCtl[FT_CHASSIS]) { if (ch0Write(g_pend.mode, g_pend.cmd, 200)) g_pend.ch0 = 0; }
+    if (g_pend.gpu && v->canCtl[FT_GPU]) { if (gpuFanRestore(&g_pend.g)) g_pend.gpu = 0; }
+    if (g_pend.magic && !g_pend.ch0 && !g_pend.gpu) { g_pend.magic = 0; markerWrite(); }
+
+    if (g_delayArm) { g_delayArm = 0; g_delayUntil = now + (ULONGLONG)cfg.delay * 1000; }
+    v->waitS = now < g_delayUntil ? (int)((g_delayUntil - now + 999) / 1000) : 0;
+    int fc = (g_procs & PR_FANCONTROL) != 0;
+
+    for (int t = 0; t < FAN_NT; t++) {
+        Ctl *c = &g_c[t];
+        const FanCurve *f = &cfg.c[t];
+        int st;
+        if (!cfg.master || !cfg.en[t] || g_halt) st = FCTL_OFF;
+        else if (!v->canCtl[t]) st = FCTL_NA;
+        else if (fc) st = FCTL_BLOCKED;
+        else if (now < g_delayUntil) st = FCTL_WAIT;
+        else if (t == FT_CHASSIS ? g_pend.ch0 : g_pend.gpu) st = FCTL_WAIT;
+        else st = FCTL_ON;
+        v->outPct[t] = -1;
+        v->inT[t] = NAN;
+        v->manual[t] = -1;
+        if (st != FCTL_ON) { if (c->taken || c->saved) releaseOne(t, 200); InterlockedExchange(&g_man[t], -1); v->ctl[t] = st; continue; }
+
+        float in = curveInput(v, f);
+        int pct;
+        if (isnan(in)) {
+            if (!c->taken) { v->ctl[t] = FCTL_WAIT; continue; }          /* not taken yet: wait for the sensor */
+            if (!c->failSince) c->failSince = now;
+            if (now - c->failSince > 3000) { pct = 100; st = FCTL_SAFE; }
+            else pct = c->lastPct;
+        } else {
+            c->failSince = 0;
+            if (!c->heldOk) { c->held = in; c->heldOk = 1; c->pendSince = 0; }
+            else if (fabsf(in - c->held) >= (float)f->hyst && fabsf(in - c->held) > 0.05f) {
+                if (!c->pendSince) c->pendSince = now;
+                if (now - c->pendSince >= (ULONGLONG)f->resp * 1000) { c->held = in; c->pendSince = 0; }
+            } else c->pendSince = 0;
+            pct = evalCurve(f, c->held);
+            if (pct > f->maxSpd) pct = f->maxSpd;
+            v->inT[t] = c->held;
+            if (g_man[t] >= 0 && in > MANUAL_LIMIT) InterlockedExchange(&g_man[t], -1);
+            if (g_man[t] >= 0) {
+                /* the GPU fans can only be set faster than their curve by hand, never slower */
+                int m = (int)g_man[t];
+                pct = t == FT_GPU && m < pct ? pct : m;
+                v->manual[t] = m;
+            }
+        }
+        if (pct < 0) pct = 0;
+        if (pct > 100) pct = 100;
+        if (t == FT_GPU && v->gMax > v->gMin) { if (pct < v->gMin) pct = v->gMin; if (pct > v->gMax) pct = v->gMax; }
+
+        int ok = 1;
+        if (t == FT_CHASSIS) {
+            if (!c->saved) { if (!ch0Save()) ok = 0; else { c->saved = 1; markerWrite(); } }
+            int pwm = (pct * 255 + 50) / 100;
+            int drift = c->taken && now - c->wroteAt > 2000 && (v->ch[0].mode > 0 || (g_ch0Cmd >= 0 && g_ch0Cmd != c->lastPwm));
+            if (ok && (!c->taken || pwm != c->lastPwm || drift)) {
+                ok = ch0Write(0x00, pwm, 50);
+                if (ok) { c->taken = 1; c->lastPwm = pwm; c->wroteAt = now; }
+            }
+        } else {
+            /* the GPU writes never wait for ADLX either: busy = try again next second, nothing changes meanwhile */
+            int busy = 0;
+            if (!c->saved) {
+                int r = gpuFanSaveTry(&g_gsave);
+                if (r < 0) busy = 1;
+                else if (!r) ok = 0;
+                else { c->saved = 1; markerWrite(); }
+            }
+            int drift = c->taken && g_gpuNudge;   /* after a GPU tab write */
+            if (c->taken && gi->nst && now - c->wroteAt > 4000)
+                for (int i = 0; i < gi->nst; i++) if (abs(gi->stSpd[i] - c->lastPct) > 1) drift = 1;
+            if (ok && !busy && (!c->taken || pct != c->lastPct || drift)) {
+                int r = gpuFanApplyTry(&g_gsave, pct);
+                if (r < 0) busy = 1;
+                else { ok = r; if (ok) { c->taken = 1; c->wroteAt = now; InterlockedExchange(&g_gpuNudge, 0); } }
+            }
+            if (busy) {                                   /* keep the last state; this tick wrote nothing */
+                v->outPct[t] = c->taken ? c->lastPct : -1;
+                v->ctl[t] = c->taken ? st : FCTL_WAIT;
+                continue;
+            }
+        }
+        if (ok) c->lastPct = pct;
+        v->outPct[t] = c->taken ? c->lastPct : -1;
+        v->ctl[t] = ok ? st : FCTL_ERR;
+    }
+
+    /* the Tune Checker's "Fans" row: read back what the hardware has now */
+    int any = 0;
+    wchar_t why[120] = L"";
+    for (int t = 0; t < FAN_NT; t++) if (g_c[t].taken) any = 1;
+    if (!any) { v->chkSt = 0; lstrcpyW(v->chk, L"BIOS / driver"); }
+    else {
+        Ctl *c = &g_c[FT_CHASSIS];
+        if (c->taken && now - c->wroteAt > 2000) {
+            if (v->ch[0].mode > 0) swprintf(why, 120, L"Chassis Fan: %ls mode, not manual", fanModeName(v->ch[0].mode));
+            else if (v->ch[0].pwm >= 0 && abs(v->ch[0].pwm - c->lastPwm) > 1) swprintf(why, 120, L"Chassis Fan: PWM %d, Panel wrote %d", v->ch[0].pwm, c->lastPwm);
+        }
+        c = &g_c[FT_GPU];
+        if (!why[0] && c->taken && gi->nst && now - c->wroteAt > 4000) {
+            for (int i = 0; i < gi->nst && !why[0]; i++)
+                if (abs(gi->stSpd[i] - c->lastPct) > 1) swprintf(why, 120, L"GPU: driver curve at %d%%, Panel set %d%%", gi->stSpd[i], c->lastPct);
+            if (!why[0] && g_gsave.zeroSup && gi->zeroOn) lstrcpyW(why, L"GPU: zero RPM is on again");
+        }
+        if (!why[0] && (g_procs & PR_FANCONTROL)) lstrcpyW(why, L"Fan Control is running");
+        if (!why[0] && (g_procs & PR_ARMOURY)) lstrcpyW(why, L"Armoury Crate is running");
+        if (!why[0] && (g_procs & PR_GCC)) lstrcpyW(why, L"Gigabyte Control Center is running");
+        if (!why[0] && (g_procs & PR_ICUE)) lstrcpyW(why, L"iCUE is running");
+        for (int t = 0; t < FAN_NT && !why[0]; t++)
+            if (v->ctl[t] == FCTL_SAFE) swprintf(why, 120, L"%ls: sensor lost, running at 100%%", t ? L"GPU" : L"Chassis Fan");
+            else if (v->ctl[t] == FCTL_ERR) swprintf(why, 120, L"%ls: the last write failed", t ? L"GPU" : L"Chassis Fan");
+        v->chkSt = why[0] ? 2 : 1;
+        if (why[0]) lstrcpyW(v->chk, why);
+        else if (v->manual[FT_CHASSIS] >= 0) swprintf(v->chk, 120, L"Controlled by Panel \x00B7 Manual %d%%", v->manual[FT_CHASSIS]);
+        else if (v->manual[FT_GPU] >= 0) swprintf(v->chk, 120, L"Controlled by Panel \x00B7 GPU manual %d%%", v->manual[FT_GPU]);
+        else lstrcpyW(v->chk, L"Controlled by Panel");
+    }
+    LeaveCriticalSection(&g_ctlCs);
+}
+
+/* exit, sleep, end of session, crash: back to BIOS / driver control now, on the calling thread */
+static void initOnce(void);
+void fanRestoreAll(int halt)
+{
+    initOnce();
+    if (halt) InterlockedExchange(&g_halt, 1);
+    int locked = 0;
+    for (int i = 0; i < 100 && !locked; i++) { locked = TryEnterCriticalSection(&g_ctlCs); if (!locked) Sleep(20); }
+    for (int t = 0; t < FAN_NT; t++) if (g_c[t].taken || g_c[t].saved) releaseOne(t, 1000);
+    if (locked) LeaveCriticalSection(&g_ctlCs);
+}
+
+void fanSetManual(int t, int pct)
+{
+    if (t < 0 || t >= FAN_NT) return;
+    if (pct > 100) pct = 100;
+    InterlockedExchange(&g_man[t], pct < 0 ? -1 : pct);
+}
+
+void fanResumed(void)
+{
+    initOnce();
+    EnterCriticalSection(&g_ctlCs);
+    g_delayUntil = GetTickCount64() + (ULONGLONG)g_cfg.delay * 1000;
+    InterlockedExchange(&g_halt, 0);
+    LeaveCriticalSection(&g_ctlCs);
+}
+
+void fanSetExternal(float cpu, float coolant)
+{
+    initOnce();
+    EnterCriticalSection(&g_cs);
+    g_extCpu = cpu; g_extCool = coolant; g_extAt = GetTickCount64();
+    LeaveCriticalSection(&g_cs);
+}
+
+void fanDefaults(FanCfg *c)
+{
+    static const unsigned char tx[5] = { 40, 55, 65, 72, 80 }, ty[5] = { 30, 35, 45, 60, 100 };
+    static const unsigned char gx[8] = { 30, 56, 60, 65, 71, 76, 81, 86 }, gy[8] = { 21, 30, 33, 38, 45, 55, 70, 100 };
+    memset(c, 0, sizeof *c);
+    c->version = FANCFG_VERSION; c->size = sizeof *c;
+    c->master = 0;                              /* off until turned on */
+    c->delay = 30;
+    c->en[FT_CHASSIS] = c->en[FT_GPU] = 1;
+    FanCurve *f = &c->c[FT_CHASSIS];
+    lstrcpyW(f->name, L"Top Intake");
+    f->src = FSRC_GEDGE; f->mix = FMIX_ONE; f->mask = 1u << FSRC_GEDGE; f->hyst = 3; f->resp = 3; f->maxSpd = 100; f->tMin = 20; f->tMax = 120;
+    f->cv.n = 5; memcpy(f->cv.x, tx, 5); memcpy(f->cv.y, ty, 5);
+    f = &c->c[FT_GPU];
+    lstrcpyW(f->name, L"GPU Fans");
+    f->src = FSRC_GEDGE; f->mix = FMIX_ONE; f->mask = 1u << FSRC_GEDGE; f->hyst = 3; f->resp = 5; f->maxSpd = 100; f->tMin = 20; f->tMax = 120;
+    f->cv.n = 8; memcpy(f->cv.x, gx, 8); memcpy(f->cv.y, gy, 8);
+}
+
+static void initOnce(void)
+{
+    static LONG done;
+    if (InterlockedCompareExchange(&done, 1, 0) == 0) {
+        InitializeCriticalSection(&g_cs);
+        InitializeCriticalSection(&g_pioCs);
+        InitializeCriticalSection(&g_ctlCs);
+    }
+}
+
+void fanSetCfg(const FanCfg *c)
+{
+    initOnce();
+    EnterCriticalSection(&g_ctlCs);
+    g_cfg = *c;
+    LeaveCriticalSection(&g_ctlCs);
+}
+
+/* ---------------------------------------------------------------- worker */
+static DWORD WINAPI worker(LPVOID unused)
+{
+    (void)unused;
+    boardName();
+    markerRead();
+    for (int i = 0; i < FSRC_N; i++) g_holdT[i] = NAN;
+    for (int i = 0; i < FAN_MAXSEN; i++) g_senHoldT[i] = NAN;
+    for (int i = 0; i < FAN_MAXCH; i++) g_holdChRpm[i] = g_holdChPwm[i] = g_holdChMode[i] = -1;
+    ULONGLONG nextDetect = 0, nextFull = 0, nextSsd = 0, nextScan = 0, nextProc = 0, lastSpin[FAN_MAXCH] = { 0 };
+    for (;;) {
+        ULONGLONG now = GetTickCount64();
+        if (g_sio != SIO_OK && now >= nextDetect) {
+            int st = SIO_WAIT;
+            EnterCriticalSection(&g_pioCs);
+            if (pioOpen(&st)) {
+                if (isaLock(200)) { st = detect(); isaUnlock(); }
+                else st = SIO_BUSY;
+            }
+            LeaveCriticalSection(&g_pioCs);
+            g_sio = st;
+            nextDetect = now + (st == SIO_BUSY ? 2000 : 30000);
+        }
+        FanView v;
+        memset(&v, 0, sizeof v);
+        v.ok = 1;
+        v.at = now;
+        v.sio = g_sio;
+        for (int i = 0; i < FSRC_N; i++) v.src[i] = NAN;
+        lstrcpynW(v.board, g_board, 64);
+        lstrcpynW(v.chip, g_chip, 32);
+        v.chipId = g_chipId; v.rev = g_rev; v.slot = g_slot; v.base = g_base; v.baseRaw = g_baseRaw;
+        int boardOk = readBoard(&v);
+        if (!boardOk) {                                          /* bus busy this second: keep the last live snapshot */
+            EnterCriticalSection(&g_cs);
+            memcpy(v.ch, g_next.ch, sizeof v.ch);
+            memcpy(v.sen, g_next.sen, sizeof v.sen);
+            v.nsen = g_next.nsen;
+            /* src[FSRC_MB] is filled by holdSrc below from g_holdT */
+            LeaveCriticalSection(&g_cs);
+        }
+        /* motherboard Super I/O sensors: keep a row + last valid value for 30 s; never show one that was never valid */
+        {
+            FanSen live[FAN_MAXSEN];
+            int nl = v.nsen;
+            memcpy(live, v.sen, sizeof live);
+            for (int i = 0; i < nl; i++) {
+                int slot = -1;
+                for (int j = 0; j < g_senHoldN; j++) if (!lstrcmpW(g_senHoldName[j], live[i].name)) { slot = j; break; }
+                if (slot < 0 && g_senHoldN < FAN_MAXSEN && plausible(live[i].t)) {
+                    slot = g_senHoldN++;
+                    lstrcpynW(g_senHoldName[slot], live[i].name, 40);
+                }
+                if (slot >= 0 && plausible(live[i].t)) { g_senHoldT[slot] = live[i].t; g_senHoldAt[slot] = now; }
+            }
+            v.nsen = 0;
+            for (int j = 0; j < g_senHoldN; j++) {
+                if (!(g_senHoldAt[j] && now - g_senHoldAt[j] <= HOLD_UI)) continue;
+                lstrcpynW(v.sen[v.nsen].name, g_senHoldName[j], 40);
+                v.sen[v.nsen].t = g_senHoldT[j];
+                v.senShow[v.nsen] = 1;
+                v.nsen++;
+            }
+        }
+        for (int i = 0; i < FAN_MAXCH; i++) {
+            /* last known PWM / mode / RPM: only a missed read (rpm < 0) is held, never a real 0 RPM.
+             * PWM alone is not "spinning": Extra Flow and the AIO Pump sit at 70%/100% with 0 RPM. */
+            if (v.ch[i].rpm > 0) {
+                lastSpin[i] = now;
+                g_holdChRpm[i] = v.ch[i].rpm; g_holdChPwm[i] = v.ch[i].pwm; g_holdChMode[i] = v.ch[i].mode; g_holdChAt[i] = now;
+            } else if (v.ch[i].rpm < 0 && g_holdChAt[i] && now - g_holdChAt[i] <= HOLD_UI) {
+                v.ch[i].rpm = g_holdChRpm[i];
+                if (v.ch[i].pwm < 0) v.ch[i].pwm = g_holdChPwm[i];
+                if (v.ch[i].mode < 0) v.ch[i].mode = g_holdChMode[i];
+            }
+            int spinning = lastSpin[i] && now - lastSpin[i] < 5000;
+            int taken = (i == 0 && g_c[FT_CHASSIS].taken);
+            /* the Chassis Fan header that Panel controls is always shown, even at 0 RPM: its card holds the on/off
+             * switch, and a stopped fan on it is a fault to see, not an empty header to hide */
+            int keep = i == 0 && g_kind == 1 && isB850I();
+            /* other headers: never shown if they have not spun since start; hidden after 5 s at 0 RPM */
+            if (!spinning && !taken && !keep) v.ch[i].shown = 0;
+        }
+
+        GpuFanInfo gi;
+        int full = now >= nextFull;
+        if (full) nextFull = now + (g_c[FT_GPU].taken ? 3000 : 10000);
+        /* never wait on the ADLX lock (another part of Panel may be opening a session): if it is busy, the last reading
+         * stands in, for up to 10 s; after that the GPU values count as lost as before */
+        static GpuFanInfo lastGi;
+        static ULONGLONG lastGiAt;
+        /* the first reading waits for ADLX (it is starting up then, under its lock), so Panel takes the GPU fans
+         * as soon as possible instead of leaving them on the driver's own curve for the first seconds */
+        int gr = lastGiAt ? gpuFanReadTry(&gi, full) : gpuFanRead(&gi, full);
+        if (gr < 0) {
+            if (lastGiAt && now - lastGiAt <= 10000) gi = lastGi;
+            else memset(&gi, 0, sizeof gi);
+        } else { lastGi = gi; lastGiAt = now; }
+        if (!full) {                                             /* keep the last curve read for the check */
+            EnterCriticalSection(&g_cs);
+            GpuFanInfo o = g_gpu;
+            LeaveCriticalSection(&g_cs);
+            gi.mft = o.mft; gi.nst = o.nst; memcpy(gi.stSpd, o.stSpd, sizeof gi.stSpd); memcpy(gi.stTmp, o.stTmp, sizeof gi.stTmp);
+            gi.zeroSup = o.zeroSup; gi.zeroOn = o.zeroOn; gi.spdMin = o.spdMin; gi.spdMax = o.spdMax;
+        }
+        adlRead();
+        v.gEdge = v.gHot = v.gMem = NAN;
+        v.gRpm = v.gPct = -1;
+        v.gpuOk = gi.ok || g_pmOk;
+        lstrcpynW(v.gpuName, gi.name[0] ? gi.name : L"AMD Radeon", 64);
+        if (gi.has & GF_EDGE) v.gEdge = (float)gi.edge;
+        if (gi.has & GF_HOT) v.gHot = (float)gi.hot;
+        if (gi.has & GF_MEM) v.gMem = (float)gi.mem;
+        if (gi.has & GF_RPM) v.gRpm = gi.rpm;
+        if (g_pmOk) {
+            if (isnan(v.gEdge) && g_pm.sensors[PM_EDGE].supported) v.gEdge = (float)g_pm.sensors[PM_EDGE].value;
+            if (isnan(v.gHot) && g_pm.sensors[PM_HOTSPOT].supported) v.gHot = (float)g_pm.sensors[PM_HOTSPOT].value;
+            if (isnan(v.gMem) && g_pm.sensors[PM_MEM].supported) v.gMem = (float)g_pm.sensors[PM_MEM].value;
+            if (v.gRpm < 0 && g_pm.sensors[PM_FAN_RPM].supported) v.gRpm = g_pm.sensors[PM_FAN_RPM].value;
+            if (g_pm.sensors[PM_FAN_PCT].supported) v.gPct = g_pm.sensors[PM_FAN_PCT].value;
+        }
+        if (!plausible(v.gEdge)) v.gEdge = NAN;
+        if (!plausible(v.gHot)) v.gHot = NAN;
+        if (!plausible(v.gMem)) v.gMem = NAN;
+        if (v.gRpm >= 0 || v.gPct >= 0) { if (v.gRpm >= 0) g_holdGpuRpm = v.gRpm; if (v.gPct >= 0) g_holdGpuPct = v.gPct; g_holdGpuAt = now; }
+        else if (g_holdGpuAt && now - g_holdGpuAt <= HOLD_UI) {
+            if (v.gRpm < 0) v.gRpm = g_holdGpuRpm;
+            if (v.gPct < 0) v.gPct = g_holdGpuPct;
+        }
+        v.gMin = gi.spdMin; v.gMax = gi.spdMax;
+
+        /* NVMe drives: list every minute, temperatures every 5 s (a new drive is read at once). A reading counts
+         * for 15 s, so two missed reads change nothing; after that the drive's value is lost (curves: failsafe). */
+        if (now >= nextScan) { if (ssdScan()) nextSsd = now; nextScan = now + 60000; }
+        if (now >= nextSsd) {
+            for (int i = 0; i < g_nssd; i++) { float t = ssdTemp(g_ssd[i].h); if (plausible(t)) { g_ssd[i].t = t; g_ssd[i].at = now; } }
+            nextSsd = now + 5000;
+        }
+        v.nssd = g_nssd;
+        for (int i = 0; i < g_nssd; i++) {
+            swprintf(v.srcName[FSRC_SSD0 + i], 40, L"SSD %lc:", (wint_t)g_ssd[i].letter);
+            lstrcpynW(v.srcSub[FSRC_SSD0 + i], g_ssd[i].model, 48);
+            holdSrc(FSRC_SSD0 + i, g_ssd[i].at && now - g_ssd[i].at <= 15000 ? g_ssd[i].t : NAN, now, &v);
+        }
+
+        float cpuLive = NAN, coolLive = NAN;
+        EnterCriticalSection(&g_cs);
+        if (g_extAt && now - g_extAt <= 3000) {
+            cpuLive = plausible(g_extCpu) ? g_extCpu : NAN;
+            coolLive = plausible(g_extCool) ? g_extCool : NAN;
+        }
+        LeaveCriticalSection(&g_cs);
+        holdSrc(FSRC_CPU, cpuLive, now, &v);
+        holdSrc(FSRC_COOL, coolLive, now, &v);
+        holdSrc(FSRC_GEDGE, v.gEdge, now, &v);
+        holdSrc(FSRC_GHOT, v.gHot, now, &v);
+        holdSrc(FSRC_GMEM, v.gMem, now, &v);
+        holdSrc(FSRC_MB, v.src[FSRC_MB], now, &v);
+        lstrcpyW(v.srcName[FSRC_CPU], L"CPU"); lstrcpyW(v.srcSub[FSRC_CPU], L"Tctl/Tdie");
+        lstrcpyW(v.srcName[FSRC_GEDGE], L"GPU"); lstrcpynW(v.srcSub[FSRC_GEDGE], v.gpuName, 48);
+        lstrcpyW(v.srcName[FSRC_GHOT], L"GPU hotspot");
+        lstrcpyW(v.srcName[FSRC_GMEM], L"GPU memory");
+        lstrcpyW(v.srcName[FSRC_COOL], L"Coolant"); lstrcpyW(v.srcSub[FSRC_COOL], L"Titan 280 RX");
+        lstrcpyW(v.srcName[FSRC_MB], L"Motherboard"); lstrcpynW(v.srcSub[FSRC_MB], g_chip, 48);
+
+        if (now >= nextProc) { g_procs = procScan(); nextProc = now + 2000; }
+        v.fanControlRunning = (g_procs & PR_FANCONTROL) != 0;
+        v.warn[0] = 0;
+        if (g_procs & PR_ARMOURY) lstrcpyW(v.warn, L"Armoury Crate is running and may change the fans");
+        else if (g_procs & PR_GCC) lstrcpyW(v.warn, L"Gigabyte Control Center is running and may change the GPU fan");
+
+        control(&v, &gi, now);
+
+        EnterCriticalSection(&g_cs);
+        g_next = v;
+        g_gpu = gi;
+        LeaveCriticalSection(&g_cs);
+        if (g_notify) PostMessageW(g_notify, g_msg, 0, 0);
+        Sleep(1000);
+    }
+    return 0;
+}
+
+void fanStart(HWND notify, UINT msg, int startDelayed)
+{
+    initOnce();
+    g_notify = notify;
+    g_msg = msg;
+    g_delayArm = startDelayed;
+    HANDLE t = CreateThread(NULL, 0, worker, NULL, 0, NULL);
+    if (t) { SetThreadPriority(t, THREAD_PRIORITY_ABOVE_NORMAL); CloseHandle(t); }
+}
+
+void fanUpdate(void)
+{
+    initOnce();
+    EnterCriticalSection(&g_cs);
+    g_view = g_next;
+    LeaveCriticalSection(&g_cs);
+}
+
+const FanView *fanView(void) { return &g_view; }
+
+const wchar_t *fanModeName(int mode)
+{
+    switch (mode) {
+    case 0: return L"Manual";
+    case 1: return L"Thermal Cruise";
+    case 2: return L"Speed Cruise";
+    case 3: return L"SmartFan III";
+    case 4: return L"SmartFan IV";
+    default: return mode < 0 ? L"\x2013" : L"Other";
+    }
+}
+
+static const wchar_t *sioText(int s)
+{
+    switch (s) {
+    case SIO_OK: return L"ok";
+    case SIO_NO_PAWNIO: return L"PawnIO driver not installed";
+    case SIO_NO_ACCESS: return L"no access to PawnIO (run as administrator)";
+    case SIO_NO_MODULE: return L"PawnIO refused the LpcIO module";
+    case SIO_BUSY: return L"ISA bus mutex busy";
+    case SIO_NOT_FOUND: return L"no Super I/O at 0x2E/0x4E";
+    case SIO_UNKNOWN: return L"unsupported chip or base";
+    case SIO_DENIED: return L"PawnIO refused the hardware monitor ports";
+    case SIO_BADVENDOR: return L"vendor ID is not Nuvoton";
+    default: return L"starting";
+    }
+}
+
+static void cat(wchar_t *out, int cap, const wchar_t *fmt, ...)
+{
+    wchar_t t[400];
+    va_list a;
+    va_start(a, fmt);
+    vswprintf(t, 400, fmt, a);
+    va_end(a);
+    if (lstrlenW(out) + lstrlenW(t) + 3 < cap) { lstrcatW(out, t); lstrcatW(out, L"\r\n"); }
+}
+
+void fanDiag(wchar_t *out, int cap)
+{
+    initOnce();
+    out[0] = 0;
+    EnterCriticalSection(&g_cs);
+    FanView v = g_next;
+    GpuFanInfo gi = g_gpu;
+    LeaveCriticalSection(&g_cs);
+
+    cat(out, cap, L"Panel Fans diagnostics");
+    cat(out, cap, L"Board: %ls", g_board);
+    cat(out, cap, L"Super I/O: %ls (%ls)", g_chip[0] ? g_chip : L"\x2013", sioText(g_sio));
+    cat(out, cap, L"Chip ID %02X revision %02X, config port %ls, HWM base %04X (raw %04X, alternate %04X), LDN 0x0B active %02X, config 0x28 %02X",
+        g_chipId & 0xFF, g_rev & 0xFF, g_slot == 1 ? L"0x4E" : g_slot == 0 ? L"0x2E" : L"\x2013", g_base, g_baseRaw & 0xFFFF,
+        g_baseAlt & 0xFFFF, g_ldnAct & 0xFF, g_lock28 & 0xFF);
+    cat(out, cap, L"Detection log:");
+    if (lstrlenW(out) + lstrlenW(g_detectLog) + 3 < cap) lstrcatW(out, g_detectLog);
+
+    if (g_sio == SIO_OK && isaLock(200)) {
+        EnterCriticalSection(&g_pioCs);
+        hwmBegin();
+        cat(out, cap, L"Vendor ID (0x804F/0x004F): %02X%02X, bank before reading: %d", hwm(0x804F) & 0xFF, hwm(0x004F) & 0xFF, g_bank0);
+        cat(out, cap, L"Per channel (mode = bits 7:4 of 0x?02: 0 manual, 1 Thermal Cruise, 2 Speed Cruise, 4 SmartFan IV):");
+        for (int i = 0; i < FAN_MAXCH; i++) {
+            int b = FAN_BANK[i];
+            int hi = hwm(FAN_COUNT[i]), lo = hwm(FAN_COUNT[i] + 1), rh = hwm(FAN_RPM16[i]), rl = hwm(FAN_RPM16[i] + 1);
+            int pl = hwm(PWM_OUT_LHM6701[i]), px = hwm(PWM_OUT_LINUX[i]), md = hwm(b + 2), cmd = hwm(b + 9), sel = hwm(b);
+            cat(out, cap, L"  ch%d %-15ls count %02X %02X (%d) rpm16 %02X%02X (%d) | pwm LHM[%03X]=%02X Linux[%03X]=%02X | mode[%03X]=%02X (%ls) cmd[%03X]=%02X tempsel[%03X]=%02X",
+                i, v.ch[i].name, hi & 0xFF, lo & 0xFF, v.ch[i].rpm, rh & 0xFF, rl & 0xFF, (rh << 8) | (rl & 0xFF),
+                PWM_OUT_LHM6701[i], pl & 0xFF, PWM_OUT_LINUX[i], px & 0xFF, b + 2, md & 0xFF, fanModeName(md < 0 ? -1 : (md >> 4) & 0xF),
+                b + 9, cmd & 0xFF, b, sel & 0xFF);
+            wchar_t row[200] = L"", t[8];
+            for (int r = 0; r < 0x40; r++) { swprintf(t, 8, L"%02X ", hwm(b + r) & 0xFF); lstrcatW(row, t); if (r == 0x1F) { cat(out, cap, L"    %03X: %ls", b, row); row[0] = 0; } }
+            cat(out, cap, L"    %03X: %ls", b + 0x20, row);
+        }
+        static const int temps[] = { 0x073, 0x075, 0x077, 0x079, 0x07B, 0x027, 0x150, 0x409, 0x490, 0x491, 0x492, 0x493, 0x494, 0x495, 0x496, 0x497,
+                                     0x4A2, 0x4F4, 0x4F5, 0x621, 0x622, 0x670, 0x672, 0x674, 0x676, 0x678, 0x67A };
+        wchar_t row[400] = L"", t[16];
+        for (unsigned i = 0; i < sizeof temps / sizeof temps[0]; i++) { swprintf(t, 16, L"%03X=%02X ", temps[i], hwm(temps[i]) & 0xFF); lstrcatW(row, t); }
+        cat(out, cap, L"Temperature registers (raw): %ls", row);
+        row[0] = 0;
+        for (int r = 0x480; r < 0x490; r++) { swprintf(t, 16, L"%02X ", hwm(r) & 0xFF); lstrcatW(row, t); }
+        cat(out, cap, L"Voltage registers 0x480-0x48F (raw): %ls", row);
+        hwmEnd();
+        LeaveCriticalSection(&g_pioCs);
+        isaUnlock();
+    } else if (g_sio == SIO_OK) cat(out, cap, L"ISA bus mutex busy: no register dump this time");
+
+    cat(out, cap, L"Sensors shown:");
+    for (int i = 0; i < v.nsen; i++) cat(out, cap, L"  %ls = %.1f", v.sen[i].name, v.sen[i].t);
+    cat(out, cap, L"GPU (ADLX): ok %d, %ls, edge %.1f, hotspot %.1f, memory %.1f, fan %d RPM (range %d-%d), has %X",
+        gi.ok, gi.name, gi.edge, gi.hot, gi.mem, gi.rpm, gi.rpmMin, gi.rpmMax, gi.has);
+    cat(out, cap, L"GPU manual fan tuning (read only): supported %d, speed range %d-%d step %d, temperature range %d-%d, zero RPM supported %d on %d, "
+                 L"target fan speed supported %d value %d (%d-%d), min fan speed supported %d value %d",
+        gi.mft, gi.spdMin, gi.spdMax, gi.spdStep, gi.tMin, gi.tMax, gi.zeroSup, gi.zeroOn, gi.tgtSup, gi.tgt, gi.tgtMin, gi.tgtMax, gi.minSup, gi.minSpd);
+    {
+        wchar_t row[200] = L"", t[24];
+        for (int i = 0; i < gi.nst && i < 8; i++) { swprintf(t, 24, L"%d\x00B0/%d%% ", gi.stTmp[i], gi.stSpd[i]); lstrcatW(row, t); }
+        cat(out, cap, L"GPU fan curve states: %ls", gi.nst ? row : L"\x2013");
+    }
+    cat(out, cap, L"GPU (ADL PMLog, adapter %d): ok %d, edge %d (%d), mem %d (%d), hotspot %d (%d), fan %d RPM (%d), fan %d%% (%d)",
+        g_adlAdapter, g_pmOk, g_pm.sensors[PM_EDGE].value, g_pm.sensors[PM_EDGE].supported, g_pm.sensors[PM_MEM].value, g_pm.sensors[PM_MEM].supported,
+        g_pm.sensors[PM_HOTSPOT].value, g_pm.sensors[PM_HOTSPOT].supported, g_pm.sensors[PM_FAN_RPM].value, g_pm.sensors[PM_FAN_RPM].supported,
+        g_pm.sensors[PM_FAN_PCT].value, g_pm.sensors[PM_FAN_PCT].supported);
+    cat(out, cap, L"Other software: Fan Control %d, Armoury Crate %d, GCC %d, iCUE %d", (g_procs & PR_FANCONTROL) != 0,
+        (g_procs & PR_ARMOURY) != 0, (g_procs & PR_GCC) != 0, (g_procs & PR_ICUE) != 0);
+    for (int i = 0; i < g_nssd; i++) cat(out, cap, L"NVMe: PhysicalDrive%d %lc: %ls = %.0f", g_ssd[i].disk, g_ssd[i].letter, g_ssd[i].model, g_ssd[i].t);
+    {
+        static const wchar_t *sn[] = { L"off", L"waiting", L"Panel", L"failsafe 100%", L"blocked (Fan Control)", L"not available", L"write failed" };
+        EnterCriticalSection(&g_ctlCs);
+        cat(out, cap, L"Control: master %d, start delay %d s, halted %d, left %d s", g_cfg.master, g_cfg.delay, (int)g_halt, v.waitS);
+        for (int t = 0; t < FAN_NT; t++) {
+            const FanCurve *f = &g_cfg.c[t];
+            wchar_t pts[160] = L"", x[20];
+            for (int i = 0; i < f->cv.n; i++) { swprintf(x, 20, L"%d/%d ", f->cv.x[i], f->cv.y[i]); lstrcatW(pts, x); }
+            cat(out, cap, L"  %ls -> %ls: enabled %d, %ls, out %d%%, at %.1f, source %d mix %d mask %X, hysteresis %d C %d s, max %d%%, points %ls",
+                f->name, t ? L"GPU" : L"Chassis Fan (ch0)", g_cfg.en[t], sn[v.ctl[t] >= 0 && v.ctl[t] <= 6 ? v.ctl[t] : 0], v.outPct[t], v.inT[t],
+                f->src, f->mix, f->mask, f->hyst, f->resp, f->maxSpd, pts);
+        }
+        cat(out, cap, L"  Chassis Fan saved: %d, mode 0x102 = %02X, command 0x109 = %02X, last PWM written %d, command now %02X",
+            g_c[0].saved, g_mode0 & 0xFF, g_cmd0 & 0xFF, g_c[0].lastPwm, g_ch0Cmd & 0xFF);
+        wchar_t row[200] = L"", t2[24];
+        for (int i = 0; i < g_gsave.n; i++) { swprintf(t2, 24, L"%d\x00B0/%d%% ", g_gsave.tmp[i], g_gsave.spd[i]); lstrcatW(row, t2); }
+        cat(out, cap, L"  GPU saved: %d, points %ls, zero RPM %d/%d, range %d-%d", g_c[1].saved, row, g_gsave.zeroSup, g_gsave.zeroOn, g_gsave.spdMin, g_gsave.spdMax);
+        cat(out, cap, L"  Restore marker from a previous run: ch0 %d, GPU %d", g_pend.ch0, g_pend.gpu);
+        cat(out, cap, L"  Tune Checker: %ls", v.chk);
+        LeaveCriticalSection(&g_ctlCs);
+    }
+    {
+        int n = lstrlenW(out);
+        if (n && n + 4 < cap) { lstrcatW(out, L"\r\n"); n = lstrlenW(out); }
+        if (n < cap) gpuTuneDiag(out + n, cap - n);
+    }
+}

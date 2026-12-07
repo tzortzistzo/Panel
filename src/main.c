@@ -1,0 +1,4600 @@
+/*
+ * Panel - lighting, fan and pump curves for the Corsair iCUE LINK
+ * TITAN AIO (and anything else on the iCUE LINK System Hub), without iCUE.
+ *  - lighting per device (pump, fan 1, fan 2 ...) or one for all, 10 effects
+ *  - fan and pump curves: drag on a graph or type them in a table
+ *  - profiles, liquid or CPU temperature as the curve sensor
+ *  - CPU temperature read directly through PawnIO (needs admin), with
+ *    LibreHardwareMonitor's web server as a fallback
+ *  - lives in the tray, starts with Windows through Task Scheduler
+ */
+#define WIN32_LEAN_AND_MEAN
+#ifndef UNICODE
+#define UNICODE
+#endif
+#include <windows.h>
+#include <windowsx.h>
+#include <commdlg.h>
+#include <dwmapi.h>
+#include <objidl.h>
+#include <gdiplus.h>
+#include <shellapi.h>
+#include <tlhelp32.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <wchar.h>
+#include <stddef.h>
+#include <strsafe.h>
+#include "link.h"
+#include "tune.h"
+#include "fans.h"
+#include "osd.h"
+#include "update.h"
+#include "gpurgb.h"
+
+/* ------------------------------------------------------------------ themes */
+#define ARGBC(rgb) ((ARGB)(0xFF000000u | (rgb)))
+
+typedef struct {
+    int dark;
+    ARGB bg, group, line, text, sub, faint, track, sel, selText, hover, segLine, tile, knob;
+    COLORREF bgRGB, groupRGB, textRGB, capRGB, borderRGB, trackRGB;
+} Theme;
+
+/* light: a warm cream (darker than before, for an OLED), no pure white anywhere. Cards sit a shade warmer/darker than the page.
+ * text is a warm near-black. dark theme is unchanged (except the accent, below). */
+static const Theme LIGHT = { 0,
+    ARGBC(0xE6DDCC), ARGBC(0xDBD1BD), ARGBC(0xC6B9A1), ARGBC(0x2A251C), ARGBC(0x675F51), ARGBC(0xA89C86),
+    ARGBC(0xCFC4AE), ARGBC(0x2A251C), ARGBC(0xE6DDCC), ARGBC(0xC6B9A1), ARGBC(0xBBAD93), ARGBC(0xCFC4AE), ARGBC(0xF1EADC),
+    RGB(0xE6, 0xDD, 0xCC), RGB(0xDB, 0xD1, 0xBD), RGB(0x2A, 0x25, 0x1C), RGB(0x2A, 0x25, 0x1C), RGB(0xC6, 0xB9, 0xA1),
+    RGB(0xCF, 0xC4, 0xAE) };
+
+static const Theme DARK = { 1,
+    ARGBC(0x141416), ARGBC(0x222225), ARGBC(0x333337), ARGBC(0xF2F2F4), ARGBC(0x98989F), ARGBC(0x55555B),
+    ARGBC(0x333337), ARGBC(0xF2F2F4), ARGBC(0x141416), ARGBC(0x3F3F44), ARGBC(0x46464B), ARGBC(0x303034), ARGBC(0xF2F2F4),
+    RGB(0x14, 0x14, 0x16), RGB(0x22, 0x22, 0x25), RGB(0xF2, 0xF2, 0xF4), RGB(0x98, 0x98, 0x9F), RGB(0x33, 0x33, 0x37),
+    RGB(0x33, 0x33, 0x37) };
+
+static Theme T;
+#define KNOB_C() (T.dark ? ARGBC(0xFFFFFF) : T.knob)   /* switch and slider knobs: cream, not white, in the light theme */
+#define C_AMBER ARGBC(0xFF9F0A)
+#define C_RED   ARGBC(0xFF3B30)
+#define ACCENT_LIGHT 0x2563EB      /* a deeper blue on cream */
+#define ACCENT_DARK  0x3B82F6      /* a brighter blue on dark */
+static ARGB  C_ACCENT(void) { return ARGBC(T.dark ? ACCENT_DARK : ACCENT_LIGHT); }
+static unsigned accentRgb(void) { return T.dark ? ACCENT_DARK : ACCENT_LIGHT; }
+
+/* ------------------------------------------------------------------ layout (DIP) */
+#define WIN_W   880
+#define COLW    413
+#define LCOL    18
+#define RCOL    (LCOL + COLW + 18)
+#define HY      16
+#define HH      76
+#define SEC_Y   120                 /* a little more room below the header, on every tab */
+#define G_Y     148
+#define ROW     48
+#define FXROW   156
+#define SEG_H   30
+#define DROW    50
+
+/* curve area (right column) */
+#define GR_TOP  (G_Y + 3 * ROW)
+#define GR_H    262
+#define PX0     (RCOL + 16 + 34)
+#define PX1     (RCOL + COLW - 22)
+#define PY0     (GR_TOP + 16)
+#define PY1     (GR_TOP + GR_H - 34)
+
+/* table view */
+#define TB_HEAD (GR_TOP + 8)
+#define TB_ROW0 (GR_TOP + 38)
+#define TB_RH   27
+#define TB_AX   (RCOL + 16 + 76)
+#define TB_BX   (TB_AX + 92 + 40)
+#define TB_W    92
+#define TB_BH   23
+
+enum { H_NONE, H_TAB, H_EXITINFO, H_PUMPMODE, H_THEME, H_TARGET, H_FX, H_FX2, H_FX3, H_FX4, H_GROUP, H_SLOT, H_SWATCH, H_PALETTE, H_BRIGHT, H_SPEED, H_SYNC, H_PROFILE, H_COPY,
+       H_SENSOR, H_VIEW, H_CURVE, H_POINT, H_GRAPH, H_ADDPT, H_DELPT, H_AUTOSTART, H_QUITICUE, H_CPUINFO, H_TCSAVE, H_TCCHECK, H_TCINFO, H_FCOPY,
+       H_FMASTER, H_FEN, H_FCURVE, H_FSENSOR, H_FSTEP, H_FSLIDER, H_FAUTO,
+       H_GTSTEP, H_GTSLIDER, H_GTAPPLY, H_GTRESET, H_GTCUR, H_GTSTART, H_GTCOPY, H_GTSLOT, H_GTSAVE, H_GTCLEAR, H_OSDON, H_OSDITEM, H_GTAUTO, H_RTSSSTART, H_GTLOCK, H_STATUS, H_LOGS, H_CVEDIT, H_CVREVERT, H_CVDONE, H_UPDATE, H_UPDCHECK, H_GRMODE, H_GRCOLOR, H_GRORDER, H_GRINV, H_GRSAVE, H_GRCAL, H_GRPROTO };
+
+#define WM_X_STATUS (WM_APP + 1)
+#define WM_X_EDIT   (WM_APP + 2)
+#define WM_X_TRAY   (WM_APP + 3)
+#define WM_X_TABLE  (WM_APP + 4)
+#define WM_X_AUTOST (WM_APP + 5)
+#define WM_X_TUNE   (WM_APP + 7)
+#define WM_X_FANS   (WM_APP + 8)
+#define WM_X_GT     (WM_APP + 9)
+#define WM_X_OSD    (WM_APP + 10)
+#define WM_X_UPD    (WM_APP + 11)
+#define TIMER_PULSE 1
+#define TIMER_SAVE  2
+#define TIMER_COPY  3
+#define TIMER_TCSAVED 4
+#define TIMER_TCSIGNIN 5
+#define TIMER_FSAVE 6
+#define TIMER_STATUS 7                 /* every second, window shown or not: status changes go to the log */
+
+static const unsigned SWATCH[8] = { 0xFFFFFF, 0xFF2D2D, 0xFF8A00, 0xFFD400, 0x30D158, 0x00D4FF, 0x2F6BFF, 0xA855F7 };
+static const wchar_t *FXNAME[FX_COUNT] = { L"Static", L"Breathe", L"Spinner", L"Gradient", L"Fade",
+                                           L"Rainbow", L"Wave", L"Twinkle", L"Temp", L"Off",
+                                           L"Fire", L"Aurora", L"Pulse", L"Police", L"Strobe", L"Radar" };
+/* how the effects are laid out: four rows of four */
+static const int FXORDER[FX_COUNT] = { FX_STATIC, FX_BREATHE, FX_SPINNER, FX_RADAR,
+                                       FX_GRADIENT, FX_FADE, FX_RAINBOW, FX_WAVE,
+                                       FX_TWINKLE, FX_FIRE, FX_AURORA, FX_PULSE,
+                                       FX_POLICE, FX_STROBE, FX_TEMP, FX_OFF };
+
+/* ------------------------------------------------------------------ state */
+static HWND g_hwnd;
+static HINSTANCE g_inst;
+static const int kTabOrder[5] = { 0, 1, 3, 2, 4 };   /* tab position <-> g_tab (the map is its own inverse) */
+static float S = 1.0f, g_dpiScale = 1.0f, g_zoom = 1.0f;   /* S = DPI scale x the user's window size */
+static GpGraphics *G;
+static int g_hot = H_NONE, g_hotSeg = -1;
+static int g_winH = 660;
+static float g_pulseX, g_pulseY;
+static UINT g_msgShow;
+
+static Settings g_set;
+static int g_tab;                              /* 0 Titan, 1 Tune Checker, 2 Fans */
+static FanCfg g_fcfg;                          /* Fans tab: the two curves and the switches */
+static int g_fcurve;                           /* curve shown in the Fans tab editor: FT_CHASSIS or FT_GPU */
+static DWORD g_tcSavedAt;                      /* Tune Checker: "Saved" shown on the button */
+static int g_tcSignIn;                         /* started at sign-in: show the window if the tuning changed */
+static LkStatus g_st;
+static int g_tgtCh[8], g_ntgt, g_tgtSel;      /* lighting targets: hub channels with LEDs */
+static wchar_t g_tgtName[8][16];
+static int g_slot;                             /* colour slot being edited: 0 or 1 */
+static int g_view;                             /* curve: 0 graph, 1 table */
+static int g_curveTab;                         /* 0 fans, 1 pump */
+static int g_drag = -1, g_dragSlider;
+static int g_autostart = -1;                   /* -1 unknown yet */
+static DWORD g_copiedAt;
+static NOTIFYICONDATAW g_nid;
+
+typedef struct { int id; float x, y, w, h; int n, val; } Zone;
+static Zone g_z[96];
+static int g_nz;
+
+static HWND g_edit;                            /* profile name box */
+static WNDPROC g_editOld;
+static HBRUSH g_editBrush, g_cellBrush;
+
+static HWND g_cell[LK_MAXPTS][2];              /* table boxes */
+static WNDPROC g_cellOld;
+static struct { int view, tab, active, n, sensor, dark, shown, gtab, fc, ed; float s; } g_tblSig = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 0 };
+/* curve editing: the curves are locked until "Edit curve"; Revert puts back the curve as it was at Edit */
+static int g_cvEdit;
+static Curve g_cvSnap;
+static Curve *g_cvSnapPtr;
+
+#define APP_KEY L"Software\\TitanControl"
+#define RUN_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+/* ------------------------------------------------------------------ GDI+ shapes */
+static GpSolidFill *brush(ARGB c) { GpSolidFill *b = NULL; GdipCreateSolidFill(c, &b); return b; }
+
+static GpPath *rrPath(float x, float y, float w, float h, float r)
+{
+    GpPath *p = NULL;
+    x *= S; y *= S; w *= S; h *= S; r *= S;
+    if (r > h / 2) r = h / 2;
+    if (r > w / 2) r = w / 2;
+    float d = r * 2;
+    GdipCreatePath(FillModeAlternate, &p);
+    if (d <= 0) { GdipAddPathRectangle(p, x, y, w, h); return p; }
+    GdipAddPathArc(p, x, y, d, d, 180, 90);
+    GdipAddPathArc(p, x + w - d, y, d, d, 270, 90);
+    GdipAddPathArc(p, x + w - d, y + h - d, d, d, 0, 90);
+    GdipAddPathArc(p, x, y + h - d, d, d, 90, 90);
+    GdipClosePathFigure(p);
+    return p;
+}
+
+static void fillRR(float x, float y, float w, float h, float r, ARGB c)
+{
+    GpPath *p = rrPath(x, y, w, h, r);
+    GpSolidFill *b = brush(c);
+    GdipFillPath(G, (GpBrush *)b, p);
+    GdipDeleteBrush((GpBrush *)b);
+    GdipDeletePath(p);
+}
+
+static void circle(float cx, float cy, float r, ARGB c)
+{
+    GpSolidFill *b = brush(c);
+    GdipFillEllipse(G, (GpBrush *)b, (cx - r) * S, (cy - r) * S, 2 * r * S, 2 * r * S);
+    GdipDeleteBrush((GpBrush *)b);
+}
+
+static void ring(float cx, float cy, float r, float pw, ARGB c)
+{
+    GpPen *pen = NULL;
+    GdipCreatePen1(c, pw * S, UnitPixel, &pen);
+    GdipDrawEllipse(G, pen, (cx - r) * S, (cy - r) * S, 2 * r * S, 2 * r * S);
+    GdipDeletePen(pen);
+}
+
+static void line(float x1, float y1, float x2, float y2, float pw, ARGB c)
+{
+    GpPen *pen = NULL;
+    GdipCreatePen1(c, pw * S, UnitPixel, &pen);
+    GdipSetPenStartCap(pen, LineCapRound);
+    GdipSetPenEndCap(pen, LineCapRound);
+    GdipDrawLine(G, pen, x1 * S, y1 * S, x2 * S, y2 * S);
+    GdipDeletePen(pen);
+}
+
+static ARGB alpha(ARGB c, unsigned a) { return (c & 0x00FFFFFFu) | (a << 24); }
+
+static void strokeRR(float x, float y, float w, float h, float r, float pw, ARGB c)
+{
+    GpPath *p = rrPath(x, y, w, h, r);
+    GpPen *pen = NULL;
+    GdipCreatePen1(c, pw * S, UnitPixel, &pen);
+    GdipDrawPath(G, pen, p);
+    GdipDeletePen(pen);
+    GdipDeletePath(p);
+}
+
+/* a rounded pill filled with a left-to-right blend of the given colours */
+static void gradientPill(float x, float y, float w, float h, const unsigned *cols, int n, unsigned a)
+{
+    GpPath *p = rrPath(x, y, w, h, h / 2);
+    GpLineGradient *lb = NULL;
+    PointF p1 = { x * S - 1, 0 }, p2 = { (x + w) * S + 1, 0 };
+    ARGB c[8];
+    REAL pos[8];
+    if (n > 8) n = 8;
+    for (int i = 0; i < n; i++) { c[i] = ((ARGB)a << 24) | (cols[i] & 0xFFFFFF); pos[i] = n > 1 ? (REAL)i / (n - 1) : 0; }
+    GdipCreateLineBrush(&p1, &p2, c[0], c[n - 1], WrapModeTileFlipX, &lb);
+    if (n > 2) GdipSetLinePresetBlend(lb, c, pos, n);
+    GdipFillPath(G, (GpBrush *)lb, p);
+    GdipDeleteBrush((GpBrush *)lb);
+    GdipDeletePath(p);
+}
+
+/* ------------------------------------------------------------------ text (GDI ClearType) */
+static struct { int px, weight; HFONT f; } g_fonts[48];
+static int g_nfonts;
+
+/* Manrope (embedded as RCDATA 5..8), loaded privately for this process; Segoe UI if that fails */
+static int g_manrope;
+static void loadFonts(void)
+{
+    for (int id = 5; id <= 8; id++) {
+        HRSRC r = FindResourceW(g_inst, MAKEINTRESOURCEW(id), (LPCWSTR)RT_RCDATA);
+        HGLOBAL hg = r ? LoadResource(g_inst, r) : NULL;
+        void *p = hg ? LockResource(hg) : NULL;
+        DWORD sz = r ? SizeofResource(g_inst, r) : 0, n = 0;
+        if (p && sz && AddFontMemResourceEx(p, sz, NULL, &n) && n) g_manrope++;
+    }
+}
+
+/* weight: FW_NORMAL, FW_MEDIUM, FW_SEMIBOLD or FW_BOLD. The static Medium and SemiBold files have their own
+ * GDI family names ("Manrope Medium", "Manrope SemiBold"); Regular and Bold are "Manrope" at 400 / 700. */
+static HFONT uiFont(int px, int weight)
+{
+    for (int i = 0; i < g_nfonts; i++)
+        if (g_fonts[i].px == px && g_fonts[i].weight == weight) return g_fonts[i].f;
+    const wchar_t *face = L"Segoe UI";
+    int w = weight;
+    if (g_manrope >= 4) {
+        if (weight >= FW_BOLD) { face = L"Manrope"; w = FW_BOLD; }
+        else if (weight >= FW_SEMIBOLD) { face = L"Manrope SemiBold"; w = FW_NORMAL; }
+        else if (weight >= FW_MEDIUM) { face = L"Manrope Medium"; w = FW_NORMAL; }
+        else { face = L"Manrope"; w = FW_NORMAL; }
+    }
+    HFONT f = CreateFontW(-px, 0, 0, 0, w, 0, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS,
+                          CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, face);
+    if (!f) return (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+    /* full (e.g. after DPI changes): start the cache over, so no font is ever created without being kept and deleted.
+     * Safe here: text() selects a font only for the one DrawText call, so none of these is selected anywhere now. */
+    if (g_nfonts >= 48) { for (int i = 0; i < g_nfonts; i++) DeleteObject(g_fonts[i].f); g_nfonts = 0; }
+    g_fonts[g_nfonts].px = px; g_fonts[g_nfonts].weight = weight; g_fonts[g_nfonts].f = f; g_nfonts++;
+    return f;
+}
+
+static int fw(int weight) { return weight >= 2 ? FW_BOLD : weight ? FW_SEMIBOLD : FW_NORMAL; }
+
+static void text(const wchar_t *s, float x, float y, float w, float h, float size, int weight, ARGB c, int align)
+{
+    HDC dc = NULL;
+    if (!G || GdipGetDC(G, &dc) != Ok || !dc) return;
+    HGDIOBJ old = SelectObject(dc, uiFont((int)(size * S + 0.5f), fw(weight)));
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, RGB((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF));
+    RECT r = { (LONG)(x * S + 0.5f), (LONG)(y * S + 0.5f), (LONG)((x + w) * S + 0.5f), (LONG)((y + h) * S + 0.5f) };
+    UINT fl = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS |
+              (align == 1 ? DT_CENTER : align == 2 ? DT_RIGHT : DT_LEFT);
+    DrawTextW(dc, s, -1, &r, fl);
+    SelectObject(dc, old);
+    GdipReleaseDC(G, dc);
+}
+
+static void textWrap(const wchar_t *s, float x, float y, float w, float h, float size, ARGB c)
+{
+    HDC dc = NULL;
+    if (!G || GdipGetDC(G, &dc) != Ok || !dc) return;
+    HGDIOBJ old = SelectObject(dc, uiFont((int)(size * S + 0.5f), FW_NORMAL));
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, RGB((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF));
+    RECT r = { (LONG)(x * S + 0.5f), (LONG)(y * S + 0.5f), (LONG)((x + w) * S + 0.5f), (LONG)((y + h) * S + 0.5f) };
+    DrawTextW(dc, s, -1, &r, DT_WORDBREAK | DT_NOPREFIX);
+    SelectObject(dc, old);
+    GdipReleaseDC(G, dc);
+}
+
+static float textW(const wchar_t *s, float size, int weight)
+{
+    HDC dc = NULL;
+    if (!G || GdipGetDC(G, &dc) != Ok || !dc) return lstrlenW(s) * size * 0.55f;
+    HGDIOBJ old = SelectObject(dc, uiFont((int)(size * S + 0.5f), fw(weight)));
+    SIZE sz = { 0, 0 };
+    GetTextExtentPoint32W(dc, s, lstrlenW(s), &sz);
+    SelectObject(dc, old);
+    GdipReleaseDC(G, dc);
+    return sz.cx / S;
+}
+
+static void zone(int id, float x, float y, float w, float h, int n, int val)
+{
+    if (g_nz >= 96) return;
+    Zone z = { id, x, y, w, h, n, val };
+    g_z[g_nz++] = z;
+}
+
+static int hitTest(float x, float y, int *val)
+{
+    *val = -1;
+    for (int i = g_nz - 1; i >= 0; i--) {
+        Zone *z = &g_z[i];
+        if (x >= z->x && x < z->x + z->w && y >= z->y && y < z->y + z->h) {
+            if (z->n > 0) { int s = (int)((x - z->x) / (z->w / z->n)); *val = s < z->n ? s : z->n - 1; }
+            else *val = z->val;
+            return z->id;
+        }
+    }
+    return H_NONE;
+}
+
+/* ------------------------------------------------------------------ settings */
+static DWORD regGet(const wchar_t *name, DWORD def)
+{
+    HKEY k;
+    DWORD v = def, sz = sizeof v, type;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, KEY_READ, &k) == ERROR_SUCCESS) {
+        if (RegQueryValueExW(k, name, NULL, &type, (BYTE *)&v, &sz) != ERROR_SUCCESS || type != REG_DWORD) v = def;
+        RegCloseKey(k);
+    }
+    return v;
+}
+
+static void regSet(const wchar_t *name, DWORD v)
+{
+    HKEY k;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) == ERROR_SUCCESS) {
+        RegSetValueExW(k, name, 0, REG_DWORD, (const BYTE *)&v, sizeof v);
+        RegCloseKey(k);
+    }
+}
+
+/* the first release's settings layout, converted on load */
+typedef struct { unsigned char fx, speed, bright, pad; unsigned color; } LightV1;
+typedef struct { wchar_t name[32]; unsigned char sensor; unsigned char fan[6], pump[6]; } ProfileV1;
+typedef struct { unsigned version; LightV1 light[2]; unsigned char sync, nprof, active, pad; ProfileV1 prof[16]; } SettingsV1;
+
+static void migrateV1(const SettingsV1 *o)
+{
+    static const unsigned char fxMap[5] = { FX_STATIC, FX_BREATHE, FX_RAINBOW, FX_WAVE, FX_OFF };
+    static const unsigned char X[2][6] = { { 25, 30, 35, 40, 45, 50 }, { 40, 50, 60, 70, 80, 90 } };
+    Settings d;
+    lkDefaults(&d);
+    Light L = d.all;
+    const LightV1 *f = &o->light[1];
+    L.fx = fxMap[f->fx < 5 ? f->fx : 0];
+    L.speed = (unsigned char)(f->speed == 0 ? 15 : f->speed == 2 ? 85 : 50);
+    L.bright = f->bright;
+    L.color = f->color;
+    g_set = d;
+    g_set.all = L;
+    for (int i = 0; i < LK_MAXCH; i++) g_set.ch[i] = L;
+    g_set.sync = o->sync;
+    g_set.nprof = 0;
+    int mine = 0;
+    for (int i = 0; i < o->nprof && i < LK_MAXPROF; i++) {
+        Profile *p = &g_set.prof[g_set.nprof++];
+        memset(p, 0, sizeof *p);
+        wchar_t nm[32];
+        memcpy(nm, o->prof[i].name, sizeof nm);
+        nm[31] = 0;
+        lstrcpynW(p->name, nm, 32);
+        p->sensor = o->prof[i].sensor ? SENS_CPU : SENS_LIQUID;
+        lkMkCurve(&p->fan, 6, X[p->sensor], o->prof[i].fan);
+        lkMkCurve(&p->pump, 6, X[p->sensor], o->prof[i].pump);
+        if (!lstrcmpW(p->name, L"My curve")) mine = 1;
+    }
+    if (!g_set.nprof) { lkDefaults(&g_set); return; }
+    g_set.active = o->active < g_set.nprof ? o->active : 0;
+    if (!mine && g_set.nprof < LK_MAXPROF)
+        for (int i = 0; i < d.nprof; i++)
+            if (!lstrcmpW(d.prof[i].name, L"My curve")) g_set.prof[g_set.nprof++] = d.prof[i];
+}
+
+/* clamp a curve into range: 2..8 points, temperatures inside [lo, hi], strictly
+ * rising, percentages between the minimum and 100 */
+static void normalizeCurve(Curve *c, int lo, int hi, int mn)
+{
+    if (c->n < 2) { c->n = 2; c->x[0] = (unsigned char)lo; c->x[1] = (unsigned char)hi; c->y[0] = c->y[1] = 100; }
+    if (c->n > LK_MAXPTS) c->n = LK_MAXPTS;
+    for (int i = 0; i < c->n; i++) {
+        if (c->x[i] < lo) c->x[i] = (unsigned char)lo;
+        if (c->x[i] > hi) c->x[i] = (unsigned char)hi;
+        if (c->y[i] < mn) c->y[i] = (unsigned char)mn;
+        if (c->y[i] > 100) c->y[i] = 100;
+    }
+    for (int i = 1; i < c->n; i++)                     /* insertion sort by temperature */
+        for (int j = i; j > 0 && c->x[j] < c->x[j - 1]; j--) {
+            unsigned char tx = c->x[j], ty = c->y[j];
+            c->x[j] = c->x[j - 1]; c->y[j] = c->y[j - 1];
+            c->x[j - 1] = tx; c->y[j - 1] = ty;
+        }
+    for (int i = 1; i < c->n; i++) if (c->x[i] <= c->x[i - 1]) c->x[i] = (unsigned char)(c->x[i - 1] + 1);
+    for (int i = c->n - 1; i >= 0; i--) {               /* pushed past hi: pull back down */
+        int cap = i == c->n - 1 ? hi : c->x[i + 1] - 1;
+        if (c->x[i] > cap) c->x[i] = (unsigned char)cap;
+    }
+    /* still not strictly rising (more points than degrees): drop the extras */
+    int k = 1;
+    for (int i = 1; i < c->n; i++) if (c->x[i] > c->x[k - 1]) { c->x[k] = c->x[i]; c->y[k] = c->y[i]; k++; }
+    c->n = (unsigned char)(k < 2 ? 2 : k);
+    if (k < 2) { c->x[0] = (unsigned char)lo; c->x[1] = (unsigned char)hi; }
+}
+
+static void sanitizeLight(Light *L)
+{
+    if (L->fx >= FX_COUNT) L->fx = FX_STATIC;
+    if (L->speed > 100) L->speed = 50;
+    if (L->palette >= PAL_COUNT) L->palette = PAL_DEFAULT;
+    if (L->bright > 100) L->bright = 100;
+    L->color &= 0xFFFFFF;
+    L->color2 &= 0xFFFFFF;
+}
+
+/* every field checked, whatever is in the registry */
+static void sanitizeSettings(Settings *s)
+{
+    if (s->nprof < 1 || s->nprof > LK_MAXPROF) { lkDefaults(s); return; }
+    sanitizeLight(&s->all);
+    sanitizeLight(&s->fans);
+    for (int i = 0; i < LK_MAXCH; i++) sanitizeLight(&s->ch[i]);
+    s->sync = s->sync ? 1 : 0;
+    s->linkFans = s->linkFans ? 1 : 0;
+    if (s->active >= s->nprof) s->active = 0;
+    for (int i = 0; i < s->nprof; i++) {
+        Profile *p = &s->prof[i];
+        p->name[31] = 0;
+        if (!p->name[0]) wsprintfW(p->name, L"Profile %d", i + 1);
+        if (p->sensor > SENS_CPU) p->sensor = SENS_LIQUID;
+        if (p->pumpMode > PUMP_EXTREME) p->pumpMode = PUMP_CURVE;
+        normalizeCurve(&p->fan, LK_RANGE[p->sensor][0], LK_RANGE[p->sensor][1], LK_FAN_MIN);
+        normalizeCurve(&p->pump, LK_RANGE[p->sensor][0], LK_RANGE[p->sensor][1], LK_PUMP_MIN);
+    }
+    s->version = 5;
+}
+
+/* before 1.4 speed was 0 / 1 / 2 (slow / normal / fast) and there were no palettes */
+static void upgradeLight(Light *L)
+{
+    L->speed = (unsigned char)(L->speed == 0 ? 15 : L->speed == 2 ? 85 : 50);
+    L->palette = PAL_DEFAULT;
+    if (lkFxBackground(L->fx)) L->color2 = 0x000000;
+}
+
+static void upgradeSpeeds(Settings *s)
+{
+    upgradeLight(&s->all);
+    upgradeLight(&s->fans);
+    for (int i = 0; i < LK_MAXCH; i++) upgradeLight(&s->ch[i]);
+    s->version = 5;
+}
+
+static void loadSettings(void)
+{
+    static BYTE raw[sizeof(Settings) > sizeof(SettingsV1) ? sizeof(Settings) : sizeof(SettingsV1)];
+    HKEY k;
+    DWORD sz = sizeof raw, type = 0;
+    int ok = 0;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, KEY_READ, &k) == ERROR_SUCCESS) {
+        if (RegQueryValueExW(k, L"Settings", NULL, &type, raw, &sz) == ERROR_SUCCESS && type == REG_BINARY && sz >= 4) {
+            unsigned ver = *(unsigned *)raw;
+            if (ver == 5 && sz == sizeof(Settings)) { memcpy(&g_set, raw, sizeof g_set); ok = 1; }
+            else if (ver == 4 && sz == sizeof(Settings)) { memcpy(&g_set, raw, sizeof g_set); upgradeSpeeds(&g_set); ok = 1; }
+            else if (ver == 3 && sz == offsetof(Settings, fans)) {       /* v1.1: no linked fans yet */
+                memcpy(&g_set, raw, sz);
+                g_set.fans = g_set.all;
+                g_set.linkFans = 0;
+                upgradeSpeeds(&g_set);
+                ok = 1;
+            }
+            else if (ver == 1 && sz == sizeof(SettingsV1)) { migrateV1((const SettingsV1 *)raw); ok = 1; }
+        }
+        RegCloseKey(k);
+    }
+    if (!ok) lkDefaults(&g_set);
+    sanitizeSettings(&g_set);
+}
+
+static void saveSettings(void)
+{
+    HKEY k;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) == ERROR_SUCCESS) {
+        RegSetValueExW(k, L"Settings", 0, REG_BINARY, (const BYTE *)&g_set, sizeof g_set);
+        RegCloseKey(k);
+    }
+}
+
+/* Fans tab settings: HKCU\Software\TitanControl\FanCfg (binary FanCfg) */
+static void loadFanCfg(void)
+{
+    HKEY k;
+    DWORD sz = sizeof g_fcfg, type = 0;
+    int ok = 0;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, KEY_READ, &k) == ERROR_SUCCESS) {
+        ok = RegQueryValueExW(k, L"FanCfg", NULL, &type, (BYTE *)&g_fcfg, &sz) == ERROR_SUCCESS && type == REG_BINARY &&
+             sz == sizeof g_fcfg && g_fcfg.version == FANCFG_VERSION && g_fcfg.size == sizeof g_fcfg;
+        RegCloseKey(k);
+    }
+    if (!ok) fanDefaults(&g_fcfg);
+    g_fcfg.master = !!g_fcfg.master;
+    if (g_fcfg.delay < 0 || g_fcfg.delay > 300) g_fcfg.delay = 30;
+    for (int t = 0; t < FAN_NT; t++) {
+        FanCurve *f = &g_fcfg.c[t];
+        g_fcfg.en[t] = 1;                               /* per-fan off switches were removed (v2.9.13): always on */
+        f->name[23] = 0;
+        if (!lstrcmpW(f->name, L"Top Exhaust")) lstrcpyW(f->name, L"Top Intake");   /* the top fans pull air in now (v2.9.7) */
+        if (f->src < 0 || f->src >= FSRC_N) f->src = FSRC_GEDGE;
+        if (f->mix < FMIX_ONE || f->mix > FMIX_AVG) f->mix = FMIX_ONE;
+        f->mask &= (1u << FSRC_N) - 1;
+        if (f->mix != FMIX_ONE && !f->mask) f->mix = FMIX_ONE;
+        if (f->hyst < 0 || f->hyst > 10) f->hyst = 3;
+        if (f->resp < 0 || f->resp > 30) f->resp = 3;
+        if (f->maxSpd < 20 || f->maxSpd > 100) f->maxSpd = 100;
+        if (f->tMin < 0 || f->tMax > 125 || f->tMax - f->tMin < 20) { f->tMin = 20; f->tMax = 120; }
+        normalizeCurve(&f->cv, f->tMin, f->tMax, 0);
+    }
+}
+
+static void saveFanCfg(void)
+{
+    HKEY k;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) == ERROR_SUCCESS) {
+        RegSetValueExW(k, L"FanCfg", 0, REG_BINARY, (const BYTE *)&g_fcfg, sizeof g_fcfg);
+        RegCloseKey(k);
+    }
+}
+
+static void redraw(void);
+
+/* push to the hub now, write to the registry a moment later */
+static void titanChanged(void);
+static void grPickerChanged(void);
+static int pkIsGr(void);
+static void changed(void)
+{
+    if (pkIsGr()) { grPickerChanged(); return; }    /* the picker is editing the card's LED colour */
+    if (g_tab == 2) {                                  /* the Fans tab's curves use the same editor */
+        fanSetCfg(&g_fcfg);
+        SetTimer(g_hwnd, TIMER_FSAVE, 700, NULL);
+        redraw();
+        return;
+    }
+    titanChanged();
+}
+
+static void titanChanged(void)
+{
+    lkSetSettings(&g_set);
+    SetTimer(g_hwnd, TIMER_SAVE, 700, NULL);
+    redraw();
+}
+
+/* ------------------------------------------------------------------ start with Windows (Task Scheduler,
+ * because an app that runs as administrator can't start from the Run key) */
+static int runHidden(const wchar_t *cmdline)
+{
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    wchar_t buf[2048];
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    lstrcpynW(buf, cmdline, 2048);
+    if (!CreateProcessW(NULL, buf, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) return -1;
+    WaitForSingleObject(pi.hProcess, 15000);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    return (int)code;
+}
+
+/* schtasks by full path, never through the search path */
+static void schtasks(const wchar_t *args, int *rc)
+{
+    wchar_t sys[MAX_PATH], cmd[MAX_PATH * 3];
+    GetSystemDirectoryW(sys, MAX_PATH);
+    StringCchPrintfW(cmd, ARRAYSIZE(cmd), L"\"%ls\\schtasks.exe\" %ls", sys, args);
+    int r = runHidden(cmd);
+    if (rc) *rc = r;
+}
+
+static int taskExists(void) { int rc = -1; schtasks(L"/query /tn \"Panel\"", &rc); return rc == 0; }
+
+/* the installed copy: %ProgramFiles%\Panel\Panel.exe (only administrators can change it) */
+static void installDir(wchar_t *dir)              /* dir: MAX_PATH */
+{
+    wchar_t pf[MAX_PATH] = L"C:\\Program Files";
+    GetEnvironmentVariableW(L"ProgramW6432", pf, MAX_PATH);
+    if (!pf[0]) GetEnvironmentVariableW(L"ProgramFiles", pf, MAX_PATH);
+    StringCchPrintfW(dir, MAX_PATH, L"%ls\\Panel", pf);
+}
+
+static int sameFile(const wchar_t *a, const wchar_t *b)
+{
+    wchar_t fa[MAX_PATH], fb[MAX_PATH];
+    if (!GetFullPathNameW(a, MAX_PATH, fa, NULL) || !GetFullPathNameW(b, MAX_PATH, fb, NULL)) return 0;
+    return !lstrcmpiW(fa, fb);
+}
+
+/* copies this exe into Program Files (if it is newer there, or not there yet); returns the installed path */
+static int installSelf(wchar_t *dst)                /* dst: MAX_PATH */
+{
+    wchar_t self[MAX_PATH], dir[MAX_PATH];
+    GetModuleFileNameW(NULL, self, MAX_PATH);
+    installDir(dir);
+    if (FAILED(StringCchPrintfW(dst, MAX_PATH, L"%ls\\Panel.exe", dir))) return 0;
+    if (sameFile(self, dst)) return 1;
+    CreateDirectoryW(dir, NULL);
+    WIN32_FILE_ATTRIBUTE_DATA a, b;
+    /* only a newer file replaces the installed one: an old download run again must not undo an update */
+    if (GetFileAttributesExW(dst, GetFileExInfoStandard, &b) && GetFileAttributesExW(self, GetFileExInfoStandard, &a) &&
+        CompareFileTime(&a.ftLastWriteTime, &b.ftLastWriteTime) <= 0) return 1;
+    return CopyFileW(self, dst, FALSE) != 0;
+}
+
+static void xmlEsc(const wchar_t *s, wchar_t *out, int cap)
+{
+    int n = 0;
+    for (; *s && n < cap - 7; s++) {
+        const wchar_t *r = *s == L'&' ? L"&amp;" : *s == L'<' ? L"&lt;" : *s == L'>' ? L"&gt;" : NULL;
+        if (r) { lstrcpyW(out + n, r); n += lstrlenW(r); }
+        else out[n++] = *s;
+    }
+    out[n] = 0;
+}
+
+static int createTask(void)
+{
+    wchar_t exe[MAX_PATH], exeX[MAX_PATH * 2], dom[128] = L"", usr[128] = L"", user[260], userX[600], dir[MAX_PATH], path[MAX_PATH];
+    static wchar_t xml[8192];
+    if (!installSelf(exe)) return 0;                   /* never register a path others could change */
+    GetEnvironmentVariableW(L"USERDOMAIN", dom, 128);
+    GetEnvironmentVariableW(L"USERNAME", usr, 128);
+    if (dom[0]) StringCchPrintfW(user, ARRAYSIZE(user), L"%ls\\%ls", dom, usr); else StringCchCopyW(user, ARRAYSIZE(user), usr);
+    xmlEsc(exe, exeX, MAX_PATH * 2);
+    xmlEsc(user, userX, 600);
+    swprintf(xml, 8192,
+        L"<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n"
+        L"<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n"
+        L"<RegistrationInfo><Description>Starts Panel at sign-in</Description></RegistrationInfo>\r\n"
+        L"<Triggers><LogonTrigger><Enabled>true</Enabled><UserId>%ls</UserId></LogonTrigger></Triggers>\r\n"
+        L"<Principals><Principal id=\"Author\"><UserId>%ls</UserId><LogonType>InteractiveToken</LogonType>"
+        L"<RunLevel>HighestAvailable</RunLevel></Principal></Principals>\r\n"
+        L"<Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>"
+        L"<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"
+        L"<AllowHardTerminate>true</AllowHardTerminate><StartWhenAvailable>false</StartWhenAvailable>"
+        L"<RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>"
+        L"<IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>"
+        L"<AllowStartOnDemand>true</AllowStartOnDemand><Enabled>true</Enabled><Hidden>false</Hidden>"
+        L"<RunOnlyIfIdle>false</RunOnlyIfIdle><WakeToRun>false</WakeToRun>"
+        L"<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"
+        L"<RestartOnFailure><Interval>PT1M</Interval><Count>3</Count></RestartOnFailure>"
+        L"<Priority>4</Priority></Settings>\r\n"
+        L"<Actions Context=\"Author\"><Exec><Command>%ls</Command><Arguments>--tray</Arguments></Exec></Actions>\r\n"
+        L"</Task>\r\n", userX, userX, exeX);
+    /* the task definition goes next to the installed exe (admin-only folder), not %TEMP% */
+    installDir(dir);
+    StringCchPrintfW(path, ARRAYSIZE(path), L"%ls\\task.xml", dir);
+    HANDLE f = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE) return 0;
+    DWORD w;
+    WORD bom = 0xFEFF;
+    WriteFile(f, &bom, 2, &w, NULL);
+    WriteFile(f, xml, (DWORD)(lstrlenW(xml) * sizeof(wchar_t)), &w, NULL);
+    CloseHandle(f);                                    /* closed first: schtasks can't read a file we still hold for writing */
+    wchar_t args[MAX_PATH + 80];
+    StringCchPrintfW(args, ARRAYSIZE(args), L"/create /tn \"Panel\" /xml \"%ls\" /f", path);
+    int rc = -1;
+    schtasks(args, &rc);
+    DeleteFileW(path);
+    return rc == 0;
+}
+
+static void removeRunKey(void)
+{
+    HKEY k;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, 0, KEY_SET_VALUE | KEY_QUERY_VALUE, &k) != ERROR_SUCCESS) return;
+    RegDeleteValueW(k, L"TitanControl");
+    RegCloseKey(k);
+}
+
+static int runKeyPresent(void)
+{
+    HKEY k;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, 0, KEY_READ, &k) != ERROR_SUCCESS) return 0;
+    LONG r = RegQueryValueExW(k, L"TitanControl", NULL, NULL, NULL, NULL);
+    RegCloseKey(k);
+    return r == ERROR_SUCCESS;
+}
+
+/* lParam: 0 = just check, 1 = turn on, 2 = turn off */
+static DWORD WINAPI autostartThread(LPVOID arg)
+{
+    int what = (int)(INT_PTR)arg;
+    int oldRc = -1;
+    schtasks(L"/query /tn \"TitanControl\"", &oldRc);         /* the task from when the app was called Titan Control */
+    int aioRc = -1;
+    schtasks(L"/query /tn \"AIOControl\"", &aioRc);            /* the task from when the app was called AIO Control */
+    if (what == 0 && oldRc == 0) { schtasks(L"/delete /tn \"TitanControl\" /f", NULL); createTask(); }
+    else if (what == 0 && aioRc == 0) { schtasks(L"/delete /tn \"AIOControl\" /f", NULL); createTask(); }
+    else if (what == 0 && runKeyPresent()) { removeRunKey(); createTask(); }   /* upgrade from the first release */
+    else if (what == 0 && taskExists()) createTask();  /* keep the installed copy and the task up to date */
+    int failed = 0;
+    if (what == 1) { removeRunKey(); failed = !createTask(); }
+    if (what == 2) {
+        removeRunKey();
+        schtasks(L"/delete /tn \"Panel\" /f", NULL);
+        schtasks(L"/delete /tn \"AIOControl\" /f", NULL);
+        schtasks(L"/delete /tn \"TitanControl\" /f", NULL);
+    }
+    PostMessageW(g_hwnd, WM_X_AUTOST, (WPARAM)taskExists(), (LPARAM)failed);
+    return 0;
+}
+
+static void autostartAsync(int what) { CloseHandle(CreateThread(NULL, 0, autostartThread, (LPVOID)(INT_PTR)what, 0, NULL)); }
+
+/* ------------------------------------------------------------------ current selections */
+static Light *curLight(void)
+{
+    if (g_set.sync || g_ntgt == 0) return &g_set.all;
+    if (g_tgtSel >= g_ntgt) g_tgtSel = 0;
+    if (g_tgtCh[g_tgtSel] < 0) return &g_set.fans;            /* the linked fans */
+    return &g_set.ch[g_tgtCh[g_tgtSel]];
+}
+
+static int devIsFan(const LkDev *d) { return !d->isPump && d->type != 0x06 && d->hasSpeed; }
+static Profile *curProf(void) { return &g_set.prof[g_set.active]; }
+/* the curve editor serves the Titan tab and the Fans tab (g_tab == 2: the curve picked there) */
+static Curve *curCurve(void) { return g_tab == 2 ? &g_fcfg.c[g_fcurve].cv : g_curveTab ? &curProf()->pump : &curProf()->fan; }
+static int curMin(void)
+{
+    if (g_tab == 2) { const FanView *v = fanView(); return g_fcurve == FT_GPU && v->gMax > v->gMin && v->gMin > 0 ? v->gMin : 0; }
+    return g_curveTab ? LK_PUMP_MIN : LK_FAN_MIN;
+}
+static int pumpFixedShown(void) { return g_tab != 2 && g_curveTab == 1 && curProf()->pumpMode != PUMP_CURVE; }
+static int rangeLo(void) { return g_tab == 2 ? g_fcfg.c[g_fcurve].tMin : LK_RANGE[curProf()->sensor][0]; }
+static int rangeHi(void) { return g_tab == 2 ? g_fcfg.c[g_fcurve].tMax : LK_RANGE[curProf()->sensor][1]; }
+
+static void buildTargets(void)
+{
+    int fans = 0;
+    g_ntgt = 0;
+    if (g_st.state != LK_OK) return;
+    int fansAdded = 0;
+    for (int i = 0; i < g_st.ndev && g_ntgt < 8; i++) {
+        const LkDev *d = &g_st.dev[i];
+        if (!d->leds) continue;
+        if (g_set.linkFans && devIsFan(d)) {
+            if (!fansAdded) { g_tgtCh[g_ntgt] = -1; lstrcpyW(g_tgtName[g_ntgt], L"Fans"); g_ntgt++; fansAdded = 1; }
+            continue;
+        }
+        if (d->channel <= 0 || d->channel >= LK_MAXCH) continue;
+        g_tgtCh[g_ntgt] = d->channel;
+        if (d->isPump) lstrcpyW(g_tgtName[g_ntgt], L"Pump");
+        else if (d->hasSpeed) wsprintfW(g_tgtName[g_ntgt], L"Fan %d", ++fans);
+        else if (d->type == 0x06) lstrcpyW(g_tgtName[g_ntgt], L"Screen");
+        else lstrcpynW(g_tgtName[g_ntgt], d->name, 16);
+        g_ntgt++;
+    }
+}
+
+/* ------------------------------------------------------------------ widgets */
+static void group(float x, float y, float h) { fillRR(x, y, COLW, h, 12, T.group); }
+static void sep(float x, float y) { line(x + 16, y, x + COLW - 16, y, 1, T.line); }
+static void sectionTitle(const wchar_t *s, float x, float y) { text(s, x + 16, y, 240, 22, 14, 1, T.text, 0); }
+
+static void rowLabel(float x, float y, float h, const wchar_t *label, const wchar_t *sub, float w)
+{
+    if (sub && sub[0]) {
+        text(label, x + 16, y + h / 2 - 19, w, 20, 13.5f, 0, T.text, 0);
+        text(sub, x + 16, y + h / 2 + 1, w, 18, 11.5f, 0, T.sub, 0);
+    } else {
+        text(label, x + 16, y, w, h, 13.5f, 0, T.text, 0);
+    }
+}
+
+/* the selected segment: a lighter fill with a hairline edge, so it looks raised (no colour) */
+static void segRaised(float x, float y, float w, float h)
+{
+    fillRR(x, y, w, h, 6, T.dark ? ARGBC(0x55555B) : T.knob);
+    strokeRR(x + 0.25f, y + 0.25f, w - 0.5f, h - 0.5f, 6, 0.5f, T.dark ? ARGBC(0x6A6A70) : T.line);
+}
+
+/* segmented control, right-aligned at `right`, centred on `cy` */
+static void seg(int id, float right, float cy, float sw, const wchar_t **lab, int n, int active, unsigned mask)
+{
+    float x = right - sw * n, y = cy - SEG_H / 2.0f;
+    int hot = g_hot == id ? g_hotSeg : -1;
+    fillRR(x, y, sw * n, SEG_H, 8, T.track);
+    for (int i = 0; i < n; i++) {
+        float sx = x + i * sw;
+        if (i == active) segRaised(sx + 2, y + 2, sw - 4, SEG_H - 4);   /* selected: a lighter, raised button */
+        else if (i == hot && ((mask >> i) & 1)) fillRR(sx + 2, y + 2, sw - 4, SEG_H - 4, 6, T.hover);
+    }
+    for (int i = 1; i < n; i++)
+        if (i - 1 != active && i != active && i - 1 != hot && i != hot)
+            line(x + i * sw, y + 9, x + i * sw, y + SEG_H - 9, 1, T.segLine);
+    for (int i = 0; i < n; i++) {
+        int en = (mask >> i) & 1, on = i == active;
+        text(lab[i], x + i * sw, y, sw, SEG_H, 12.5f, 1, on || en ? T.text : T.faint, 1);   /* one weight: no shift */
+    }
+    zone(id, x, y, sw * n, SEG_H, n, 0);
+}
+
+/* segmented control with a width per item (the header tabs: "Game Overlay" needs more room than "AIO") */
+static void segW(int id, float right, float cy, const float *sw, const wchar_t **lab, int n, int active)
+{
+    float tw = 0;
+    for (int i = 0; i < n; i++) tw += sw[i];
+    float x = right - tw, y = cy - SEG_H / 2.0f;
+    int hot = g_hot == id ? g_hotSeg : -1;
+    fillRR(x, y, tw, SEG_H, 8, T.track);
+    float sx = x;
+    for (int i = 0; i < n; i++) {
+        if (i == active) segRaised(sx + 2, y + 2, sw[i] - 4, SEG_H - 4);
+        else if (i == hot) fillRR(sx + 2, y + 2, sw[i] - 4, SEG_H - 4, 6, T.hover);
+        if (i && i - 1 != active && i != active && i - 1 != hot && i != hot) line(sx, y + 9, sx, y + SEG_H - 9, 1, T.segLine);
+        text(lab[i], sx, y, sw[i], SEG_H, 12.5f, 1, T.text, 1);
+        zone(id, sx, y, sw[i], SEG_H, 0, i);
+        sx += sw[i];
+    }
+}
+
+static void toggle(int id, float right, float cy, int on)
+{
+    float w = 42, h = 25, x = right - w, y = cy - h / 2;
+    fillRR(x, y, w, h, h / 2, on ? C_ACCENT() : (g_hot == id ? T.hover : T.track));
+    float kx = on ? x + w - h / 2 : x + h / 2;
+    circle(kx, cy + 0.6f, h / 2 - 2.2f, 0x22000000);
+    circle(kx, cy, h / 2 - 2.5f, KNOB_C());
+    zone(id, x - 4, y - 4, w + 8, h + 8, 0, 0);
+}
+
+static void button(int id, float x, float y, float w, float h, const wchar_t *label)
+{
+    fillRR(x, y, w, h, 8, g_hot == id ? T.hover : T.track);
+    text(label, x, y, w, h, 12.5f, 0, T.text, 1);
+    zone(id, x, y, w, h, 0, 0);
+}
+
+static void chevron(float cx, float cy, ARGB c)
+{
+    line(cx - 4, cy - 2, cx, cy + 2, 1.5f, c);
+    line(cx, cy + 2, cx + 4, cy - 2, 1.5f, c);
+}
+
+static void themeButton(float cx, float cy)
+{
+    if (g_hot == H_THEME) circle(cx, cy, 14, T.track);
+    ring(cx, cy, 6.5f, 1.4f, T.text);
+    GpSolidFill *b = brush(T.text);
+    GdipFillPie(G, (GpBrush *)b, (cx - 6.5f) * S, (cy - 6.5f) * S, 13 * S, 13 * S, 90, 180);
+    GdipDeleteBrush((GpBrush *)b);
+    zone(H_THEME, cx - 14, cy - 14, 28, 28, 0, 0);
+}
+
+static void hueRing(float cx, float cy, float r, float pw, unsigned a)
+{
+    static const unsigned hues[12] = { 0xFF3B30, 0xFF8A00, 0xFFD400, 0x9BE600, 0x30D158, 0x00D4B4,
+                                       0x00B4FF, 0x2F6BFF, 0x6A4BFF, 0xA855F7, 0xFF3BC4, 0xFF3B6E };
+    for (int i = 0; i < 12; i++) {
+        GpPen *pen = NULL;
+        GdipCreatePen1(((ARGB)a << 24) | hues[i], pw * S, UnitPixel, &pen);
+        GdipDrawArc(G, pen, (cx - r) * S, (cy - r) * S, 2 * r * S, 2 * r * S, -90 + i * 30.0f, 31.0f);
+        GdipDeletePen(pen);
+    }
+}
+
+/* the white "PANEL" wordmark (resource 4), tinted to the theme's text colour */
+static GpImage *wordmarkImage(void)
+{
+    static GpImage *img;
+    static int tried;
+    if (tried) return img;
+    tried = 1;
+    HRSRC r = FindResourceW(g_inst, MAKEINTRESOURCEW(4), (LPCWSTR)RT_RCDATA);
+    HGLOBAL hg = r ? LoadResource(g_inst, r) : NULL;
+    void *p = hg ? LockResource(hg) : NULL;
+    DWORD sz = r ? SizeofResource(g_inst, r) : 0;
+    if (!p || !sz) return NULL;
+    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, sz);
+    if (!mem) return NULL;
+    void *dst = GlobalLock(mem);
+    if (!dst) { GlobalFree(mem); return NULL; }
+    memcpy(dst, p, sz);
+    GlobalUnlock(mem);
+    IStream *st = NULL;
+    if (CreateStreamOnHGlobal(mem, TRUE, &st) != S_OK) { GlobalFree(mem); return NULL; }
+    GdipCreateBitmapFromStream(st, (GpBitmap **)&img);
+    st->lpVtbl->Release(st);
+    return img;
+}
+
+static float wordmarkAspect(void)
+{
+    GpImage *img = wordmarkImage();
+    UINT iw = 0, ih = 0;
+    if (img) { GdipGetImageWidth(img, &iw); GdipGetImageHeight(img, &ih); }
+    return iw && ih ? (float)iw / (float)ih : 751.0f / 120.0f;
+}
+
+static void drawWordmark(float x, float y, float w, float h)
+{
+    GpImage *img = wordmarkImage();
+    if (!img || !G) {
+        text(L"PANEL", x, y, w, h, h * 0.72f, 1, T.text, 0);
+        return;
+    }
+    UINT iw = 0, ih = 0;
+    GdipGetImageWidth(img, &iw);
+    GdipGetImageHeight(img, &ih);
+    if (!iw || !ih) { text(L"PANEL", x, y, w, h, h * 0.72f, 1, T.text, 0); return; }
+    ColorMatrix cm;
+    memset(&cm, 0, sizeof cm);
+    cm.m[0][0] = ((T.text >> 16) & 0xFF) / 255.0f;
+    cm.m[1][1] = ((T.text >>  8) & 0xFF) / 255.0f;
+    cm.m[2][2] = ( T.text        & 0xFF) / 255.0f;
+    cm.m[3][3] = 1;
+    cm.m[4][4] = 1;
+    GpImageAttributes *attr = NULL;
+    GdipCreateImageAttributes(&attr);
+    if (attr) GdipSetImageAttributesColorMatrix(attr, ColorAdjustTypeDefault, TRUE, &cm, NULL, ColorMatrixFlagsDefault);
+    GdipDrawImageRectRect(G, img, x * S, y * S, w * S, h * S, 0, 0, (REAL)iw, (REAL)ih, UnitPixel, attr, NULL, NULL);
+    if (attr) GdipDisposeImageAttributes(attr);
+}
+
+static void fmtTemp(float t, wchar_t *out)
+{
+    if (isnan(t)) lstrcpyW(out, L"\x2013");
+    else swprintf(out, 16, L"%.1f\x00B0", t);
+}
+
+static void fmtRpm(int rpm, wchar_t *out)
+{
+    if (rpm >= 1000) wsprintfW(out, L"%d,%03d RPM", rpm / 1000, rpm % 1000);
+    else wsprintfW(out, L"%d RPM", rpm);
+}
+
+/* ------------------------------------------------------------------ painting */
+static int devRows(void) { return g_st.state == LK_OK && g_st.ndev > 0 ? g_st.ndev : 1; }
+static int colorRows(void);
+static float lightH(void) { return FXROW + (colorRows() + 3) * ROW; }
+static float devTop(void) { return G_Y + lightH() + 22; }
+
+static float fansBottomReserved(void);
+static float tuneBottomReserved(void);
+static float gpuBottomReserved(void);
+
+/* a fixed client height for every tab: the tallest of Titan (current content), Tune Checker
+ * (16 cores) and the Fans tab with space reserved for its cards and sensors, plus the footer.
+ * Tab switches and appearing/hiding rows do not change the window; only a DPI change does. */
+static int layoutHeight(void)
+{
+    float titanL = devTop() + 28 + devRows() * DROW;
+    float titanR = GR_TOP + GR_H + 44 + 62;
+    float titan = titanL > titanR ? titanL : titanR;
+    float fans = fansBottomReserved();
+    float tune = tuneBottomReserved();
+    float gpu = gpuBottomReserved();
+    float bottom = titan;
+    if (gpu > bottom) bottom = gpu;
+    if (fans > bottom) bottom = fans;
+    if (tune > bottom) bottom = tune;
+    return (int)(bottom + 14 + 46);
+}
+
+static const wchar_t *gtStatus(const GtView *v, ARGB *c);
+static void paintGpuTune(void);
+
+static void paintHeader(void)
+{
+    wchar_t sub[160], v[24];
+    fillRR(LCOL, HY, WIN_W - 2 * LCOL, HH, 14, T.group);
+    /* wordmark: ~22 px tall so the three tabs still sit left of the temperatures */
+    float wmH = 18, wmW = wmH * wordmarkAspect(), wmX = LCOL + 14, wmY = HY + (HH - wmH) / 2;
+    drawWordmark(wmX, wmY, wmW, wmH);
+    float after = wmX + wmW + 14;
+
+    /* shown in the order AIO, CPU/RAM, GPU, Fans, Game Overlay; g_tab keeps its numbers (0 AIO, 1 CPU/RAM, 2 Fans, 3 GPU, 4 Overlay) */
+    static const wchar_t *tabs[5] = { L"AIO", L"Volts", L"GPU", L"Fans & Temps", L"Game Overlay" };
+    static const float tw[5] = { 70, 92, 70, 110, 122 };          /* "Game Overlay" gets room on both sides */
+    float tabR = after + 70 + 92 + 70 + 110 + 122;
+    segW(H_TAB, tabR, HY + 27, tw, tabs, 5, kTabOrder[g_tab]);
+
+    if (g_tab == 1) {
+        const TcView *tv = tcView();
+        if (!tv->ok) lstrcpyW(sub, L"Reading\x2026");
+        else if (tv->tracked)
+            swprintf(sub, 160, L"%ls \x00B7 checked %02d:%02d:%02d \x00B7 saved %d/%d %02d:%02d",
+                     tv->bad ? L"Something changed" : L"All set", tv->at.wHour, tv->at.wMinute, tv->at.wSecond,
+                     tv->savedWhen.wDay, tv->savedWhen.wMonth, tv->savedWhen.wHour, tv->savedWhen.wMinute);
+        else swprintf(sub, 160, L"Not saved yet \x00B7 checked %02d:%02d:%02d", tv->at.wHour, tv->at.wMinute, tv->at.wSecond);
+    } else if (g_tab == 3) {
+        const GtView *gv = gtView();
+        ARGB c;
+        if (!gv->ok) lstrcpyW(sub, L"Reading\x2026");
+        else swprintf(sub, 160, L"%ls \x00B7 %ls", gv->cur.name[0] ? gv->cur.name : L"Radeon", gtStatus(gv, &c));
+    } else if (g_tab == 4) {
+        const OsdView *ov = osdView();
+        lstrcpyW(sub, !ov->ok ? L"Reading\x2026" : !ov->rtssProc ? L"RTSS is not running" : ov->rtss == RT_OK ? L"Showing in games through RTSS" :
+                      ov->rtss == RT_OFF ? L"Off" : ov->rtss == RT_NONE ? L"RTSS is starting\x2026" : L"RTSS did not take the overlay");
+        if (ov->ok && ov->ncf) { size_t l = wcslen(sub); swprintf(sub + l, 160 - l, L" \x00B7 %d other tool%ls running", ov->ncf, ov->ncf == 1 ? L"" : L"s"); }
+    } else if (g_tab == 2) {
+        const FanView *fv = fanView();
+        if (!fv->ok) lstrcpyW(sub, L"Reading\x2026");
+        else {
+            int on = 0;
+            for (int t = 0; t < FAN_NT; t++) if (fv->ctl[t] == FCTL_ON || fv->ctl[t] == FCTL_SAFE) on = 1;
+            swprintf(sub, 160, L"%ls \x00B7 %ls", fv->board, on ? L"Panel control" : L"BIOS control");
+        }
+    } else switch (g_st.state) {
+    case LK_OK: {
+        int fans = 0;
+        for (int i = 0; i < g_st.ndev; i++) if (!g_st.dev[i].isPump && g_st.dev[i].hasSpeed) fans++;
+        StringCchPrintfW(sub, ARRAYSIZE(sub), L"%ls%ls%d fan%ls \x00B7 hub firmware %ls", g_st.aioName[0] ? g_st.aioName : L"",
+                  g_st.aioName[0] ? L" \x00B7 " : L"", fans, fans == 1 ? L"" : L"s", g_st.fw);
+        break;
+    }
+    case LK_ICUE: lstrcpyW(sub, L"Paused \x2014 iCUE is running"); break;
+    case LK_NOTFOUND: lstrcpyW(sub, L"No iCUE LINK hub found"); break;
+    case LK_ERROR: lstrcpyW(sub, L"The hub didn't answer \x00B7 retrying"); break;
+    default: lstrcpyW(sub, L"Connecting\x2026"); break;
+    }
+    text(sub, after, HY + 46, 440, 20, 12.5f, 0, T.sub, 0);
+
+    /* CPU · Liquid · GPU, right-aligned columns 76 apart, 21 px (room for the five tabs) */
+    float r = WIN_W - LCOL - 20;
+    {
+        const FanView *fv = fanView();
+        float g = fv->ok && fv->srcShow[FSRC_GEDGE] ? fv->srcHold[FSRC_GEDGE] : NAN;   /* the Radeon's edge temperature */
+        fmtTemp(g, v);
+        text(v, r - 110, HY + 30, 110, 34, 21, 1, isnan(g) ? T.faint : T.text, 2);
+        text(L"GPU", r - 110, HY + 12, 110, 18, 11.5f, 0, T.sub, 2);
+    }
+    r -= 76;
+    fmtTemp(g_st.liquid, v);
+    text(v, r - 110, HY + 30, 110, 34, 21, 1, T.text, 2);
+    text(L"Liquid", r - 110, HY + 12, 110, 18, 11.5f, 0, T.sub, 2);
+    r -= 76;
+    fmtTemp(g_st.cpu, v);
+    text(v, r - 110, HY + 30, 110, 34, 21, 1, isnan(g_st.cpu) ? T.faint : T.text, 2);
+    text(isnan(g_st.cpu) ? L"CPU  \x24D8" : L"CPU", r - 110, HY + 12, 110, 18, 11.5f, 0, T.sub, 2);
+    if (isnan(g_st.cpu)) zone(H_CPUINFO, r - 110, HY + 8, 110, 60, 0, 0);
+}
+
+static void paintLighting(void)
+{
+    float x = LCOL, R = x + COLW - 16;
+    Light *L = curLight();
+    sectionTitle(L"Lighting", x, SEC_Y);
+    if (!g_set.sync && g_ntgt > 0) {
+        const wchar_t *tg[8];
+        for (int i = 0; i < g_ntgt; i++) tg[i] = g_tgtName[i];
+        float sw = g_ntgt <= 3 ? 78 : 290.0f / g_ntgt;
+        seg(H_TARGET, R, SEC_Y + 11, sw, tg, g_ntgt, g_tgtSel, 0xFF);
+    } else {
+        text(g_set.sync ? L"All devices" : L"Connect the hub to set each device", R - 260, SEC_Y, 260, 22, 12.5f, 0, T.sub, 2);
+    }
+
+    if (!g_set.sync && g_ntgt == 0) {
+        /* the hub has not listed its devices yet: each device has its own lighting, so showing the shared settings
+         * meanwhile would flash colours that are not yours. A short placeholder until the list arrives. */
+        group(x, G_Y, lightH());
+        float cy = G_Y + lightH() / 2.0f;
+        float t = (GetTickCount() % 1200) / 1200.0f;
+        for (int i = 0; i < 3; i++) {
+            float ph = t * 3 - i; ph -= floorf(ph / 3) * 3;
+            circle(x + COLW / 2.0f - 14 + i * 14, cy - 14, 3.2f, alpha(T.sub, ph < 1 ? 0xFF : 0x55));
+        }
+        const wchar_t *msg = g_st.state == LK_ICUE ? L"Paused while iCUE is running" : g_st.state == LK_NOTFOUND ? L"No iCUE LINK hub found" :
+                             g_st.state == LK_ERROR ? L"The hub didn't answer \x00B7 retrying" : L"Connecting to the hub\x2026";
+        text(msg, x, cy, COLW, 24, 13, 0, T.sub, 1);
+        return;
+    }
+    group(x, G_Y, lightH());
+    float y = G_Y;
+    text(L"Effect", x + 16, y + 9, 60, 30, 13.5f, 0, T.text, 0);
+    {
+        int pos = 0;
+        const wchar_t *lab[FX_COUNT];
+        for (int i = 0; i < FX_COUNT; i++) { lab[i] = FXNAME[FXORDER[i]]; if (FXORDER[i] == L->fx) pos = i; }
+        static const int ids[4] = { H_FX, H_FX2, H_FX3, H_FX4 };
+        for (int r = 0; r < 4; r++)
+            seg(ids[r], R, y + 24 + r * 36, 82, lab + r * 4, 4, pos / 4 == r ? pos % 4 : -1, 15);
+    }
+
+    y += FXROW; sep(x, y);
+    int uses = lkFxUsesColor(L->fx);
+    int pal = L->palette ? L->palette : lkFxDefaultPalette(L->fx);
+    if (uses == 3) {                                       /* palette chips */
+        rowLabel(x, y, ROW, L"Colors", NULL, 80);
+        for (int i = 1; i < PAL_COUNT; i++) {
+            float w = 30, h = 18, px = R - (PAL_COUNT - i) * 37 + 7, py = y + ROW / 2.0f - h / 2;
+            unsigned st[8];
+            int n = lkPalStops(i, L, st);
+            if (n == 0) { static const unsigned sp[7] = { 0xFF3B30, 0xFF9F0A, 0xFFD60A, 0x30D158, 0x00C7FF, 0x5E5CE6, 0xFF2DAA }; memcpy(st, sp, sizeof sp); n = 7; }
+            if (i == pal) strokeRR(px - 4, py - 4, w + 8, h + 8, (h + 8) / 2, 1.8f, T.text);
+            else if (g_hot == H_PALETTE && g_hotSeg == i) strokeRR(px - 4, py - 4, w + 8, h + 8, (h + 8) / 2, 1.2f, T.faint);
+            gradientPill(px, py, w, h, st, n, 0xFF);
+            zone(H_PALETTE, px - 4, py - 8, w + 8, h + 16, 0, i);
+        }
+    }
+    if (uses == 3 && pal == PAL_CUSTOM) { y += ROW; sep(x, y); }
+    if (uses == 1 || uses == 2 || (uses == 3 && pal == PAL_CUSTOM)) {
+        int two = uses != 1, bgSlot = lkFxBackground(L->fx);
+        if (!two) g_slot = 0;
+        unsigned cur = g_slot ? L->color2 : L->color;
+        if (two) {
+            for (int s2 = 0; s2 < 2; s2++) {
+                float cx = x + 30 + s2 * 34, cy = y + ROW / 2.0f - 5;
+                unsigned cc = s2 ? L->color2 : L->color;
+                if (s2 == g_slot) ring(cx, cy, 13, 1.8f, T.text);
+                else if (g_hot == H_SLOT && g_hotSeg == s2) ring(cx, cy, 13, 1.2f, T.faint);
+                circle(cx, cy, 9.5f, ARGBC(cc));
+                if ((!T.dark && cc == 0xFFFFFF) || (T.dark && cc == 0)) ring(cx, cy, 9.5f, 1, T.line);
+                text(s2 ? (bgSlot ? L"Back" : L"2") : (bgSlot ? L"Color" : L"1"), cx - 20, y + ROW - 17, 40, 13, 9.5f, s2 == g_slot, s2 == g_slot ? T.text : T.sub, 1);
+                zone(H_SLOT, cx - 16, y + 2, 32, ROW - 4, 0, s2);
+            }
+        } else {
+            rowLabel(x, y, ROW, L"Color", NULL, 70);
+        }
+        int bgPick = two && g_slot == 1 && bgSlot;            /* background: offer black first */
+        int matched = -1;
+        for (int i = 0; i < 8; i++) if ((bgPick && i == 0 ? 0x000000u : SWATCH[i]) == cur) matched = i;
+        for (int i = 0; i < 9; i++) {
+            float cx = R - 11 - (8 - i) * 29.5f, cy = y + ROW / 2.0f;
+            unsigned sw = bgPick && i == 0 ? 0x000000u : (i < 8 ? SWATCH[i] : 0);
+            int sel = i == matched || (i == 8 && matched < 0);
+            if (sel) ring(cx, cy, 13.5f, 1.8f, T.text);
+            else if (g_hot == H_SWATCH && g_hotSeg == i) ring(cx, cy, 13.5f, 1.2f, T.faint);
+            if (i < 8) {
+                circle(cx, cy, 10, ARGBC(sw));
+                if ((sw == 0xFFFFFF && !T.dark) || (sw == 0 && T.dark)) ring(cx, cy, 10, 1, T.line);
+            } else if (matched < 0) {
+                circle(cx, cy, 6.5f, ARGBC(cur));
+                hueRing(cx, cy, 9, 2.6f, 0xFF);
+            } else {
+                hueRing(cx, cy, 9, 2.6f, 0xFF);
+                line(cx - 3.5f, cy, cx + 3.5f, cy, 1.5f, T.text);
+                line(cx, cy - 3.5f, cx, cy + 3.5f, 1.5f, T.text);
+            }
+            zone(H_SWATCH, cx - 14, cy - 16, 29, 32, 0, i);
+        }
+    } else if (uses == 0) {
+        rowLabel(x, y, ROW, L"Color", NULL, 70);
+        text(L"Lights off", R - 200, y, 200, ROW, 12.5f, 0, T.faint, 2);
+    }
+
+    y += ROW; sep(x, y);
+    int brOn = L->fx != FX_OFF;
+    if (brOn) rowLabel(x, y, ROW, L"Brightness", NULL, 90);
+    else text(L"Brightness", x + 16, y, 90, ROW, 13.5f, 0, T.faint, 0);
+    float sx0 = x + 16 + 100, sx1 = R - 64, cy = y + ROW / 2.0f;
+    float kx = sx0 + (sx1 - sx0) * L->bright / 100.0f;
+    fillRR(sx0, cy - 2.5f, sx1 - sx0, 5, 2.5f, T.track);
+    if (brOn) fillRR(sx0, cy - 2.5f, kx - sx0, 5, 2.5f, T.text);
+    circle(kx, cy + 0.6f, 9.5f, 0x26000000);
+    circle(kx, cy, 9, brOn ? KNOB_C() : T.track);    /* lights off: greyed, like Speed */
+    if (!T.dark) ring(kx, cy, 9, 1, T.line);
+    wchar_t v[16];
+    wsprintfW(v, L"%d%%", L->bright);
+    text(brOn ? v : L"\x2013", R - 56, y, 56, ROW, 13, 1, brOn ? T.text : T.faint, 2);
+    if (brOn) zone(H_BRIGHT, sx0 - 12, y, sx1 - sx0 + 24, ROW, 0, 0);
+
+    y += ROW; sep(x, y);
+    int spOn = lkFxAnimated(L->fx);
+    rowLabel(x, y, ROW, L"Speed", NULL, 70);
+    cy = y + ROW / 2.0f;
+    kx = sx0 + (sx1 - sx0) * L->speed / 100.0f;
+    fillRR(sx0, cy - 2.5f, sx1 - sx0, 5, 2.5f, T.track);
+    if (spOn) fillRR(sx0, cy - 2.5f, kx - sx0, 5, 2.5f, T.text);
+    line(sx0 + (sx1 - sx0) / 2, cy - 7, sx0 + (sx1 - sx0) / 2, cy - 5, 1.2f, T.faint);   /* "normal" tick */
+    circle(kx, cy + 0.6f, 9.5f, 0x26000000);
+    circle(kx, cy, 9, spOn ? KNOB_C() : T.track);
+    if (!T.dark) ring(kx, cy, 9, 1, T.line);
+    {
+        int sp = L->speed;
+        const wchar_t *sl = sp < 20 ? L"Slow" : sp < 40 ? L"Calm" : sp < 61 ? L"Normal" : sp < 81 ? L"Quick" : L"Fast";
+        text(spOn ? sl : L"\x2013", R - 56, y, 56, ROW, 13, 1, spOn ? T.text : T.faint, 2);
+    }
+    if (spOn) zone(H_SPEED, sx0 - 12, y, sx1 - sx0 + 24, ROW, 0, 0);
+
+    y += ROW; sep(x, y);
+    static const wchar_t *gm[3] = { L"Separate", L"Link fans", L"All same" };
+    rowLabel(x, y, ROW, L"Mode", NULL, 80);
+    seg(H_GROUP, R, y + ROW / 2.0f, 92, gm, 3, g_set.sync ? 2 : g_set.linkFans ? 1 : 0, 7);
+}
+
+static int colorRows(void)
+{
+    const Light *L = curLight();
+    int pal = L->palette ? L->palette : lkFxDefaultPalette(L->fx);
+    return lkFxUsesColor(L->fx) == 3 && pal == PAL_CUSTOM ? 2 : 1;
+}
+
+static void paintDevices(void)
+{
+    float x = LCOL, R = x + COLW - 16;
+    float ty = devTop();
+    sectionTitle(L"Devices", x, ty);
+    float y = ty + 28;
+    group(x, y, devRows() * DROW);
+    if (g_st.state != LK_OK || g_st.ndev == 0) {
+        const wchar_t *a = L"Connecting\x2026", *b = L"";
+        if (g_st.state == LK_ICUE) { a = L"iCUE is running"; b = L"Quit it so the two don't fight"; }
+        else if (g_st.state == LK_NOTFOUND) { a = L"No iCUE LINK hub found"; b = L"Check the hub's USB cable"; }
+        else if (g_st.state == LK_ERROR) { a = L"The hub didn't answer"; b = L"Retrying every 2 seconds"; }
+        else if (g_st.state == LK_OK) { a = L"Nothing connected to the hub"; }
+        rowLabel(x, y, DROW, a, b, 240);
+        if (g_st.state == LK_ICUE) button(H_QUITICUE, R - 96, y + 8, 96, 30, L"Quit iCUE");
+        return;
+    }
+    for (int i = 0; i < g_st.ndev; i++) {
+        const LkDev *d = &g_st.dev[i];
+        wchar_t sub[64], v[32], p[16];
+        if (i) sep(x, y);
+        if (d->isPump) wsprintfW(sub, L"Pump \x00B7 %d LEDs", d->leds);
+        else if (d->hasSpeed) wsprintfW(sub, d->leds ? L"Fan \x00B7 %d LEDs" : L"Fan", d->leds);
+        else wsprintfW(sub, L"%d LEDs", d->leds);
+        rowLabel(x, y, DROW, d->name, sub, 200);
+        if (d->hasSpeed) {
+            fmtRpm(d->rpm, v);
+            wsprintfW(p, L"%d%%", d->pct);
+            text(v, R - 140, y + DROW / 2.0f - 19, 140, 20, 13.5f, 1, T.text, 2);
+            text(p, R - 140, y + DROW / 2.0f + 1, 140, 18, 11.5f, 0, T.sub, 2);
+        }
+        y += DROW;
+    }
+}
+
+static float t2x(float t) { return PX0 + (PX1 - PX0) * (t - rangeLo()) / (float)(rangeHi() - rangeLo()); }
+static float x2t(float x) { return rangeLo() + (x - PX0) / (PX1 - PX0) * (rangeHi() - rangeLo()); }
+static float gy(float pct) { return PY1 - (PY1 - PY0) * pct / 100.0f; }
+
+static void fanLive(float *t, int *pct, int *live, int *man);
+static void syncTable(void);
+
+static void cvStop(void) { if (g_cvEdit) { g_cvEdit = 0; g_cvSnapPtr = NULL; syncTable(); } }
+
+/* the Edit / Revert / Done buttons on the "Now" row under a curve, right-aligned; returns the room they take */
+static float cvButtons(float x, float y)
+{
+    float R = x + COLW - 16, cy = y + 9;
+    if (g_cvEdit && g_cvSnapPtr != curCurve()) cvStop();          /* another curve was picked: editing ends */
+    if (!g_cvEdit) {
+        button(H_CVEDIT, R - 96, cy, 96, 26, L"Edit curve");
+        return 96 + 12;
+    }
+    int changedNow = memcmp(&g_cvSnap, g_cvSnapPtr, sizeof g_cvSnap) != 0;
+    segRaised(R - 66, cy, 66, 26);
+    text(L"Done", R - 66, cy, 66, 26, 12.5f, 1, T.text, 1);
+    zone(H_CVDONE, R - 66, cy, 66, 26, 0, 0);
+    fillRR(R - 66 - 8 - 72, cy, 72, 26, 8, g_hot == H_CVREVERT && changedNow ? T.hover : T.track);
+    text(L"Revert", R - 66 - 8 - 72, cy, 72, 26, 12.5f, 0, changedNow ? T.text : T.faint, 1);
+    if (changedNow) zone(H_CVREVERT, R - 66 - 8 - 72, cy, 72, 26, 0, 0);
+    return 66 + 8 + 72 + 12;
+}
+
+
+static void paintGraph(const Curve *c)
+{
+    float x = RCOL;
+    int mn = curMin();
+    for (int k = 0; k <= 4; k++) {
+        float yy = gy(k * 25.0f);
+        line(PX0, yy, PX1, yy, 1, k ? T.line : T.faint);
+        wchar_t l[8];
+        wsprintfW(l, L"%d%%", k * 25);
+        text(l, x + 8, yy - 9, PX0 - x - 16, 18, 10.5f, 0, T.sub, 2);
+    }
+    fillRR(PX0, gy((float)mn), PX1 - PX0, gy(0) - gy((float)mn), 0, alpha(T.text, T.dark ? 0x10 : 0x0A));
+    for (int tt = rangeLo(); tt <= rangeHi(); tt += 10) {
+        wchar_t l[8];
+        wsprintfW(l, L"%d\x00B0", tt);
+        line(t2x((float)tt), PY1, t2x((float)tt), PY1 + 4, 1, T.faint);
+        text(l, t2x((float)tt) - 24, PY1 + 7, 48, 18, 10.5f, 0, T.sub, 1);
+    }
+
+    /* area + line, flat before the first point and after the last */
+    PointF poly[LK_MAXPTS + 5];
+    int k = 0;
+    poly[k].X = PX0 * S; poly[k].Y = gy(c->y[0]) * S; k++;
+    for (int i = 0; i < c->n; i++) { poly[k].X = t2x(c->x[i]) * S; poly[k].Y = gy(c->y[i]) * S; k++; }
+    int jump = g_tab == 2 && c->y[c->n - 1] < 100;     /* Fans tab: 100% above the last point */
+    if (jump) { poly[k].X = t2x(c->x[c->n - 1]) * S; poly[k].Y = gy(100) * S; k++; }
+    poly[k].X = PX1 * S; poly[k].Y = gy(g_tab == 2 ? 100 : c->y[c->n - 1]) * S; k++;
+    int nl = k;
+    poly[k].X = PX1 * S; poly[k].Y = gy(0) * S; k++;
+    poly[k].X = PX0 * S; poly[k].Y = gy(0) * S; k++;
+    GpSolidFill *b = brush(alpha(T.text, T.dark ? 0x22 : 0x14));
+    GdipFillPolygon(G, (GpBrush *)b, poly, k, FillModeAlternate);
+    GdipDeleteBrush((GpBrush *)b);
+    GpPen *pen = NULL;
+    GdipCreatePen1(T.text, 2.2f * S, UnitPixel, &pen);
+    GdipSetPenLineJoin(pen, LineJoinRound);
+    GdipDrawLines(G, pen, poly + 1, c->n);
+    GdipDeletePen(pen);
+    GdipCreatePen1(alpha(T.text, 0x70), 1.6f * S, UnitPixel, &pen);
+    GdipSetPenDashStyle(pen, DashStyleDot);
+    GdipDrawLine(G, pen, poly[0].X, poly[0].Y, poly[1].X, poly[1].Y);
+    GdipDrawLine(G, pen, poly[nl - 2].X, poly[nl - 2].Y, poly[nl - 1].X, poly[nl - 1].Y);
+    if (jump) GdipDrawLine(G, pen, poly[nl - 3].X, poly[nl - 3].Y, poly[nl - 2].X, poly[nl - 2].Y);
+    GdipDeletePen(pen);
+
+    /* live marker */
+    float t = g_st.sensorUsed;
+    int live = g_st.state == LK_OK, now = g_curveTab ? g_st.pumpPct : g_st.fanPct, man = -1;
+    if (g_tab == 2) fanLive(&t, &now, &live, &man);
+    if (live && !isnan(t)) {
+        float tc = t < rangeLo() ? rangeLo() : t > rangeHi() ? rangeHi() : t;
+        float mx = t2x(tc);
+        GdipCreatePen1(C_ACCENT(), 1.0f * S, UnitPixel, &pen);   /* 1 px at 100% DPI, solid */
+        GdipDrawLine(G, pen, mx * S, PY0 * S, mx * S, PY1 * S);
+        GdipDeletePen(pen);
+        if (now >= 0) circle(mx, gy((float)now), 5, C_ACCENT());
+        if (man >= 0) {                                   /* manual override: amber, labelled */
+            float my = gy((float)man);
+            circle(mx, my, 5, C_AMBER);
+            wchar_t ml[24];
+            swprintf(ml, 24, L"Manual %d%%", man);
+            float lw = textW(ml, 11, 1) + 12, lx = mx + 9;
+            if (lx + lw > PX1 + 16) lx = mx - 9 - lw;
+            text(ml, lx, my - 10, lw, 20, 11, 1, C_AMBER, 0);
+        }
+    }
+
+    zone(H_GRAPH, PX0 - 10, PY0 - 10, PX1 - PX0 + 20, PY1 - PY0 + 20, 0, 0);
+    for (int i = 0; i < c->n; i++) {
+        float cx = t2x(c->x[i]), cy = gy(c->y[i]);
+        int hot = (g_hot == H_POINT && g_hotSeg == i) || g_drag == i;
+        circle(cx, cy, hot ? 8 : 6.5f, T.text);
+        circle(cx, cy, hot ? 5.5f : 4, T.group);
+        zone(H_POINT, cx - 13, cy - 13, 26, 26, 0, i);
+    }
+    for (int i = 0; i < c->n; i++) {
+        int hot = (g_hot == H_POINT && g_hotSeg == i) || g_drag == i;
+        if (!hot) continue;
+        float cx = t2x(c->x[i]), cy = gy(c->y[i]);
+        wchar_t l[24];
+        wsprintfW(l, L"%d\x00B0 \x00B7 %d%%", c->x[i], c->y[i]);
+        float w = textW(l, 11.5f, 1) + 16;
+        float lx = cx - w / 2, ly = cy - 32 < PY0 - 14 ? cy + 13 : cy - 32;
+        if (lx < PX0 - 30) lx = PX0 - 30;
+        if (lx + w > PX1 + 16) lx = PX1 + 16 - w;
+        fillRR(lx, ly, w, 21, 6, T.text);
+        text(l, lx, ly, w, 21, 11.5f, 1, T.bg, 1);
+    }
+}
+
+static void tableBox(int col, int row, float *bx, float *by)
+{
+    *bx = col ? TB_BX : TB_AX;
+    *by = TB_ROW0 + row * TB_RH + (TB_RH - TB_BH) / 2.0f;
+}
+
+static void paintTable(const Curve *c)
+{
+    float x = RCOL, R = x + COLW - 16;
+    if (g_tab == 2) {
+        text(L"Temp (\x00B0" L"C)", TB_AX - 10, TB_HEAD, TB_W + 20, 22, 11.5f, 1, T.sub, 1);
+        text(L"Fan (%)", TB_BX - 10, TB_HEAD, TB_W + 20, 22, 11.5f, 1, T.sub, 1);
+    } else {
+        text(curProf()->sensor == SENS_CPU ? L"CPU (\x00B0" L"C)" : L"Liquid (\x00B0" L"C)", TB_AX - 10, TB_HEAD, TB_W + 20, 22, 11.5f, 1, T.sub, 1);
+        text(g_curveTab ? L"Pump (%)" : L"Fans (%)", TB_BX - 10, TB_HEAD, TB_W + 20, 22, 11.5f, 1, T.sub, 1);
+    }
+    if (c->n < LK_MAXPTS) {
+        float w = 70;
+        fillRR(R - w, TB_HEAD - 2, w, 26, 7, g_hot == H_ADDPT ? T.hover : T.track);
+        text(L"+ Add", R - w, TB_HEAD - 2, w, 26, 12, 0, T.text, 1);
+        zone(H_ADDPT, R - w, TB_HEAD - 2, w, 26, 0, 0);
+    }
+    for (int i = 0; i < c->n; i++) {
+        float bx, by;
+        float ry = TB_ROW0 + i * TB_RH;
+        if (i == 0) text(L"up to", x + 16, ry, 60, TB_RH, 11.5f, 0, T.sub, 0);
+        else if (i == c->n - 1) text(L"from", x + 16, ry, 60, TB_RH, 11.5f, 0, T.sub, 0);
+        for (int col = 0; col < 2; col++) {
+            tableBox(col, i, &bx, &by);
+            fillRR(bx, by, TB_W, TB_BH, 6, T.track);
+        }
+        text(L"\x2192", TB_AX + TB_W, ry, TB_BX - TB_AX - TB_W, TB_RH, 12, 0, T.faint, 1);
+        if (c->n > 2) {
+            float cx = R - 12, cy = ry + TB_RH / 2.0f;
+            int hot = g_hot == H_DELPT && g_hotSeg == i;
+            if (hot) circle(cx, cy, 10, T.track);
+            line(cx - 3.5f, cy - 3.5f, cx + 3.5f, cy + 3.5f, 1.4f, hot ? T.text : T.sub);
+            line(cx - 3.5f, cy + 3.5f, cx + 3.5f, cy - 3.5f, 1.4f, hot ? T.text : T.sub);
+            zone(H_DELPT, cx - 12, cy - 12, 24, 24, 0, i);
+        }
+    }
+}
+
+static void paintCooling(void)
+{
+    float x = RCOL, R = x + COLW - 16;
+    Profile *p = curProf();
+    sectionTitle(L"Cooling", x, SEC_Y);
+
+    /* copy button */
+    int copied = g_copiedAt && GetTickCount() - g_copiedAt < 1600;
+    float cbx = x + 16 + 76;
+    fillRR(cbx, SEC_Y - 4, 88, 30, 8, g_hot == H_COPY ? T.hover : T.track);
+    text(copied ? L"Copied \x2713" : L"Copy setup", cbx, SEC_Y - 4, 88, 30, 12.5f, copied, copied ? C_ACCENT() : T.text, 1);
+    zone(H_COPY, cbx, SEC_Y - 4, 88, 30, 0, 0);
+
+    /* profile pill */
+    float pw = textW(p->name, 12.5f, 1) + 40;
+    if (pw > 190) pw = 190;
+    if (!g_edit) {
+        fillRR(R - pw, SEC_Y - 4, pw, 30, 8, g_hot == H_PROFILE ? T.hover : T.track);
+        text(p->name, R - pw + 12, SEC_Y - 4, pw - 34, 30, 12.5f, 1, T.text, 0);
+        chevron(R - 15, SEC_Y + 11, T.sub);
+        zone(H_PROFILE, R - pw, SEC_Y - 4, pw, 30, 0, 0);
+    }
+    if (R - pw - 62 > cbx + 96) text(L"Profile", R - pw - 62, SEC_Y - 4, 54, 30, 12, 0, T.sub, 2);
+
+    group(x, G_Y, 3 * ROW + GR_H + 44);
+    float y = G_Y;
+    static const wchar_t *sn[2] = { L"Liquid", L"CPU" };
+    rowLabel(x, y, ROW, L"Follow", NULL, 80);
+    seg(H_SENSOR, R, y + ROW / 2.0f, 86, sn, 2, p->sensor, 3);
+
+    y += ROW; sep(x, y);
+    static const wchar_t *pm[4] = { L"Quiet", L"Balanced", L"Extreme", L"Curve" };
+    rowLabel(x, y, ROW, L"Pump", NULL, 80);
+    seg(H_PUMPMODE, R, y + ROW / 2.0f, 78, pm, 4, p->pumpMode >= 1 && p->pumpMode <= 3 ? p->pumpMode - 1 : 3, 15);
+
+    y += ROW; sep(x, y);
+    static const wchar_t *vw[2] = { L"Graph", L"Table" };
+    static const wchar_t *cv[2] = { L"Fans", L"Pump" };
+    seg(H_VIEW, x + 16 + 148, y + ROW / 2.0f, 74, vw, 2, g_view, 3);
+    seg(H_CURVE, R, y + ROW / 2.0f, 78, cv, 2, g_curveTab, 3);
+
+    y += ROW; sep(x, y);
+    const Curve *c = curCurve();
+    if (!pumpFixedShown()) {
+        if (g_view == 0) paintGraph(c);
+        else paintTable(c);
+    } else {
+        /* a fixed pump mode is on: the pump curve is kept but not used, so it isn't shown */
+        wchar_t msg[96];
+        static const wchar_t *mn[4] = { L"", L"Quiet", L"Balanced", L"Extreme" };
+        float cx = x + COLW / 2.0f, cy = GR_TOP + GR_H / 2.0f - 46;
+        circle(cx, cy, 20, T.track);
+        ring(cx, cy, 9, 2, T.sub);
+        line(cx, cy, cx + 5, cy - 4, 2, T.sub);
+        wsprintfW(msg, L"Pump mode is %s \x2014 a steady %d%%", mn[p->pumpMode], LK_PUMP_FIXED[p->pumpMode]);
+        text(msg, x + 16, GR_TOP + GR_H / 2.0f - 12, COLW - 32, 24, 14, 1, T.text, 1);
+        text(L"Choose Curve in the Pump row to edit a pump curve", x + 16, GR_TOP + GR_H / 2.0f + 14, COLW - 32, 20, 12, 0, T.sub, 1);
+    }
+
+    y = GR_TOP + GR_H;
+    sep(x, y);
+    wchar_t nowS[160], tv[16];
+    if (g_st.state == LK_OK) {
+        fmtTemp(g_st.sensorUsed, tv);
+        if (g_st.sensorFallback)
+            wsprintfW(nowS, L"CPU temperature unavailable \x2014 following liquid %s", tv);
+        else
+            wsprintfW(nowS, L"Now %s \x2192 fans %d%% \x00B7 pump %d%%", tv, g_st.fanPct, g_st.pumpPct);
+    } else lstrcpyW(nowS, L"Curves apply once the hub is connected");
+    float bw = pumpFixedShown() ? 0 : cvButtons(x, y);
+    text(nowS, x + 16, y, COLW - 32 - bw, 44, 12.5f, 0, g_st.sensorFallback ? C_AMBER : T.sub, 0);
+
+    const wchar_t *hint = !g_cvEdit ? L"The curve is locked so a stray click can't move it: press Edit curve to change it. "
+                                      L"Revert puts back the curve as it was when you pressed Edit."
+        : g_view == 0
+        ? L"Drag a dot to move it, double-click to add one, right-click a dot to remove it. "
+          L"Pump stays at 50% or more, fans at 20% or more; liquid at 57\x00B0 or more runs everything at 100%."
+        : L"Type a temperature and a percentage; Enter or Tab moves on. Below the first temperature the first "
+          L"value applies, above the last the last. Pump stays at 50% or more, fans at 20% or more.";
+    textWrap(hint, x + 16, GR_TOP + GR_H + 44 + 10, COLW - 32, 52, 11.5f, T.faint);
+}
+
+/* ------------------------------------------------------------------ log: what happened since Panel started
+ * Kept in memory (the last 300 lines) and appended to %LOCALAPPDATA%\\Panel\\panel.log (cut back to its newest 128 KB past 256 KB). */
+enum { LG_INFO, LG_WARN, LG_ERR };
+#define LOG_N 300
+static struct { SYSTEMTIME t; int lvl; wchar_t s[128]; } g_log[LOG_N];
+static int g_logHead, g_logCount, g_logUnseen;     /* unseen: warnings / errors since the log window was last opened */
+static HWND g_logWnd, g_logEdit;
+static void logRefresh(void);
+
+static void logFile(const wchar_t *line)
+{
+    wchar_t dir[MAX_PATH], path[MAX_PATH];
+    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", dir, MAX_PATH);
+    if (!n || n >= MAX_PATH - 20) return;
+    lstrcatW(dir, L"\\Panel");
+    CreateDirectoryW(dir, NULL);
+    wsprintfW(path, L"%s\\panel.log", dir);
+    HANDLE h = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+    LARGE_INTEGER sz;
+    if (GetFileSizeEx(h, &sz) && sz.QuadPart > 256 * 1024) {      /* too big: keep the newest half, from a line start */
+        CloseHandle(h);
+        h = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (h == INVALID_HANDLE_VALUE) return;
+        DWORD keep = 128 * 1024, rd = 0;
+        char *b = malloc(keep);
+        LARGE_INTEGER off;
+        off.QuadPart = sz.QuadPart - keep;
+        if (b && SetFilePointerEx(h, off, NULL, FILE_BEGIN) && ReadFile(h, b, keep, &rd, NULL)) {
+            DWORD s = 0;
+            while (s < rd && b[s] != '\n') s++;
+            if (s < rd) s++;
+            LARGE_INTEGER z = { 0 };
+            SetFilePointerEx(h, z, NULL, FILE_BEGIN);
+            DWORD w;
+            WriteFile(h, b + s, rd - s, &w, NULL);
+            SetEndOfFile(h);
+        }
+        free(b);
+        LARGE_INTEGER e = { 0 };
+        SetFilePointerEx(h, e, NULL, FILE_END);
+    }
+    char u[512];
+    int k = WideCharToMultiByte(CP_UTF8, 0, line, -1, u, sizeof u - 2, NULL, NULL);
+    if (k > 0) { u[k - 1] = '\r'; u[k] = '\n'; DWORD w; WriteFile(h, u, (DWORD)k + 1, &w, NULL); }
+    CloseHandle(h);
+}
+
+static void logAdd(int lvl, const wchar_t *fmt, ...)
+{
+    int i = (g_logHead + g_logCount) % LOG_N;
+    if (g_logCount == LOG_N) g_logHead = (g_logHead + 1) % LOG_N; else g_logCount++;
+    GetLocalTime(&g_log[i].t);
+    g_log[i].lvl = lvl;
+    va_list a;
+    va_start(a, fmt);
+    vswprintf(g_log[i].s, 128, fmt, a);
+    va_end(a);
+    if (lvl != LG_INFO && !(g_logWnd && IsWindowVisible(g_logWnd))) g_logUnseen++;
+    wchar_t line[200];
+    swprintf(line, 200, L"%04d-%02d-%02d %02d:%02d:%02d  %ls  %ls", g_log[i].t.wYear, g_log[i].t.wMonth, g_log[i].t.wDay,
+             g_log[i].t.wHour, g_log[i].t.wMinute, g_log[i].t.wSecond, lvl == LG_ERR ? L"ERROR" : lvl == LG_WARN ? L"WARN " : L"info ", g_log[i].s);
+    logFile(line);
+    if (g_logWnd) logRefresh();
+}
+
+static ULONGLONG g_startAt, g_checksAt;
+enum { ST_CHECKING, ST_OK, ST_WARN };
+static int statusEval(wchar_t *msg, int n);
+static int g_stLast = -1;
+static wchar_t g_stMsg[80];
+static int g_stTab = -1;                         /* the tab the current warning is about */
+
+static void paintFooter(void)
+{
+    float fy = g_winH - 46;
+    float x = LCOL;
+    toggle(H_AUTOSTART, x + 16 + 42, fy + 20, g_autostart == 1);
+    text(L"Start with Windows", x + 16 + 52, fy + 6, 180, 28, 12.5f, 0, g_autostart < 0 ? T.faint : T.text, 0);
+    {
+        /* version + updates: "Check for updates", or an "Update to x" button; nothing installs until it is clicked */
+        wchar_t uv[24], uw[96], ut[140];
+        int us = updState(uv, 24, uw, 96);
+        float ux = x + 250, uy = fy + 6;
+        if (us == UPD_AVAILABLE) {
+            swprintf(ut, 140, L"Update to %ls", uv);
+            float bw = textW(ut, 12, 1) + 28;
+            fillRR(ux, fy + 7, bw, 26, 13, g_hot == H_UPDATE ? alpha(C_ACCENT(), 0xD0) : C_ACCENT());
+            text(ut, ux, fy + 7, bw, 26, 12, 1, ARGBC(0xFFFFFF), 1);
+            zone(H_UPDATE, ux, fy + 7, bw, 26, 0, 0);
+            swprintf(ut, 140, L"you have %ls", PANEL_VERSION);
+            text(ut, ux + bw + 10, uy, 160, 28, 11.5f, 0, T.faint, 0);
+        } else {
+            int id = 0;
+            ARGB uc = T.sub;
+            const wchar_t *lead = NULL;
+            switch (us) {
+            case UPD_CHECKING: lstrcpyW(ut, L"Checking for updates\x2026"); break;
+            case UPD_BUSY:     swprintf(ut, 140, L"Downloading %ls\x2026", uv); uc = C_ACCENT(); break;
+            case UPD_READY:    swprintf(ut, 140, L"Restarting with %ls\x2026", uv); uc = C_ACCENT(); break;
+            case UPD_LATEST:   lstrcpyW(ut, L"Up to date \x2713"); id = H_UPDCHECK; break;
+            case UPD_CHECKFAIL: swprintf(ut, 140, L"Couldn't check (%ls) \x00B7 retry", uw); uc = C_AMBER; id = H_UPDCHECK; break;
+            case UPD_FAILED:   swprintf(ut, 140, L"Update failed: %ls \x00B7 retry", uw); uc = C_AMBER; id = H_UPDATE; break;
+            default:           lstrcpyW(ut, L"Check for updates"); id = H_UPDCHECK; break;
+            }
+            if (us == UPD_NONE || us == UPD_LATEST || us == UPD_CHECKING) lead = PANEL_VERSION;
+            float lx = ux;
+            if (lead) {
+                wchar_t lv[24];
+                swprintf(lv, 24, L"v%ls \x00B7", lead);
+                text(lv, lx, uy, 80, 28, 11.5f, 0, T.faint, 0);
+                lx += textW(lv, 11.5f, 0) + 6;
+            }
+            float tw = textW(ut, 11.5f, 0) + 4;
+            if (tw > 330) tw = 330;
+            text(ut, lx, uy, tw, 28, 11.5f, 0, id && g_hot == id ? T.text : uc, 0);
+            if (id) zone(id, lx - 4, fy + 8, tw + 8, 24, 0, 0);
+        }
+    }
+    {
+        /* right side, quiet: [Logs] · [status] [dot] [theme] */
+        wchar_t sm[80];
+        int st = statusEval(sm, 80);
+        float dotX = WIN_W - LCOL - 20 - 34;
+        float sw = 200, sx = dotX - 16 - sw;
+        text(sm, sx, fy + 6, sw, 28, 11.5f, 0, st == ST_WARN ? C_AMBER : T.sub, 2);
+        if (st == ST_WARN && g_stTab >= 0) zone(H_STATUS, sx, fy + 8, sw, 24, 0, g_stTab);
+        float tw = textW(sm, 11.5f, 0);
+        float dx = dotX - 16 - (tw < sw ? tw : sw) - 14;          /* the separator sits just left of the status text */
+        text(L"\x00B7", dx, fy + 6, 10, 28, 11.5f, 0, T.faint, 1);
+        wchar_t lb[24];
+        if (g_logUnseen) swprintf(lb, 24, L"Logs %d", g_logUnseen); else lstrcpyW(lb, L"Logs");
+        float lw = g_logUnseen ? 50 : 36, lx = dx - 4 - lw;
+        text(lb, lx, fy + 6, lw, 28, 11.5f, 0, g_logUnseen ? C_AMBER : (g_hot == H_LOGS ? T.text : T.sub), 2);
+        zone(H_LOGS, lx - 4, fy + 8, lw + 8, 24, 0, 0);
+    }
+    themeButton(WIN_W - LCOL - 20, fy + 20);
+    g_pulseX = WIN_W - LCOL - 20 - 34;                  /* the hub status dot, left of the theme button */
+    g_pulseY = fy + 20;
+}
+
+/* ------------------------------------------------------------------ Tune Checker tab (Tune Check, read-only) */
+static void tcCheck(float x, float y, float pw, ARGB c)
+{
+    line(x, y + 3.5f, x + 3, y + 6.5f, pw, c);
+    line(x + 3, y + 6.5f, x + 9, y, pw, c);
+}
+
+static void tcIcon(float cx, float cy, int st)
+{
+    switch (st) {
+    case TS_OK: circle(cx, cy, 9, C_ACCENT()); tcCheck(cx - 4.5f, cy - 3.3f, 1.8f, KNOB_C()); break;
+    case TS_BAD:
+        circle(cx, cy, 9, C_RED);
+        line(cx - 3.3f, cy - 3.3f, cx + 3.3f, cy + 3.3f, 1.8f, KNOB_C());
+        line(cx - 3.3f, cy + 3.3f, cx + 3.3f, cy - 3.3f, 1.8f, KNOB_C());
+        break;
+    case TS_INFO: case TS_WAIT: ring(cx, cy, 8, 1.6f, T.faint); break;
+    default: line(cx - 4, cy, cx + 4, cy, 1.8f, T.faint); break;
+    }
+}
+
+static void tcRow(float x, float y, const TcRow *r)
+{
+    float R = x + COLW - 16;
+    if (r->sub[0]) {
+        text(r->label, x + 16, y + ROW / 2.0f - 19, 250, 20, 13.5f, 0, T.text, 0);
+        text(r->sub, x + 16, y + ROW / 2.0f + 1, 270, 18, 11.5f, 0, r->st == TS_BAD ? C_RED : T.sub, 0);
+    } else {
+        text(r->label, x + 16, y, 250, ROW, 13.5f, 0, T.text, 0);
+    }
+    if (r->st == TS_STOCK) {
+        if (r->val[0]) text(r->val, R - 52 - 120, y, 120, ROW, 14, 1, T.text, 2);
+        text(L"STOCK", R - 48, y, 48, ROW, 11.5f, 0, T.sub, 2);
+    } else {
+        if (r->val[0]) text(r->val, R - 30 - 130, y, 130, ROW, 14, 1, r->st == TS_BAD ? C_RED : T.text, 2);
+        tcIcon(R - 9, y + ROW / 2.0f, r->st);
+    }
+}
+
+static void paintTune(void)
+{
+    const TcView *v = tcView();
+    float x = LCOL, R = x + COLW - 16;
+    int crow = v->cpu.state == CPU_OK && v->cpu.ncores > 0 ? (v->cpu.ncores + 7) / 8 : 0;
+    const float CH = 46;
+
+    /* processor */
+    sectionTitle(L"Processor", x, SEC_Y);
+    text(L"Curve Optimizer \x00B7 memory", R - 240, SEC_Y, 240, 22, 11.5f, 0, T.faint, 2);
+    float gh = ROW + crow * (CH + 8) + (crow ? 6 : 0) + ROW, y = G_Y;
+    group(x, G_Y, gh);
+    tcRow(x, y, &v->co);
+    if (v->co.st == TS_NA) zone(H_TCINFO, x, y, COLW, ROW, 0, 0);
+    y += ROW;
+    if (crow) {
+        float cw = (COLW - 32 - 7 * 6) / 8.0f;
+        for (int i = 0; i < v->cpu.ncores; i++) {
+            float cx = x + 16 + (i % 8) * (cw + 6), cy = y + 2 + (i / 8) * (CH + 8);
+            int bad = v->coBad[i];
+            fillRR(cx, cy, cw, CH, 10, bad ? alpha(C_RED, T.dark ? 0x2A : 0x1C) : T.track);
+            wchar_t lab[16], val[16];
+            wsprintfW(lab, L"Core %d", i);
+            int c = v->cpu.co[i];
+            if (c > 0) wsprintfW(val, L"+%d", c); else if (c < 0) wsprintfW(val, L"\x2212%d", -c); else lstrcpyW(val, L"0");
+            text(lab, cx, cy + 5, cw, 16, 10, 0, T.sub, 1);
+            text(val, cx, cy + 19, cw, 22, 14, 1, bad ? C_RED : T.text, 1);
+        }
+        y += crow * (CH + 8) + 6;
+    }
+    sep(x, y);
+    tcRow(x, y, &v->memRow);
+
+    /* buttons: save the setup you have now, read again */
+    float by = G_Y + gh + 16;
+    int saved = g_tcSavedAt && GetTickCount() - g_tcSavedAt < 1800;
+    fillRR(x, by, 160, 36, 10, g_hot == H_TCSAVE ? alpha(T.text, 0xD0) : T.text);
+    text(saved ? L"Saved \x2713" : L"Save as my setup", x, by, 160, 36, 13, 1, T.bg, 1);
+    if (v->ok) zone(H_TCSAVE, x, by, 160, 36, 0, 0);
+    button(H_TCCHECK, x + 170, by + 4, 104, 28, L"Check now");
+    textWrap(L"Read-only: reads the Curve Optimizer (PawnIO + RyzenSMU), the memory speed (SMBIOS) and the Radeon tuning (AMD ADLX), "
+             L"and compares them with the setup you saved. When Panel starts with Windows it checks again a minute later "
+             L"and opens this tab if something changed.",
+             x + 16, by + 50, COLW - 32, 80, 11, T.faint);
+
+    /* graphics */
+    x = RCOL; R = x + COLW - 16;
+    sectionTitle(L"Graphics", x, SEC_Y);
+    text(L"Voltage \x00B7 clocks \x00B7 power", R - 240, SEC_Y, 240, 22, 11.5f, 0, T.faint, 2);
+    group(x, G_Y, 4 * ROW);
+    if (v->ok && !v->gpu.ok) {
+        TcRow r;
+        memset(&r, 0, sizeof r);
+        r.st = TS_NA;
+        lstrcpyW(r.label, L"No AMD Radeon card found");
+        lstrcpyW(r.sub, L"Reads the settings AMD Adrenalin and MSI Afterburner change");
+        tcRow(x, G_Y, &r);
+    } else {
+        tcRow(x, G_Y, &v->volt);
+        sep(x, G_Y + ROW); tcRow(x, G_Y + ROW, &v->clk);
+        sep(x, G_Y + 2 * ROW); tcRow(x, G_Y + 2 * ROW, &v->power);
+        sep(x, G_Y + 3 * ROW); tcRow(x, G_Y + 3 * ROW, &v->vram);
+    }
+
+    /* fans: what Panel wrote, read back from the chip and the driver every second */
+    {
+        const FanView *fv = fanView();
+        TcRow r;
+        memset(&r, 0, sizeof r);
+        lstrcpyW(r.label, L"Fans");
+        if (!fv->ok) r.st = TS_WAIT;
+        else if (fv->chkSt == 0) { r.st = TS_NA; lstrcpyW(r.val, L"BIOS / driver"); }
+        else if (GetTickCount64() - fv->at > 8000) { r.st = TS_BAD; lstrcpyW(r.sub, L"Panel's fan loop has stopped"); }
+        else if (fv->chkSt == 1) { r.st = TS_OK; lstrcpynW(r.sub, fv->chk, 120); }
+        else { r.st = TS_BAD; lstrcpynW(r.sub, fv->chk, 120); }
+        float fy = G_Y + 4 * ROW + 16;
+        group(x, fy, ROW);
+        tcRow(x, fy, &r);
+    }
+}
+
+/* ------------------------------------------------------------------ Fans tab */
+#define FC_H   100
+#define FC_GAP 10
+#define FS_ROW 38
+#define FS_PAD 6                         /* space above the first and below the last sensor row */
+#define FR_BOT (GR_TOP + GR_H + 44 + ROW)             /* bottom of the curve group */
+
+static const wchar_t *FSRC_DEF[FSRC_N] = { L"CPU", L"GPU", L"GPU hotspot", L"GPU memory", L"Coolant", L"Motherboard",
+                                           L"SSD 1", L"SSD 2", L"SSD 3", L"SSD 4" };
+static const wchar_t *srcLabel(const FanView *v, int i) { return v->srcName[i][0] ? v->srcName[i] : FSRC_DEF[i]; }
+static int srcExists(const FanView *v, int i) { return i < FSRC_SSD0 || i - FSRC_SSD0 < v->nssd; }
+
+/* the green marker in the graph: the temperature the curve is read at, and what Panel asks for */
+/* the curve's value at t, as fans.c evaluates it (above the last point: 100%), capped by Max */
+static int fanCurveAt(const FanCurve *f, float t)
+{
+    const Curve *c = &f->cv;
+    int n = c->n < 1 ? 1 : c->n, p;
+    if (t <= c->x[0]) p = c->y[0];
+    else if (t > c->x[n - 1]) p = 100;
+    else {
+        p = c->y[n - 1];
+        for (int i = 1; i < n; i++)
+            if (t <= c->x[i]) {
+                float a = (t - c->x[i - 1]) / (float)(c->x[i] - c->x[i - 1]);
+                p = (int)lroundf(c->y[i - 1] + a * (c->y[i] - c->y[i - 1]));
+                break;
+            }
+    }
+    return p > f->maxSpd ? f->maxSpd : p;
+}
+
+/* the graph's markers: the blue one always sits on the curve (the temperature it is read at and the curve's %);
+ * a manual override is a second, amber marker at the manual % (GPU: only when it is above the curve) */
+static void fanLive(float *t, int *pct, int *live, int *man)
+{
+    const FanView *v = fanView();
+    const FanCurve *f = &g_fcfg.c[g_fcurve];
+    *t = v->inT[g_fcurve];
+    if (isnan(*t) && f->mix == FMIX_ONE) *t = v->src[f->src];
+    *live = v->ok && !isnan(*t);
+    *pct = *live ? fanCurveAt(f, *t) : -1;
+    *man = -1;
+    int m = v->manual[g_fcurve];
+    if (*live && m >= 0 && v->ctl[g_fcurve] == FCTL_ON && (g_fcurve == FT_GPU ? m > *pct : m != *pct)) *man = m;
+}
+
+static int fansCards(const FanView *v)
+{
+    int n = 1;                                            /* the Radeon */
+    if (v->sio == SIO_OK) { for (int i = 0; i < v->nch; i++) if (v->ch[i].shown) n++; }
+    else if (v->ok) n++;                                  /* one card that says why the board is not readable */
+    return n;
+}
+
+/* one row per visible sensor, in the same order paintFans draws them (the card is sized from this) */
+static int fansSensorRows(const FanView *v)
+{
+    int n = 0;
+    if (v->srcShow[FSRC_CPU]) n++;
+    if (v->srcShow[FSRC_COOL]) n++;
+    if (v->srcShow[FSRC_GEDGE]) n++;
+    if (v->srcShow[FSRC_GHOT]) n++;
+    if (v->srcShow[FSRC_GMEM]) n++;
+    n += v->nsen;                                                 /* motherboard Super I/O, already 30 s held */
+    for (int i = 0; i < v->nssd; i++) if (v->srcShow[FSRC_SSD0 + i]) n++;
+    return n;
+}
+
+static int fansWarnLines(const FanView *v) { return (v->fanControlRunning ? 1 : 0) + (v->warn[0] ? 1 : 0); }
+static float fansSensTop(const FanView *v)
+{
+    int rows = (fansCards(v) + 1) / 2;
+    return G_Y + rows * (FC_H + FC_GAP) + fansWarnLines(v) * 18 + 14;
+}
+
+/* reserved Fans height: enough cards and sensors that showing or hiding a row never resizes the window */
+#define FAN_RESERVE_CARDS 4
+#define FAN_RESERVE_WARN  2
+#define FAN_RESERVE_SENS  11        /* CPU, coolant, GPU x3, motherboard (+ optional), 4 NVMe */
+static float fansBottomReserved(void)
+{
+    int rows = (FAN_RESERVE_CARDS + 1) / 2;
+    float left = G_Y + rows * (FC_H + FC_GAP) + FAN_RESERVE_WARN * 18 + 14 + 28 + FAN_RESERVE_SENS * FS_ROW + 2 * FS_PAD;
+    return left > FR_BOT ? left : FR_BOT;
+}
+
+/* Tune Checker: processor block (16 cores = 2 rows of chips) + save buttons + note, and
+ * graphics (4 rows + the Fans check row). */
+static float tuneBottomReserved(void)
+{
+    const float CH = 46;
+    int crow = (16 + 7) / 8;                                  /* MAXCORES in two rows */
+    float gh = ROW + crow * (CH + 8) + 6 + ROW;
+    float left = G_Y + gh + 16 + 36 + 50 + 80;                /* buttons + the read-only note */
+    float right = G_Y + 4 * ROW + 16 + ROW;                   /* graphics + Fans row */
+    return left > right ? left : right;
+}
+
+static void ftoggle(int id, int val, float right, float cy, int on)
+{
+    float w = 36, h = 21, x = right - w, y = cy - h / 2;
+    int hot = g_hot == id && g_hotSeg == val;
+    fillRR(x, y, w, h, h / 2, on ? C_ACCENT() : (hot ? T.hover : T.track));
+    float kx = on ? x + w - h / 2 : x + h / 2;
+    circle(kx, cy + 0.6f, h / 2 - 2.2f, 0x22000000);
+    circle(kx, cy, h / 2 - 2.5f, KNOB_C());
+    zone(id, x - 4, y - 4, w + 8, h + 8, 0, val);
+}
+
+#define FT_AIO FAN_NT                               /* the Titan's radiator fans: a third manual slider (link.c, not fans.c) */
+static float g_fsx0[FAN_NT + 1], g_fsx1[FAN_NT + 1]; /* the manual sliders (Top Intake, GPU Fan, AIO Fans), as last drawn */
+static int g_fmanDrag = -1, g_fmanT;               /* the value being dragged, and which output */
+static DWORD g_fmanAt;
+#define FDRAG(t) ((t) == FT_GPU ? 6 : (t) == FT_AIO ? 7 : 3)   /* g_dragSlider while a fan slider is held */
+
+/* slider: -1 a plain bar; else the knob's %, and the card gets the manual override slider (Titan style) */
+/* titanLines: the CPU Fan card shows the Titan 280 RX's two fans as two fixed rows (no board PWM, no bar). */
+static int titanFans(int rpm[2], int pct[2])
+{
+    int n = 0;
+    if (g_st.state != LK_OK) return 0;
+    for (int i = 0; i < g_st.ndev && n < 2; i++)
+        if (devIsFan(&g_st.dev[i])) { rpm[n] = g_st.dev[i].rpm; pct[n] = g_st.dev[i].pct; n++; }
+    return n;
+}
+static void fanCard(float x, float y, float w, const wchar_t *name, const wchar_t *tag, ARGB tagC, int pct, int rpm, int dim, int tgt, int en,
+                    int slider, int manual, int titanLines)
+{
+    fillRR(x, y, w, FC_H, 12, T.group);
+    int hasToggle = 0;                                 /* no per-fan on/off: with Panel control on, Panel always runs both curves */
+    text(name, x + 14, y + 9, w - 28 - (hasToggle ? 40 : 0), 20, 12.5f, 1, dim ? T.faint : T.text, 0);
+    if (tag && tag[0]) text(tag, x + 14, y + 28, w - 28, 16, 10.5f, 0, tagC, 0);
+    if (hasToggle) ftoggle(H_FEN, tgt, x + w - 12, y + 19, en);
+    wchar_t pv[16], rv[40];
+    if (titanLines) {
+        int tr[2] = { -1, -1 }, tp[2] = { -1, -1 };
+        titanFans(tr, tp);
+        float row0 = y + 46, rh = 22;
+        for (int i = 0; i < 2; i++) {
+            wchar_t lab[8], val[24];
+            wsprintfW(lab, L"Fan %d", i + 1);
+            if (tr[i] >= 0) fmtRpm(tr[i], val); else lstrcpyW(val, L"\x2013");
+            text(lab, x + 14, row0 + i * rh, 50, rh, 12, 0, T.sub, 0);
+            text(val, x + 14, row0 + i * rh, w - 28, rh, 13, 1, dim ? T.faint : T.text, 2);
+        }
+    } else {
+        if (pct >= 0) wsprintfW(pv, L"%d%%", pct); else lstrcpyW(pv, L"\x2013");
+        if (tgt == FT_AIO) {                            /* the Titan's two fans on one line */
+            int tr[2] = { -1, -1 }, tp[2] = { -1, -1 };
+            if (titanFans(tr, tp) == 2) wsprintfW(rv, L"%d \x00B7 %d RPM", tr[0], tr[1]);
+            else if (tr[0] >= 0) fmtRpm(tr[0], rv);
+            else lstrcpyW(rv, L"\x2013 RPM");
+        } else if (rpm >= 0) fmtRpm(rpm, rv); else lstrcpyW(rv, L"\x2013 RPM");
+        text(pv, x + 14, y + 44, w - 28, 30, 22, 2, dim ? T.faint : T.text, 0);
+        text(rv, x + 14, y + 44, w - 28, 30, 12.5f, 0, T.sub, 2);
+    }
+    float bx = x + 14, bw = w - 28, by = y + FC_H - 14;
+    if (titanLines) {                                   /* no bar: the two RPM lines use that space */
+    } else if (slider < 0) {
+        fillRR(bx, by, bw, 4, 2, T.track);
+        if (pct > 0) fillRR(bx, by, bw * (pct > 100 ? 100 : pct) / 100.0f, 4, 2, dim ? T.faint : C_ACCENT());
+    } else {
+        float sx0 = bx + 9, sx1 = bx + bw - 9, cy = by;
+        float kx = sx0 + (sx1 - sx0) * (slider > 100 ? 100 : slider) / 100.0f;
+        fillRR(sx0, cy - 2.5f, sx1 - sx0, 5, 2.5f, T.track);
+        fillRR(sx0, cy - 2.5f, kx - sx0, 5, 2.5f, manual ? C_AMBER : C_ACCENT());
+        circle(kx, cy + 0.6f, 9.5f, 0x26000000);
+        circle(kx, cy, 9, KNOB_C());
+        if (!T.dark) ring(kx, cy, 9, 1, T.line);
+        int ft = tgt >= 0 ? tgt : FT_CHASSIS;
+        zone(H_FSLIDER, sx0 - 12, cy - 12, sx1 - sx0 + 24, 24, 0, ft);
+        g_fsx0[ft] = sx0; g_fsx1[ft] = sx1;
+        if (manual) {                                 /* back to the curve */
+            float aw = 44, ax = x + w - 12 - (hasToggle ? 36 + 8 : 0) - aw, ay = y + 8;
+            fillRR(ax, ay, aw, 22, 7, g_hot == H_FAUTO && g_hotSeg == ft ? T.hover : T.track);
+            text(L"Auto", ax, ay, aw, 22, 11, 1, T.text, 1);
+            zone(H_FAUTO, ax, ay, aw, 22, 0, ft);
+        }
+    }
+}
+
+/* the Titan 280 RX's two fans, from the same readings the Titan tab already shows (g_st; link.c is not touched) */
+
+/* the Titan 280 RX's radiator fans in the Fans tab: what the AIO tab's curve gives them, and a manual override that can
+ * only make them faster (link.c ends it by itself if the liquid reaches 50 C) */
+static void aioCard(float x, float y, float w)
+{
+    wchar_t tb[64], lv[16];
+    ARGB tc = T.faint;
+    const wchar_t *tag;
+    int ok = g_st.state == LK_OK, sl = -1, man = 0;
+    int pct = ok ? g_st.fanPct : -1, m = ok ? g_st.fanManual : -1, cur = ok ? g_st.fanCurvePct : -1;
+    if (!ok) tag = L"Titan not connected";
+    else {
+        man = m >= 0;
+        sl = man ? m : pct;
+        if (g_fmanT == FT_AIO && g_fmanDrag >= 0 && (g_dragSlider == 7 || GetTickCount() - g_fmanAt < 1500)) { sl = g_fmanDrag; man = 1; m = g_fmanDrag; }
+        if (man) {
+            tc = C_AMBER;
+            if (cur > m) swprintf(tb, 64, L"Manual %d%% \x00B7 curve is higher: %d%%", m, cur);
+            else swprintf(tb, 64, L"Manual %d%%", m);
+        } else {
+            fmtTemp(g_st.sensorUsed, lv);
+            swprintf(tb, 64, L"Curve \x00B7 %ls %ls", g_st.sensorFallback || curProf()->sensor == SENS_LIQUID ? L"Liquid" : L"CPU", lv);
+            tc = C_ACCENT();
+        }
+        tag = tb;
+    }
+    fanCard(x, y, w, L"AIO Fans", tag, tc, pct, -1, !ok, ok ? FT_AIO : -1, 0, sl, man, 0);
+}
+
+static void fanSourceText(const FanView *v, const FanCurve *f, wchar_t *out);
+
+/* what a controllable fan's card says under its name */
+static const wchar_t *ctlTag(const FanView *v, int t, ARGB *c, wchar_t *buf)
+{
+    *c = T.faint;
+    switch (v->ctl[t]) {
+    case FCTL_ON:
+        if (v->manual[t] >= 0) { *c = C_AMBER; swprintf(buf, 48, L"Manual %d%%", v->manual[t]); return buf; }
+        else {
+            wchar_t sn[48], tv[16];
+            fanSourceText(v, &g_fcfg.c[t], sn);
+            fmtTemp(v->inT[t], tv);
+            *c = C_ACCENT();
+            swprintf(buf, 48, L"Curve \x00B7 %ls %ls", sn, tv);
+            return buf;
+        }
+    case FCTL_SAFE: *c = C_AMBER; return L"Sensor lost \x00B7 100%";
+    case FCTL_WAIT: if (v->waitS > 0) { swprintf(buf, 48, L"Panel in %d s", v->waitS); return buf; } return L"Waiting for the sensor";
+    case FCTL_BLOCKED: *c = C_AMBER; return L"Fan Control is running";
+    case FCTL_ERR: *c = C_RED; return L"Write failed";
+    default: return t == FT_GPU ? L"Driver" : L"BIOS";
+    }
+}
+
+static void sensorRow(float x, float y, const wchar_t *label, const wchar_t *sub, float t, int first)
+{
+    float R = x + COLW - 16;
+    if (!first) sep(x, y);
+    if (sub && sub[0]) {
+        text(label, x + 16, y + FS_ROW / 2.0f - 17, 250, 17, 12.5f, 0, T.text, 0);
+        text(sub, x + 16, y + FS_ROW / 2.0f + 1, 270, 15, 10.5f, 0, T.faint, 0);
+    } else text(label, x + 16, y, 250, FS_ROW, 12.5f, 0, T.text, 0);
+    wchar_t v[16];
+    fmtTemp(t, v);
+    text(v, R - 120, y, 120, FS_ROW, 13.5f, 1, T.text, 2);
+}
+
+static const wchar_t *sioHint(int s)
+{
+    switch (s) {
+    case SIO_NO_PAWNIO: return L"Install LibreHardwareMonitor once (it sets up PawnIO)";
+    case SIO_NO_ACCESS: return L"Run Panel as administrator";
+    case SIO_NO_MODULE: return L"PawnIO refused the LpcIO module";
+    case SIO_BUSY: return L"Another program holds the ISA bus; retrying";
+    case SIO_NOT_FOUND: return L"No Nuvoton Super I/O at 0x2E / 0x4E";
+    case SIO_DENIED: return L"PawnIO refused the hardware-monitor ports";
+    case SIO_BADVENDOR: return L"The chip did not answer as Nuvoton";
+    case SIO_UNKNOWN: return L"Unsupported chip or base address";
+    default: return L"Looking for the Super I/O\x2026";
+    }
+}
+
+/* [ - value + ] right-aligned at `right`; code: 0 hysteresis, 1 response time, 2 max speed, 3 start delay */
+static void stepperW(int id, int code, float right, float cy, const wchar_t *val, float w)
+{
+    float h = 28, x = right - w, y = cy - h / 2;
+    fillRR(x, y, w, h, 8, T.track);
+    for (int k = 0; k < 2; k++) {
+        float bx = k ? x + w - 28 : x;
+        if (g_hot == id && g_hotSeg == code * 2 + k) fillRR(bx + 2, y + 2, 24, h - 4, 6, T.hover);
+        text(k ? L"+" : L"\x2212", bx, y, 28, h, 14, 0, T.text, 1);
+        zone(id, bx, y, 28, h, 0, code * 2 + k);
+    }
+    text(val, x + 28, y, w - 56, h, 12.5f, 1, T.text, 1);
+}
+static void stepperId(int id, int code, float right, float cy, const wchar_t *val) { stepperW(id, code, right, cy, val, 104); }
+static void stepper(int code, float right, float cy, const wchar_t *val) { stepperId(H_FSTEP, code, right, cy, val); }
+
+static void fanSourceText(const FanView *v, const FanCurve *f, wchar_t *out)
+{
+    int n = 0;
+    for (int i = 0; i < FSRC_N; i++) if (f->mask & (1u << i)) n++;
+    if (f->mix == FMIX_MAX) swprintf(out, 48, L"Highest of %d", n);
+    else if (f->mix == FMIX_AVG) swprintf(out, 48, L"Average of %d", n);
+    else lstrcpynW(out, srcLabel(v, f->src), 48);
+}
+
+static void paintFans(void)
+{
+    const FanView *v = fanView();
+    float x = LCOL, R = x + COLW - 16;
+
+    /* controls */
+    sectionTitle(L"Controls", x, SEC_Y);
+    toggle(H_FMASTER, R, SEC_Y + 11, g_fcfg.master);
+    text(L"Panel control", R - 42 - 150, SEC_Y, 142, 22, 12, 0, T.sub, 2);
+    float cw = (COLW - FC_GAP) / 2.0f;
+    int k = 0;
+    wchar_t tb[48];
+    ARGB tc;
+    if (v->sio == SIO_OK) {
+        /* order: the CPU's (Titan) fans first, top left; Top Intake right of them; the GPU card follows the rest */
+        int ord[FAN_MAXCH], no = 0;
+        for (int i = 0; i < v->nch; i++) if (i == 1 && !lstrcmpW(v->ch[i].name, L"CPU Fan")) ord[no++] = i;
+        for (int i = 0; i < v->nch; i++) if (!(i == 1 && !lstrcmpW(v->ch[i].name, L"CPU Fan"))) ord[no++] = i;
+        for (int oi = 0; oi < no; oi++) {
+            int i = ord[oi];
+            const FanCh *c = &v->ch[i];
+            if (!c->shown) continue;
+            float cx = x + (k % 2) * (cw + FC_GAP), cy = G_Y + (k / 2) * (FC_H + FC_GAP);
+            int pct = c->pwm >= 0 ? (c->pwm * 100 + 127) / 255 : -1;
+            int ctl = i == 0 && v->canCtl[FT_CHASSIS];
+            int titan = i == 1 && !lstrcmpW(c->name, L"CPU Fan"); /* CPU_FAN header: Titan 280 RX; the board PWM is kept, the tach is the AIO pump and is not shown */
+            if (titan) {                                  /* the Titan's radiator fans: curve in the AIO tab, override here */
+                aioCard(cx, cy, cw);
+                k++;
+                continue;
+            }
+            const wchar_t *tag = ctl ? ctlTag(v, FT_CHASSIS, &tc, tb) : L"BIOS";
+            if (!ctl) tc = T.faint;
+            int sl = -1, man = 0;
+            if (ctl && v->ctl[FT_CHASSIS] == FCTL_ON) {          /* manual override slider while Panel controls it */
+                man = v->manual[FT_CHASSIS] >= 0;
+                sl = v->outPct[FT_CHASSIS] >= 0 ? v->outPct[FT_CHASSIS] : pct;
+                if (g_fmanT == FT_CHASSIS && g_fmanDrag >= 0 && (g_dragSlider == 3 || GetTickCount() - g_fmanAt < 1500)) { sl = g_fmanDrag; man = 1; }
+                if (man && g_fmanT == FT_CHASSIS && g_fmanDrag >= 0 && g_dragSlider == 3) { swprintf(tb, 48, L"Manual %d%%", g_fmanDrag); tag = tb; tc = C_AMBER; }
+            }
+            fanCard(cx, cy, cw, ctl ? g_fcfg.c[FT_CHASSIS].name : c->name, tag, tc, pct, c->rpm, 0, ctl ? FT_CHASSIS : -1,
+                    g_fcfg.en[FT_CHASSIS], sl, man, 0);
+            k++;
+        }
+    } else if (v->ok) {
+        float cx = x, cy = G_Y;
+        fillRR(cx, cy, cw, FC_H, 12, T.group);
+        text(L"Motherboard fans", cx + 14, cy + 9, cw - 28, 20, 12.5f, 1, T.text, 0);
+        textWrap(sioHint(v->sio), cx + 14, cy + 32, cw - 28, FC_H - 40, 11, C_AMBER);
+        k++;
+    }
+    {
+        float cx = x + (k % 2) * (cw + FC_GAP), cy = G_Y + (k / 2) * (FC_H + FC_GAP);
+        int ctl = v->canCtl[FT_GPU];
+        const wchar_t *tag = ctl ? ctlTag(v, FT_GPU, &tc, tb) : L"Driver";
+        if (!ctl) tc = T.faint;
+        int sl = -1, man = 0;
+        if (ctl && v->ctl[FT_GPU] == FCTL_ON) {            /* manual slider: only faster than the curve (fans.c) */
+            man = v->manual[FT_GPU] >= 0;
+            sl = man ? v->manual[FT_GPU] : v->outPct[FT_GPU] >= 0 ? v->outPct[FT_GPU] : v->gPct;
+            if (g_fmanT == FT_GPU && g_fmanDrag >= 0 && (g_dragSlider == 6 || GetTickCount() - g_fmanAt < 1500)) { sl = g_fmanDrag; man = 1; }
+            if (man) {
+                int m2 = sl, out = v->outPct[FT_GPU];
+                if (out > m2) swprintf(tb, 48, L"Manual %d%% \x00B7 curve is higher: %d%%", m2, out);
+                else swprintf(tb, 48, L"Manual %d%%", m2);
+                tag = tb; tc = C_AMBER;
+            }
+        }
+        fanCard(cx, cy, cw, L"GPU Fan", tag, tc, v->gPct, v->gRpm, !v->gpuOk || v->gRpm <= 0, ctl ? FT_GPU : -1, g_fcfg.en[FT_GPU], sl, man, 0);
+        k++;
+    }
+    float wy = G_Y + ((k + 1) / 2) * (FC_H + FC_GAP);
+    if (v->fanControlRunning) { text(L"Fan Control is running \x2014 close it to let Panel control the fans", x + 4, wy, COLW, 18, 11, 0, C_AMBER, 0); wy += 18; }
+    if (v->warn[0]) { text(v->warn, x + 4, wy, COLW, 18, 11, 0, C_AMBER, 0); wy += 18; }
+
+    /* sensors */
+    float sy = fansSensTop(v);
+    sectionTitle(L"Sensors", x, sy);
+    int copied = g_copiedAt && GetTickCount() - g_copiedAt < 1600;
+    fillRR(R - 110, sy - 3, 110, 26, 7, g_hot == H_FCOPY ? T.hover : T.track);
+    text(copied ? L"Copied \x2713" : L"Copy diagnostics", R - 110, sy - 3, 110, 26, 11, 0, copied ? C_ACCENT() : T.sub, 1);
+    zone(H_FCOPY, R - 110, sy - 3, 110, 26, 0, 0);
+    int n = fansSensorRows(v);
+    float y = sy + 28;
+    if (n) group(x, y, n * FS_ROW + 2 * FS_PAD);
+    y += FS_PAD;
+    int first = 1;
+#define SROW(lab, sub, show, val) do { if (show) { sensorRow(x, y, lab, sub, val, first); first = 0; y += FS_ROW; } } while (0)
+    SROW(L"CPU", L"Tctl/Tdie", v->srcShow[FSRC_CPU], v->srcHold[FSRC_CPU]);
+    SROW(L"Coolant", L"Titan 280 RX", v->srcShow[FSRC_COOL], v->srcHold[FSRC_COOL]);
+    SROW(L"GPU", v->gpuName, v->srcShow[FSRC_GEDGE], v->srcHold[FSRC_GEDGE]);
+    SROW(L"GPU hotspot", NULL, v->srcShow[FSRC_GHOT], v->srcHold[FSRC_GHOT]);
+    SROW(L"GPU memory", NULL, v->srcShow[FSRC_GMEM], v->srcHold[FSRC_GMEM]);
+    for (int i = 0; i < v->nsen; i++) SROW(v->sen[i].name, NULL, 1, v->sen[i].t);
+    for (int i = 0; i < v->nssd; i++) SROW(v->srcName[FSRC_SSD0 + i], v->srcSub[FSRC_SSD0 + i], v->srcShow[FSRC_SSD0 + i], v->srcHold[FSRC_SSD0 + i]);
+#undef SROW
+
+    /* curves: the Titan tab's editor */
+    x = RCOL; R = x + COLW - 16;
+    FanCurve *f = &g_fcfg.c[g_fcurve];
+    sectionTitle(L"Curves", x, SEC_Y);
+    group(x, G_Y, FR_BOT - G_Y);
+    y = G_Y;
+    rowLabel(x, y, ROW, L"Follow", NULL, 80);
+    wchar_t sname[48];
+    fanSourceText(v, f, sname);
+    float pw = textW(sname, 12.5f, 1) + 40;
+    if (pw > 220) pw = 220;
+    fillRR(R - pw, y + ROW / 2.0f - 15, pw, 30, 8, g_hot == H_FSENSOR ? T.hover : T.track);
+    text(sname, R - pw + 12, y + ROW / 2.0f - 15, pw - 34, 30, 12.5f, 1, T.text, 0);
+    chevron(R - 15, y + ROW / 2.0f, T.sub);
+    zone(H_FSENSOR, R - pw, y + ROW / 2.0f - 15, pw, 30, 0, 0);
+
+    y += ROW; sep(x, y);
+    wchar_t b1[16], b2[16];
+    rowLabel(x, y, ROW, L"Hysteresis", NULL, 100);
+    swprintf(b1, 16, L"%d\x00B0" L"C", f->hyst);
+    swprintf(b2, 16, L"%d s", f->resp);
+    stepper(1, R, y + ROW / 2.0f, b2);
+    stepper(0, R - 104 - 8, y + ROW / 2.0f, b1);
+
+    y += ROW; sep(x, y);
+    static const wchar_t *vw[2] = { L"Graph", L"Table" };
+    const wchar_t *cn[2] = { g_fcfg.c[0].name, g_fcfg.c[1].name };
+    seg(H_VIEW, x + 16 + 148, y + ROW / 2.0f, 74, vw, 2, g_view, 3);
+    seg(H_FCURVE, R, y + ROW / 2.0f, 100, cn, 2, g_fcurve, 3);
+
+    y += ROW; sep(x, y);
+    const Curve *c = curCurve();
+    if (g_view == 0) paintGraph(c);
+    else paintTable(c);
+
+    y = GR_TOP + GR_H;
+    sep(x, y);
+    wchar_t nowS[120], tv[16];
+    ARGB nc = T.sub;
+    int t = g_fcurve;
+    switch (v->ctl[t]) {
+    case FCTL_ON: fmtTemp(v->inT[t], tv); swprintf(nowS, 120, L"Now %ls \x2192 %d%%", tv, v->outPct[t]); break;
+    case FCTL_SAFE: nc = C_AMBER; lstrcpyW(nowS, L"Sensor lost \x2014 running at 100%"); break;
+    case FCTL_WAIT: if (v->waitS > 0) swprintf(nowS, 120, L"Panel takes over in %d s", v->waitS); else lstrcpyW(nowS, L"Waiting for the sensor"); break;
+    case FCTL_BLOCKED: nc = C_AMBER; lstrcpyW(nowS, L"Close Fan Control to let Panel control the fans"); break;
+    case FCTL_ERR: nc = C_RED; lstrcpyW(nowS, L"Couldn't write the fan setting"); break;
+    case FCTL_NA: lstrcpyW(nowS, t == FT_GPU ? L"The Radeon's fan tuning isn't available" : L"This fan can't be controlled here"); break;
+    default:
+        if (!g_fcfg.master) lstrcpyW(nowS, L"Turn on Panel control to use the curves");
+        else lstrcpyW(nowS, t == FT_GPU ? L"Off for the GPU \x2014 the driver keeps control" : L"Off for this fan \x2014 BIOS keeps control");
+    }
+    float bw = cvButtons(x, y);
+    text(nowS, x + 16, y, COLW - 32 - bw, 44, 12.5f, 0, nc, 0);
+
+    y += 44; sep(x, y);
+    wchar_t b3[16], b4[16];
+    rowLabel(x, y, ROW, L"Max", NULL, 60);
+    swprintf(b3, 16, L"%d%%", f->maxSpd);
+    stepper(2, x + 16 + 44 + 104, y + ROW / 2.0f, b3);
+    text(L"Start delay", x + 16 + 44 + 104 + 14, y, 100, ROW, 13.5f, 0, T.text, 0);
+    swprintf(b4, 16, L"%d s", g_fcfg.delay);
+    stepper(3, R, y + ROW / 2.0f, b4);
+}
+
+static void fanStep(int code, int plus)
+{
+    FanCurve *f = &g_fcfg.c[g_fcurve];
+    int d = plus ? 1 : -1;
+    switch (code) {
+    case 0: f->hyst += d; if (f->hyst < 0) f->hyst = 0; if (f->hyst > 10) f->hyst = 10; break;
+    case 1: f->resp += d; if (f->resp < 0) f->resp = 0; if (f->resp > 30) f->resp = 30; break;
+    case 2: f->maxSpd += 5 * d; if (f->maxSpd < 30) f->maxSpd = 30; if (f->maxSpd > 100) f->maxSpd = 100; break;
+    case 3: g_fcfg.delay += 5 * d; if (g_fcfg.delay < 0) g_fcfg.delay = 0; if (g_fcfg.delay > 300) g_fcfg.delay = 300; break;
+    }
+    changed();
+}
+
+static void fanSensorMenu(HWND hwnd)
+{
+    const FanView *v = fanView();
+    FanCurve *f = &g_fcfg.c[g_fcurve];
+    POINT pt = { (LONG)((RCOL + COLW - 16) * S), (LONG)((G_Y + ROW / 2.0f + 16) * S) };
+    ClientToScreen(hwnd, &pt);
+    HMENU m = CreatePopupMenu(), mx = CreatePopupMenu(), av = CreatePopupMenu();
+    for (int i = 0; i < FSRC_N; i++) {
+        if (!srcExists(v, i)) continue;
+        wchar_t lab[96];
+        if (v->srcSub[i][0] && i >= FSRC_SSD0) swprintf(lab, 96, L"%ls  %ls", srcLabel(v, i), v->srcSub[i]);
+        else lstrcpynW(lab, srcLabel(v, i), 96);
+        AppendMenuW(m, MF_STRING | (f->mix == FMIX_ONE && f->src == i ? MF_CHECKED : 0), 100 + i, lab);
+        AppendMenuW(mx, MF_STRING | (f->mix == FMIX_MAX && (f->mask & (1u << i)) ? MF_CHECKED : 0), 200 + i, lab);
+        AppendMenuW(av, MF_STRING | (f->mix == FMIX_AVG && (f->mask & (1u << i)) ? MF_CHECKED : 0), 300 + i, lab);
+    }
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(m, MF_POPUP | (f->mix == FMIX_MAX ? MF_CHECKED : 0), (UINT_PTR)mx, L"Highest of");
+    AppendMenuW(m, MF_POPUP | (f->mix == FMIX_AVG ? MF_CHECKED : 0), (UINT_PTR)av, L"Average of");
+    int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTALIGN, pt.x, pt.y, 0, hwnd, NULL);
+    DestroyMenu(m);                                     /* destroys the submenus too */
+    if (cmd >= 100 && cmd < 100 + FSRC_N) { f->mix = FMIX_ONE; f->src = cmd - 100; f->mask = 1u << f->src; changed(); }
+    else if (cmd >= 200 && cmd < 400) {
+        int mode = cmd < 300 ? FMIX_MAX : FMIX_AVG, i = cmd % 100;
+        if (f->mix != mode) { f->mask = f->mix == FMIX_ONE ? 1u << f->src : f->mask; f->mix = mode; }
+        f->mask ^= 1u << i;
+        if (!f->mask) { f->mix = FMIX_ONE; f->src = i; f->mask = 1u << i; }
+        changed();
+    }
+}
+
+
+/* ------------------------------------------------------------------ 9070XT tab (gputune.c) */
+static GtProfile g_gtEdit;                       /* the profile as edited here */
+static int g_gtEditOk;
+static float g_gsx0[GK_N], g_gsx1[GK_N];         /* the sliders, as last drawn */
+#define GT_DRAG0 20                              /* g_dragSlider = GT_DRAG0 + key while a 9070XT slider is held */
+#define GT_CH    64                              /* one control's height */
+static int g_gtLock = -1;                        /* the GPU tab's lock: 1 = its controls ignore clicks. Not saved: locked at every
+                                                    start. It locks the editor only; Apply at startup and the
+                                                    background enforcement still write the saved profile. */
+static int gtLocked(void) { if (g_gtLock < 0) g_gtLock = 1; return g_gtLock; }   /* locked every time Panel starts */
+
+/* a padlock in outline (a 24-unit icon grid scaled to `size`): body, shackle, keyhole; open = the shackle's right leg lifted out */
+static void padlock(float cx, float cy, int closed, ARGB c)
+{
+    const float size = 26, k = size / 24, ox = cx - size / 2, oy = cy - size / 2, pw = 2.0f * k;
+#define PX(v) ((ox + (v) * k) * S)
+#define PY(v) ((oy + (v) * k) * S)
+    strokeRR(ox + 5 * k, oy + 11 * k, 14 * k, 10 * k, 2 * k, pw, c);
+    GpPen *pen = NULL;
+    GdipCreatePen1(c, pw * S, UnitPixel, &pen);
+    GdipSetPenStartCap(pen, LineCapRound);
+    GdipSetPenEndCap(pen, LineCapRound);
+    float top = closed ? 7 : 5;                                       /* open: the shackle sits 2 units higher */
+    GdipDrawLine(G, pen, PX(8), PY(11), PX(8), PY(top));
+    GdipDrawArc(G, pen, PX(8), PY(top - 4), 8 * k * S, 8 * k * S, 180, 180);
+    if (closed) GdipDrawLine(G, pen, PX(16), PY(top), PX(16), PY(11));
+    else GdipDrawLine(G, pen, PX(16), PY(top), PX(16), PY(top + 1.5f));
+    GdipDeletePen(pen);
+    circle(ox + 12 * k, oy + 16 * k, 1.3f * k, c);
+#undef PX
+#undef PY
+}
+
+static int gtDragKey(void) { return g_dragSlider >= GT_DRAG0 && g_dragSlider < GT_DRAG0 + GK_N ? g_dragSlider - GT_DRAG0 : -1; }
+
+static const wchar_t *const kGtName[GK_N] = { L"Core voltage offset", L"Power limit", L"Max core clock", L"Min core clock",
+                                              L"VRAM clock", L"TDC limit" };
+static const wchar_t *const kGtUnit[GK_N] = { L"mV", L"%", L"MHz", L"MHz", L"MHz", L"%" };
+static const int kGtStep[GK_N] = { 5, 1, 10, 10, 10, 1 };       /* stepper; the slider snaps to the same step */
+
+#define GR_LED_H (28 + 3 * ROW + 16)               /* the Lighting block above Tuning: title, three rows, gap */
+static float gpuBottomReserved(void)
+{
+    float gpu = SEC_Y + GR_LED_H + 28 + GK_N * (GT_CH + 8) + 52 + 20;   /* Lighting, controls, the lock row, the ADLX note */
+    float osd = G_Y + 3 * ROW + 12 + 68 + 6 * 44.0f + 14;     /* Game Overlay: status, RTSS banner, six rows */
+    return gpu > osd ? gpu : osd;
+}
+
+/* signed for offsets and percentages, plain for absolute clocks */
+static void gtFmt(int k, int v, int sign, wchar_t *out, int n)
+{
+    const wchar_t *unit = kGtUnit[k];
+    if (!sign) swprintf(out, n, L"%d %ls", v, unit);
+    else if (v < 0) swprintf(out, n, L"\x2212%d %ls", -v, unit);
+    else if (v > 0) swprintf(out, n, L"+%d %ls", v, unit);
+    else swprintf(out, n, L"0 %ls", unit);
+}
+static int gtSigned(int k) { const GpuTune *t = &gtView()->cur; return k == GK_VOLT || k == GK_POWER || k == GK_TDC || t->min[k] < 0; }
+
+static const wchar_t *gtStatus(const GtView *v, ARGB *c)
+{
+    *c = T.faint;
+    if (!v->ok) return L"Reading\x2026";
+    switch (v->state) {
+    case GT_NA: return L"No Radeon with manual tuning";
+    case GT_WAIT: { static wchar_t b[48]; swprintf(b, 48, L"Applying in %d s", v->waitS); return b; }
+    case GT_APPLIED: *c = C_ACCENT(); return v->matches ? L"Applied by Panel" : L"Applying\x2026";
+    case GT_REAPPLIED: *c = C_ACCENT(); return L"Re-applied (changed externally)";
+    case GT_BLOCKED: *c = C_AMBER; return L"Close MSI Afterburner to let Panel apply";
+    case GT_CRASH: *c = C_AMBER; return L"Last apply may have crashed. Apply again?";
+    case GT_PAUSED: *c = C_AMBER; return L"Changed externally 3 times in a minute \x00B7 paused";
+    case GT_ERROR: *c = C_RED; return L"Apply failed \x00B7 see Copy diagnostics";
+    default: return L"Not applied";
+    }
+}
+
+static void gtRange(int k, int *lo, int *hi, int *def)
+{
+    const GpuTune *t = &gtView()->cur;
+    *lo = t->min[k]; *hi = t->max[k];
+    *def = t->hasDef[k] ? t->def[k] : t->val[k];
+}
+
+static void gtEditSync(void)
+{
+    const GtProfile *p = &gtView()->prof;
+    if (!g_gtEditOk && p->version) { g_gtEdit = *p; g_gtEditOk = 1; }
+}
+
+/* a key the profile sets shows the profile's value; any other key shows what the card has (and is not written) */
+static int gtSet(int k) { return (g_gtEdit.cur.mask >> k) & 1; }
+static int gtShown(int k) { return gtSet(k) ? g_gtEdit.cur.val[k] : gtView()->cur.val[k]; }
+
+static void gtSetVal(int k, int v, int save)
+{
+    int lo, hi, def;
+    gtRange(k, &lo, &hi, &def);
+    if (hi > lo) { if (v < lo) v = lo; if (v > hi) v = hi; }
+    g_gtEdit.cur.val[k] = v;
+    g_gtEdit.cur.mask |= 1u << k;
+    if (save) gtSetProfile(&g_gtEdit);
+    redraw();
+}
+
+static void gtSlider(int k, float x)
+{
+    int lo, hi, def;
+    gtRange(k, &lo, &hi, &def);
+    if (hi <= lo) return;
+    float f = g_gsx1[k] > g_gsx0[k] ? (x - g_gsx0[k]) / (g_gsx1[k] - g_gsx0[k]) : 0;
+    if (f < 0) f = 0;
+    if (f > 1) f = 1;
+    int v = lo + (int)floorf(f * (hi - lo) + 0.5f);
+    int st = kGtStep[k];
+    if (v != lo && v != hi && st > 1) v = def + (int)floorf((v - def) / (float)st + 0.5f) * st;   /* steps around stock */
+    gtSetVal(k, v, 0);
+}
+
+static float gtControl(int k, float x, float y)
+{
+    const GtView *v = gtView();
+    float R = x + COLW - 16;
+    int lo, hi, def, val = gtShown(k), sg = gtSigned(k);
+    gtRange(k, &lo, &hi, &def);
+    wchar_t pv[24], cv[24], sv[24], sub[128];
+    gtFmt(k, val, sg, pv, 24);
+    gtFmt(k, def, sg, sv, 24);
+    gtFmt(k, v->cur.val[k], sg, cv, 24);
+    group(x, y, GT_CH);
+    text(kGtName[k], x + 16, y + 6, gtSet(k) ? 165 : 220, 20, 13.5f, 0, T.text, 0);
+    int differs = gtSet(k) && v->cur.val[k] != val;
+    if (gtSet(k)) swprintf(sub, 128, L"Now %ls \x00B7 stock %ls", cv, sv);
+    else swprintf(sub, 128, L"Now %ls \x00B7 left to the driver", cv);
+    float tw = R - 128 - 8 - x - 16 - (gtSet(k) ? 58 : 0);
+    text(sub, x + 16, y + 25, tw, 16, 11, differs ? 1 : 0, differs ? C_AMBER : T.sub, 0);
+    if (gtSet(k)) {                                   /* back to "not set by Panel" */
+        float bx = R - 128 - 8 - 50;
+        fillRR(bx, y + 10, 50, 24, 7, g_hot == H_GTAUTO && g_hotSeg == k ? T.hover : T.track);
+        text(L"Auto", bx, y + 10, 50, 24, 11, 0, T.sub, 1);
+        zone(H_GTAUTO, bx, y + 10, 50, 24, 0, k);
+    }
+    stepperW(H_GTSTEP, k, R, y + 22, pv, 128);
+    float sx0 = x + 16 + 9, sx1 = R - 9, cy = y + 50;
+    float f = hi > lo ? (float)(val - lo) / (hi - lo) : 0;
+    if (f < 0) f = 0;
+    if (f > 1) f = 1;
+    float kx = sx0 + (sx1 - sx0) * f;
+    float dx = hi > lo ? sx0 + (sx1 - sx0) * (float)(def - lo) / (hi - lo) : sx0;
+    fillRR(sx0, cy - 2.5f, sx1 - sx0, 5, 2.5f, T.track);
+    if (dx >= sx0 && dx <= sx1) {
+        fillRR(kx < dx ? kx : dx, cy - 2.5f, fabsf(kx - dx), 5, 2.5f, C_ACCENT());
+        if (dx > sx0 + 1 && dx < sx1 - 1) line(dx, cy - 6, dx, cy + 6, 1, T.faint);   /* the stock mark, unless it is an end of the range */
+    }
+    circle(kx, cy + 0.6f, 8.5f, 0x26000000);
+    circle(kx, cy, 8, KNOB_C());
+    if (!T.dark) ring(kx, cy, 8, 1, T.line);
+    zone(H_GTSLIDER, sx0 - 12, cy - 11, sx1 - sx0 + 24, 22, 0, k);
+    g_gsx0[k] = sx0; g_gsx1[k] = sx1;
+    return y + GT_CH;
+}
+
+/* "-60 mV · -10 % · 3100 MHz" for a slot or the applied values */
+static void gtSummary(const GtValues *g, wchar_t *out, int n)
+{
+    out[0] = 0;
+    for (int k = 0; k < GK_N; k++) {
+        if (!(g->mask & (1u << k)) || !gtView()->cur.has[k]) continue;
+        const GpuTune *t = &gtView()->cur;
+        if (k != GK_VOLT && k != GK_POWER && t->hasDef[k] && g->val[k] == t->def[k]) continue;   /* stock: left out */
+        wchar_t e[32];
+        gtFmt(k, g->val[k], gtSigned(k), e, 32);
+        if (out[0]) wcsncat(out, L" \x00B7 ", (size_t)(n - lstrlenW(out) - 1));
+        wcsncat(out, e, (size_t)(n - lstrlenW(out) - 1));
+    }
+    if (!out[0]) lstrcpynW(out, L"Stock", n);
+}
+
+/* ---- the card's LEDs (gpurgb.c): Off or one colour, kept in the registry and stored on the card ---- */
+static int g_grOn = 0, g_grSet;                 /* g_grSet: the user has chosen something (until then the card is left alone) */
+static unsigned g_grColor = 0xFFFFFF;
+static int g_grOrder, g_grInv, g_grProto;
+static DWORD g_grSavedAt;
+static int g_grCal = -1;                        /* calibration step shown (-1 none) */                       /* "Saved" on the button for a moment */                 /* the card's colour byte order (0 RGB .. 5 BGR) and inversion */
+
+static void grLoad(void)
+{
+    g_grSet = regGet(L"GpuLedSet", 0) != 0;
+    g_grOn = regGet(L"GpuLedOn", 0) != 0;
+    g_grColor = regGet(L"GpuLedColor", 0xFFFFFF) & 0xFFFFFF;
+    g_grOrder = (int)regGet(L"GpuLedOrder3", 0);
+    if (g_grOrder < 0 || g_grOrder > 5) g_grOrder = 0;
+    g_grProto = (int)regGet(L"GpuLedProto3", 0); if (g_grProto < 0 || g_grProto > 2) g_grProto = 0;              /* 8-byte RGB Fusion 2 first: the 64-byte packets never arrived whole */
+    g_grInv = regGet(L"GpuLedInv3", 0) != 0;                 /* RGB, not inverted (OpenRGB); earlier "inverted" came from writes that never arrived */
+}
+
+static void grApplyUi(void)                      /* a user change: to the card now, stored on it once it settles */
+{
+    g_grSet = 1;
+    regSet(L"GpuLedSet", 1);
+    regSet(L"GpuLedOn", (DWORD)g_grOn);
+    regSet(L"GpuLedColor", g_grColor);
+    grSet(g_grOn, g_grColor, 0);
+    redraw();
+}
+
+static void grPickerChanged(void) { grApplyUi(); }
+static float paintGpuLeds(float x, float y)
+{
+    float R = x + COLW - 16;
+    GrView gv;
+    grView(&gv);
+    sectionTitle(L"Lighting", x, y);
+    y += 28;
+    group(x, y, 3 * ROW);
+    wchar_t sub[140];
+    ARGB sc = T.sub;
+    switch (gv.state) {
+    case GR_OK:       lstrcpynW(sub, gv.name, 140); break;
+    case GR_ERROR:    swprintf(sub, 140, L"%ls", gv.why); sc = C_AMBER; break;
+    case GR_NOTFOUND: swprintf(sub, 140, L"Not available: %ls", gv.why); sc = C_AMBER; break;
+    default:          swprintf(sub, 140, L"Looking for the card's LEDs\x2026%ls%ls", gv.why[0] ? L" " : L"", gv.why); break;
+    }
+    text(L"Card LEDs", x + 16, y + ROW / 2.0f - 19, 200, 20, 13.5f, 0, T.text, 0);
+    text(sub, x + 16, y + ROW / 2.0f + 1, COLW - 32 - 270, 18, 11.5f, 0, sc, 0);
+    int ok = gv.state == GR_OK;
+    /* Leave: Panel sends nothing to the card's LEDs (they stay as the card or Gigabyte Control Center left them) */
+    static const wchar_t *lab[3] = { L"Leave", L"Off", L"Color" };
+    int act = !g_grSet ? 0 : g_grOn ? 2 : 1;
+    seg(H_GRMODE, R, y + ROW / 2.0f, 52, lab, 3, act, ok ? 7u : 1u);
+    float sx = R - 156 - 20;                         /* the colour, left of the switch: click to pick */
+    circle(sx, y + ROW / 2.0f, 11, ok && g_grOn ? T.text : T.track);
+    circle(sx, y + ROW / 2.0f, 9, ARGBC(g_grColor));
+    if (ok) zone(H_GRCOLOR, sx - 13, y + ROW / 2.0f - 13, 26, 26, 0, 0);
+    if (ok && g_grSet) {                              /* store it in the card, so it starts this way before Panel runs */
+        int saved = g_grSavedAt && GetTickCount() - g_grSavedAt < 4000;
+        button(H_GRSAVE, sx - 20 - 60, y + 10, 60, 28, saved ? L"Saved \x2713" : L"Save");
+    }
+    /* colour format: the order of the three colour bytes and whether the card wants them inverted; set once, until red
+     * shows red */
+    sep(x, y + ROW);
+    text(L"Mode", x + 16, y + ROW, 80, ROW, 13.5f, 0, T.text, 0);
+    static const wchar_t *pro[3] = { L"Direct", L"8-byte", L"Static" };
+    static const wchar_t *inv[2] = { L"Normal", L"Invert" };
+    seg(H_GRINV, R, y + ROW + ROW / 2.0f, 52, inv, 2, g_grInv, ok ? 3u : 0u);
+    seg(H_GRPROTO, R - 104 - 8, y + ROW + ROW / 2.0f, 60, pro, 3, g_grProto, ok ? 7u : 0u);
+    /* zone test: pure red to one zone (direct, not stored); which part of the card turns red */
+    sep(x, y + 2 * ROW);
+    text(L"Zone test", x + 16, y + 2 * ROW + ROW / 2.0f - 19, 120, 20, 13.5f, 0, T.text, 0);
+    text(L"Red to one zone", x + 16, y + 2 * ROW + ROW / 2.0f + 1, 120, 18, 11.5f, 0, T.sub, 0);
+    static const wchar_t *zl[6] = { L"0", L"1", L"2", L"3", L"4", L"5" };
+    seg(H_GRCAL, R, y + 2 * ROW + ROW / 2.0f, 40, zl, 6, g_grCal, ok ? 0x3Fu : 0u);
+    return y + 3 * ROW;
+}
+
+static void paintGpuTune(void)
+{
+    const GtView *v = gtView();
+    gtEditSync();
+    float x = LCOL;
+    float ty = paintGpuLeds(x, SEC_Y) + 16;          /* Lighting first, Tuning under it */
+    sectionTitle(L"Tuning", x, ty);
+    float y = ty + 28;
+    int shown = 0;
+    if (v->ok && g_gtEditOk)
+        for (int k = 0; k < GK_N; k++) {
+            if (!v->cur.has[k]) continue;
+            y = gtControl(k, x, y) + 8;
+            shown++;
+        }
+    if (!shown) text(v->ok ? L"The driver reports no adjustable values" : L"Reading\x2026", x + 16, y, COLW - 32, 20, 12.5f, 0, T.sub, 0);
+    else {
+        int lk = gtLocked();
+        if (lk) fillRR(x, ty + 28, COLW, y - 8 - (ty + 28), 12, alpha(T.bg, 0x8C));   /* locked: the controls dimmed */
+        group(x, y, 44);
+        padlock(x + 30, y + 24, lk, lk ? C_ACCENT() : T.sub);
+        text(lk ? L"Locked" : L"Unlocked", x + 52, y + 5, 120, 20, 13, 1, T.text, 0);
+        text(lk ? L"Tuning and profiles can't be changed" : L"Lock to keep these values from being changed",
+             x + 52, y + 23, COLW - 52 - 112, 16, 11, 0, T.sub, 0);
+        float lbx = x + COLW - 16 - 86;
+        fillRR(lbx, y + 9, 86, 26, 8, lk || g_hot == H_GTLOCK ? T.hover : T.track);
+        if (lk) segRaised(lbx, y + 9, 86, 26);
+        text(lk ? L"Unlock" : L"Lock", lbx, y + 9, 86, 26, 12, 1, T.text, 1);
+        zone(H_GTLOCK, x, y, COLW, 44, 0, 0);
+        y += 44 + 8;
+        if (!v->cur.viaAdl) text(L"Through ADLX (AMD's driver API, as Adrenalin)", x + 16, y, COLW - 32, 18, 11, 0, T.faint, 0);
+    }
+
+    x = RCOL;
+    float R = x + COLW - 16;
+    sectionTitle(L"Profiles", x, SEC_Y);
+    ARGB sc;
+    const wchar_t *st = gtStatus(v, &sc);
+    group(x, G_Y, 4 * ROW);
+    /* slots 1..5: a click loads a saved slot into the editor (Apply writes it), like Afterburner's profile buttons */
+    static const wchar_t *slotLab[GT_SLOTS] = { L"1", L"2", L"3", L"4", L"5" };
+    rowLabel(x, G_Y, ROW, L"Slot", NULL, 120);
+    seg(H_GTSLOT, R, G_Y + ROW / 2.0f, 44, slotLab, GT_SLOTS, g_gtEdit.slot, 0x1F);
+    for (int i = 0; i < GT_SLOTS; i++)
+        if (g_gtEdit.slots[i].mask) circle(R - 44 * (GT_SLOTS - i) + 34, G_Y + ROW / 2.0f - 8, 2.5f, C_ACCENT());
+    sep(x, G_Y + ROW);
+    {
+        const GtValues *sl = &g_gtEdit.slots[g_gtEdit.slot];
+        wchar_t sum[96], lab[24];
+        if (sl->mask) gtSummary(sl, sum, 96); else lstrcpyW(sum, L"Empty");
+        swprintf(lab, 24, L"Slot %d", g_gtEdit.slot + 1);
+        rowLabel(x, G_Y + ROW, ROW, lab, sum, COLW - 32 - 170);
+        button(H_GTSAVE, R - 80, G_Y + ROW + 10, 80, 28, L"Save");
+        if (sl->mask) button(H_GTCLEAR, R - 166, G_Y + ROW + 10, 80, 28, L"Clear");
+    }
+    sep(x, G_Y + 2 * ROW);
+    rowLabel(x, G_Y + 2 * ROW, ROW, L"Apply at startup", L"Only once the values are proven stable", 240);
+    toggle(H_GTSTART, R, G_Y + 2 * ROW + ROW / 2.0f, g_gtEdit.atStartup);
+    sep(x, G_Y + 3 * ROW);
+    text(L"Status", x + 16, G_Y + 3 * ROW, 80, ROW, 13.5f, 0, T.text, 0);
+    text(st, x + 96, G_Y + 3 * ROW, COLW - 112, ROW, 12, 1, sc, 2);
+
+    float by = G_Y + 4 * ROW + 16;
+    int crash = v->state == GT_CRASH;
+    int canWrite = v->ok && v->state != GT_NA && !v->afterburner;
+    ARGB pc = crash ? C_AMBER : T.text;
+    fillRR(x, by, 120, 36, 10, canWrite ? (g_hot == H_GTAPPLY ? alpha(pc, 0xD0) : pc) : T.track);
+    text(crash ? L"Apply again" : L"Apply", x, by, 120, 36, 13, 1, canWrite ? T.bg : T.faint, 1);
+    if (canWrite) zone(H_GTAPPLY, x, by, 120, 36, 0, 0);
+    button(H_GTCUR, x + 130, by + 4, 150, 28, L"Use current values");
+    if (canWrite) button(H_GTRESET, x + 290, by + 4, COLW - 290, 28, L"Reset to stock");
+    else { fillRR(x + 290, by + 4, COLW - 290, 28, 8, T.track); text(L"Reset to stock", x + 290, by + 4, COLW - 290, 28, 12.5f, 0, T.faint, 1); }
+
+    if (gtLocked()) fillRR(x, G_Y, COLW, by + 36 - G_Y, 12, alpha(T.bg, 0x8C));
+    float ny = by + 50;
+    {
+        const OsdView *ov = osdView();
+        wchar_t cl[160];
+        cl[0] = 0;
+        for (int i = 0; i < ov->ncf; i++)
+            if (ov->cf[i].what & CF_GPU) { if (cl[0]) wcsncat(cl, L", ", 159 - wcslen(cl)); wcsncat(cl, ov->cf[i].name, 159 - wcslen(cl)); }
+        if (cl[0]) {
+            wchar_t t2[200];
+            swprintf(t2, 200, L"Also tuning the GPU: %ls%ls", cl, v->afterburner ? L" (Panel waits until it closes)" : L"");
+            text(t2, x + 16, ny, COLW - 32, 18, 11.5f, 1, C_AMBER, 0);
+            ny += 22;
+        } else if (v->afterburner) { text(L"MSI Afterburner is running", x + 16, ny, COLW - 32, 18, 11.5f, 1, C_AMBER, 0); ny += 22; }
+    }
+    if (v->armed) {
+        int edited = 0;
+        for (int k = 0; k < GK_N; k++)
+            if (((v->applied.mask ^ g_gtEdit.cur.mask) >> k & 1) || ((v->applied.mask >> k & 1) && v->applied.val[k] != g_gtEdit.cur.val[k])) edited = 1;
+        wchar_t a[96], t[128];
+        gtSummary(&v->applied, a, 96);
+        swprintf(t, 128, edited ? L"Keeping %ls until Apply" : L"Keeping %ls", a);
+        text(t, x + 16, ny, COLW - 32, 18, 11.5f, 0, T.sub, 0);
+        ny += 22;
+    }
+    textWrap(L"Test new values with a stress test and games before turning on Apply at startup. "
+             L"If the driver crashes it resets to stock, and Panel stops applying.",
+             x + 16, ny, COLW - 32 - 124, 64, 11, T.faint);
+    {
+        int copied = g_copiedAt && GetTickCount() - g_copiedAt < 1600;
+        fillRR(R - 110, ny, 110, 26, 7, g_hot == H_GTCOPY ? T.hover : T.track);
+        text(copied ? L"Copied \x2713" : L"Copy diagnostics", R - 110, ny, 110, 26, 11, 0, copied ? C_ACCENT() : T.sub, 1);
+        zone(H_GTCOPY, R - 110, ny, 110, 26, 0, 0);
+    }
+}
+
+/* ------------------------------------------------------------------ Game Overlay tab (osd.c) */
+static OsdCfg g_osd;
+static const wchar_t *const kOsdName[OI_N] = { L"GPU temperature", L"GPU hotspot", L"GPU usage", L"GPU core clock", L"GPU board power",
+                                               L"GPU voltage", L"VRAM clock", L"CPU temperature", L"Framerate (FPS)", L"Frametime",
+                                               L"Frametime graph" };
+
+static void loadOsd(void)
+{
+    g_osd.on = regGet(L"OsdOn", 0) != 0;
+    g_osd.mask = regGet(L"OsdMask", OI_ALL) & OI_ALL;
+}
+static void saveOsd(void) { regSet(L"OsdOn", (DWORD)g_osd.on); regSet(L"OsdMask", g_osd.mask); osdSetCfg(&g_osd); }
+
+/* the live value next to each item, as the overlay shows it */
+static void osdValue(int k, wchar_t *b, int n)
+{
+    const OsdView *v = osdView();
+    lstrcpynW(b, L"\x2013", n);
+    switch (k) {
+    case OI_GTEMP: if (v->gHas & GO_TEMP) swprintf(b, n, L"%.0f \x00B0" L"C", v->gTemp); break;
+    case OI_GHOT: if (v->gHas & GO_HOT) swprintf(b, n, L"%.0f \x00B0" L"C", v->gHot); break;
+    case OI_GUSE: if (v->gHas & GO_USE) swprintf(b, n, L"%.0f %%", v->gUse); break;
+    case OI_GCLK: if (v->gHas & GO_CLK) swprintf(b, n, L"%d MHz", v->gClk); break;
+    case OI_GPWR: if (v->gHas & GO_PWR) swprintf(b, n, L"%.1f W", v->gPwr); break;
+    case OI_GVOLT: if (v->gHas & GO_VOLT) swprintf(b, n, L"%.3f V", v->gMv / 1000.0); break;
+    case OI_VRAM: if (v->gHas & GO_VRAM) swprintf(b, n, L"%d MHz", v->gVram); break;
+    case OI_CPU: if (!isnan(v->cpu)) swprintf(b, n, L"%.0f \x00B0" L"C", v->cpu); break;
+    case OI_FT: if (v->ftMs > 0) swprintf(b, n, L"%.1f ms", v->ftMs); else lstrcpynW(b, L"in a game", n); break;
+    case OI_GRAPH: if (v->ftMs > 0 && v->graphMax > 0) swprintf(b, n, L"0\x2013%.0f ms", v->graphMax); else lstrcpynW(b, L"in a game", n); break;
+    default: lstrcpynW(b, L"from RTSS", n); break;
+    }
+}
+
+static void osdRows(float x, int k0, int k1, float y)
+{
+    float R = x + COLW - 22;
+    group(x, y, (k1 - k0) * 44.0f);
+    for (int k = k0; k < k1; k++) {
+        float ry = y + (k - k0) * 44.0f;
+        if (k > k0) sep(x, ry);
+        text(kOsdName[k], x + 22, ry, 200, 44, 13, 0, T.text, 0);
+        wchar_t b[32];
+        osdValue(k, b, 32);
+        text(b, R - 60 - 130, ry, 130, 44, 12, 0, T.sub, 2);
+        ftoggle(H_OSDITEM, k, R, ry + 22, (g_osd.mask >> k) & 1);
+    }
+}
+
+static void cfWhat(int w, wchar_t *b, int n)
+{
+    b[0] = 0;
+    static const wchar_t *const nm[4] = { L"GPU tuning", L"overlay", L"fans", L"AIO / RGB" };
+    for (int i = 0; i < 4; i++)
+        if (w & (1 << i)) { if (b[0]) wcsncat(b, L" \x00B7 ", (size_t)(n - lstrlenW(b) - 1)); wcsncat(b, nm[i], (size_t)(n - lstrlenW(b) - 1)); }
+}
+
+/* the list of other software doing Panel's jobs; mask: which CF_* to list. Returns the bottom y. */
+static float conflictList(float x, float y, int mask, int max)
+{
+    const OsdView *v = osdView();
+    int idx[OSD_MAXCF], n = 0;
+    for (int i = 0; i < v->ncf && n < max; i++) if (v->cf[i].what & mask) idx[n++] = i;
+    float rh = 38;
+    if (!n) {
+        group(x, y, rh);
+        tcCheck(x + 22, y + 15, 1.8f, C_ACCENT());
+        text(v->ok ? L"Nothing else running that does the same jobs" : L"Checking\x2026", x + 40, y, COLW - 62, rh, 12.5f, 0, T.sub, 0);
+        return y + rh;
+    }
+    group(x, y, n * rh);
+    for (int j = 0; j < n; j++) {
+        const OsdConflict *c = &v->cf[idx[j]];
+        float ry = y + j * rh;
+        if (j) sep(x, ry);
+        circle(x + 25, ry + rh / 2, 3.5f, C_AMBER);
+        text(c->name, x + 38, ry, 165, rh, 12.5f, 1, T.text, 0);
+        wchar_t w[80];
+        if (c->sure) lstrcpyW(w, L"showing its own overlay now");
+        else cfWhat(c->what & mask, w, 80);
+        text(w, x + 200, ry, COLW - 222, rh, 11.5f, 0, c->sure ? C_AMBER : T.sub, 2);
+    }
+    return y + n * rh;
+}
+
+static void paintOverlay(void)
+{
+    const OsdView *v = osdView();
+    float x = LCOL, R = x + COLW - 22;
+    sectionTitle(L"Game Overlay", x, SEC_Y);
+    group(x, G_Y, 3 * ROW);
+    rowLabel(x + 6, G_Y, ROW, L"Show in games", L"Through RivaTuner Statistics Server", 260);
+    toggle(H_OSDON, R, G_Y + ROW / 2.0f, g_osd.on);
+    sep(x, G_Y + ROW);
+    ARGB sc = T.faint;
+    wchar_t st[96];
+    if (!v->ok) lstrcpyW(st, L"Reading\x2026");
+    else switch (v->rtss) {
+    case RT_OK: sc = C_ACCENT(); swprintf(st, 96, L"Showing \x00B7 RTSS %u.%u, slot %d", v->ver >> 16, v->ver & 0xFFFF, v->slot); break;
+    case RT_NONE: sc = C_AMBER; lstrcpyW(st, v->rtssProc ? L"RTSS is starting\x2026" : L"RTSS is not running"); break;
+    case RT_OLD: sc = C_AMBER; lstrcpyW(st, L"RTSS is too old: update it"); break;
+    case RT_FULL: sc = C_AMBER; lstrcpyW(st, L"RTSS has no free overlay slot"); break;
+    default: lstrcpyW(st, v->rtssProc ? L"Off \x00B7 RTSS is running" : L"Off \x00B7 RTSS is not running"); break;
+    }
+    text(L"Status", x + 22, G_Y + ROW, 80, ROW, 13.5f, 0, T.text, 0);
+    text(st, x + 102, G_Y + ROW, COLW - 124, ROW, 12, 1, sc, 2);
+    sep(x, G_Y + 2 * ROW);
+    rowLabel(x + 6, G_Y + 2 * ROW, ROW, L"RivaTuner", v->rtssProc ? L"Running" : L"Not running", 200);
+    button(H_RTSSSTART, R - 120, G_Y + 2 * ROW + 10, 120, 28, v->rtssProc ? L"Open RTSS" : L"Launch RTSS");
+    float y = G_Y + 3 * ROW + 12;
+    if (v->ok && !v->rtssProc) {
+        /* the overlay needs RTSS: say so plainly, with a way to start it */
+        fillRR(x, y, COLW, 56, 12, alpha(C_AMBER, 0x2A));
+        text(L"RTSS is not running", x + 22, y + 8, 240, 20, 13, 1, C_AMBER, 0);
+        text(L"The overlay can't show in games without it: press Launch RTSS", x + 22, y + 28, COLW - 44, 18, 11.5f, 0, T.text, 0);
+        y += 56 + 12;
+    }
+    osdRows(x, OI_GTEMP, OI_VRAM, y);
+
+    x = RCOL;
+    sectionTitle(L"Memory, CPU and frames", x, SEC_Y);
+    osdRows(x, OI_VRAM, OI_N, G_Y);
+    y = G_Y + (OI_N - OI_VRAM) * 44.0f + 16;
+    sectionTitle(L"Other software", x, y);
+    y = conflictList(x, y + 28, CF_GPU | CF_OSD | CF_FANS | CF_AIO, 4) + 10;
+    textWrap(L"Panel only sends text to RTSS: nothing is added to the game, so anti-cheat sees the same RTSS as before. "
+             L"Keep RTSS installed and starting with Windows after removing Afterburner.",
+             x + 22, y, COLW - 44, 60, 11, T.faint);
+}
+
+static void paintAll(void)
+{
+    paintHeader();
+    if (g_tab == 0) {
+        paintLighting();
+        paintDevices();
+        paintCooling();
+    } else if (g_tab == 1) {
+        paintTune();
+    } else if (g_tab == 3) {
+        paintGpuTune();
+    } else if (g_tab == 4) {
+        paintOverlay();
+    } else {
+        paintFans();
+    }
+    paintFooter();
+}
+
+/* cached scene + pulsing dot overlay */
+static HDC g_cacheDC, g_frameDC;
+static HBITMAP g_cacheBmp, g_frameBmp;
+static int g_cacheW, g_cacheH, g_cacheOk;
+
+static void ensureBuffers(HDC ref, int w, int h)
+{
+    if (g_cacheDC && g_cacheW == w && g_cacheH == h) return;
+    if (g_cacheDC) { DeleteDC(g_cacheDC); DeleteObject(g_cacheBmp); DeleteDC(g_frameDC); DeleteObject(g_frameBmp); }
+    g_cacheDC = CreateCompatibleDC(ref); g_cacheBmp = CreateCompatibleBitmap(ref, w, h); SelectObject(g_cacheDC, g_cacheBmp);
+    g_frameDC = CreateCompatibleDC(ref); g_frameBmp = CreateCompatibleBitmap(ref, w, h); SelectObject(g_frameDC, g_frameBmp);
+    g_cacheW = w; g_cacheH = h; g_cacheOk = 0;
+}
+
+/* ------------------------------------------------------------------ the status dot (footer)
+ * Red, pulsing: starting up, the start delay and the first checks are still running. Blue: every check passed.
+ * Amber: running, but something wants a look (the text next to the dot says what; a click opens that tab). */
+
+static int statusEval(wchar_t *msg, int n)
+{
+    g_stTab = -1;
+    ULONGLONG now = GetTickCount64();
+    const FanView *fv = fanView();
+    const GtView *gv = gtView();
+    const TcView *tv = tcView();
+    const OsdView *ov = osdView();
+    int waiting = now < g_checksAt || !fv->ok || !gv->ok || !tv->ok || !ov->ok;
+    for (int t = 0; t < FAN_NT; t++) if (fv->ctl[t] == FCTL_WAIT) waiting = 1;
+    if (gv->state == GT_WAIT) waiting = 1;
+    if (waiting) {
+        int left = now < g_checksAt ? (int)((g_checksAt - now + 999) / 1000) : 0;
+        if (left) swprintf(msg, n, L"Starting \x00B7 checks in %d s", left); else lstrcpynW(msg, L"Checking\x2026", n);
+        return ST_CHECKING;
+    }
+    /* first problem wins: hardware first, then settings, then other software */
+    if (g_st.state != LK_OK) { lstrcpynW(msg, g_st.state == LK_ICUE ? L"iCUE is running" : L"AIO hub not connected", n); g_stTab = 0; return ST_WARN; }
+    for (int t = 0; t < FAN_NT; t++)
+        if (fv->ctl[t] == FCTL_SAFE || fv->ctl[t] == FCTL_ERR) { lstrcpynW(msg, L"A fan is in safe mode", n); g_stTab = 2; return ST_WARN; }
+    if (GetTickCount64() - fv->at > 8000) { lstrcpynW(msg, L"Fan loop stopped", n); g_stTab = 2; return ST_WARN; }
+    if (gv->state == GT_CRASH || gv->state == GT_ERROR || gv->state == GT_PAUSED || gv->state == GT_BLOCKED) {
+        lstrcpynW(msg, gv->state == GT_CRASH ? L"GPU tuning: last apply may have crashed" : gv->state == GT_BLOCKED ? L"GPU tuning blocked by Afterburner" :
+                       gv->state == GT_PAUSED ? L"GPU tuning paused" : L"GPU tuning failed", n);
+        g_stTab = 3; return ST_WARN;
+    }
+    if (gv->prof.atStartup && gv->state != GT_APPLIED && gv->state != GT_REAPPLIED) { lstrcpynW(msg, L"GPU profile not applied", n); g_stTab = 3; return ST_WARN; }
+    if (tv->tracked && tv->bad) { lstrcpynW(msg, L"CPU/RAM settings changed", n); g_stTab = 1; return ST_WARN; }
+    /* other software turns the dot amber only when it shows a second overlay right now; tools that are just running
+     * (an Armoury Crate service, HWiNFO) are listed on the Game Overlay tab and in the log. Afterburner, Fan Control
+     * and iCUE already show above through what they block (GPU tuning, a fan, the AIO hub). */
+    for (int i = 0; i < ov->ncf; i++)
+        if (ov->cf[i].sure) { swprintf(msg, n, L"%ls overlay also showing", ov->cf[i].name); g_stTab = 4; return ST_WARN; }
+    if (g_osd.on && !ov->rtssProc) { lstrcpynW(msg, L"RTSS is not running", n); g_stTab = 4; return ST_WARN; }
+    lstrcpynW(msg, L"All checks passed", n);
+    return ST_OK;
+}
+
+/* ------------------------------------------------------------------ the log window */
+static void logRefresh(void)
+{
+    if (!g_logEdit) return;
+    static wchar_t buf[LOG_N * 180];
+    buf[0] = 0;
+    size_t len = 0;
+    for (int k = g_logCount - 1; k >= 0; k--) {               /* newest first */
+        int i = (g_logHead + k) % LOG_N;
+        wchar_t line[200];
+        int n = swprintf(line, 200, L"%02d:%02d:%02d   %ls%ls\r\n", g_log[i].t.wHour, g_log[i].t.wMinute, g_log[i].t.wSecond,
+                         g_log[i].lvl == LG_ERR ? L"ERROR  " : g_log[i].lvl == LG_WARN ? L"WARN   " : L"", g_log[i].s);
+        if (n <= 0 || len + (size_t)n + 1 >= sizeof buf / sizeof buf[0]) break;
+        memcpy(buf + len, line, (size_t)n * sizeof(wchar_t));
+        len += (size_t)n;
+        buf[len] = 0;
+    }
+    if (!len) lstrcpyW(buf, L"Nothing logged yet.");
+    SetWindowTextW(g_logEdit, buf);
+}
+
+static LRESULT CALLBACK LogProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_SIZE:
+        if (g_logEdit) MoveWindow(g_logEdit, 0, 0, LOWORD(lp), HIWORD(lp), TRUE);
+        return 0;
+    case WM_CTLCOLORSTATIC: {
+        HDC dc = (HDC)wp;
+        SetTextColor(dc, T.textRGB);
+        SetBkColor(dc, T.bgRGB);
+        return (LRESULT)g_editBrush;
+    }
+    case WM_CLOSE:
+        ShowWindow(h, SW_HIDE);
+        return 0;
+    case WM_DESTROY:
+        g_logWnd = NULL; g_logEdit = NULL;
+        return 0;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+static void logShow(void)
+{
+    if (!g_logWnd) {
+        WNDCLASSEXW wc;
+        memset(&wc, 0, sizeof wc);
+        wc.cbSize = sizeof wc;
+        wc.lpfnWndProc = LogProc;
+        wc.hInstance = g_inst;
+        wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
+        wc.lpszClassName = L"PanelLogs";
+        wc.hIcon = (HICON)LoadImageW(g_inst, MAKEINTRESOURCEW(1), IMAGE_ICON, 0, 0, LR_DEFAULTSIZE);
+        RegisterClassExW(&wc);
+        RECT r;
+        GetWindowRect(g_hwnd, &r);
+        int w = (int)(620 * g_dpiScale), hh = (int)(420 * g_dpiScale);
+        g_logWnd = CreateWindowExW(0, L"PanelLogs", L"Panel · logs", WS_OVERLAPPEDWINDOW, r.left + 40, r.top + 60, w, hh, g_hwnd, NULL, g_inst, NULL);
+        if (!g_logWnd) return;
+        g_logEdit = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
+                                    0, 0, 10, 10, g_logWnd, NULL, g_inst, NULL);
+        SendMessageW(g_logEdit, WM_SETFONT, (WPARAM)uiFont((int)(12.5f * g_dpiScale + 0.5f), FW_NORMAL), 0);
+        SendMessageW(g_logEdit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM((int)(12 * g_dpiScale), (int)(12 * g_dpiScale)));
+        BOOL d = T.dark;
+        DwmSetWindowAttribute(g_logWnd, 20, &d, sizeof d);
+        RECT cr;
+        GetClientRect(g_logWnd, &cr);
+        MoveWindow(g_logEdit, 0, 0, cr.right, cr.bottom, FALSE);
+    }
+    g_logUnseen = 0;
+    logRefresh();
+    ShowWindow(g_logWnd, SW_SHOW);
+    SetForegroundWindow(g_logWnd);
+    redraw();
+}
+
+/* once a second, shown or not: changes of state become log lines */
+static void statusTick(void)
+{
+    static int lastHub = -1, lastCtl[FAN_NT] = { -1, -1 }, lastGt = -1, lastTcBad = -1, lastRt = -1, lastNcf = -1, lastSt = -1, lastLoop = 0;
+    static wchar_t lastMsg[80];
+    const FanView *fv = fanView();
+    const GtView *gv = gtView();
+    const TcView *tv = tcView();
+    const OsdView *ov = osdView();
+    if (g_st.state != lastHub) {
+        static const wchar_t *const hn[] = { L"connecting", L"connected", L"paused: iCUE is running", L"not found", L"not answering" };
+        int s = g_st.state;
+        const wchar_t *nm = s == LK_OK ? hn[1] : s == LK_ICUE ? hn[2] : s == LK_NOTFOUND ? hn[3] : s == LK_ERROR ? hn[4] : hn[0];
+        logAdd(s == LK_OK || lastHub < 0 ? LG_INFO : s == LK_ERROR ? LG_ERR : LG_WARN, L"AIO hub: %ls", nm);
+        lastHub = s;
+    }
+    if (fv->ok) {
+        static const wchar_t *const fn[FAN_NT] = { L"Chassis fan", L"GPU fan" };
+        for (int t = 0; t < FAN_NT; t++) {
+            int c = fv->ctl[t];
+            if (c == lastCtl[t]) continue;
+            const wchar_t *d = c == FCTL_ON ? L"controlled by Panel" : c == FCTL_WAIT ? L"waiting (start delay)" : c == FCTL_SAFE ? L"SAFE MODE: sensor lost, 100%" :
+                               c == FCTL_BLOCKED ? L"blocked: Fan Control is running" : c == FCTL_ERR ? L"write failed" : c == FCTL_NA ? L"not available" : L"BIOS / driver";
+            logAdd(c == FCTL_SAFE || c == FCTL_ERR ? LG_ERR : c == FCTL_BLOCKED ? LG_WARN : LG_INFO, L"%ls: %ls", fn[t], d);
+            lastCtl[t] = c;
+        }
+        int stalled = GetTickCount64() - fv->at > 8000;
+        if (stalled != lastLoop) { logAdd(stalled ? LG_ERR : LG_INFO, stalled ? L"Fan loop stopped answering" : L"Fan loop running again"); lastLoop = stalled; }
+    }
+    if (gv->ok && gv->state != lastGt) {
+        static const wchar_t *const gn[] = { L"not applied", L"waiting for the start delay", L"profile applied", L"re-applied after an outside change",
+                                             L"blocked: MSI Afterburner is running", L"last apply may have crashed: not applied again until Apply",
+                                             L"paused: changed from outside 3 times in a minute", L"apply failed (Copy diagnostics on the GPU tab)", L"no Radeon with manual tuning" };
+        int s = gv->state;
+        if (s >= 0 && s <= GT_NA)
+            logAdd(s == GT_CRASH || s == GT_ERROR ? LG_ERR : s == GT_BLOCKED || s == GT_PAUSED || s == GT_REAPPLIED ? LG_WARN : LG_INFO, L"GPU tuning: %ls", gn[s]);
+        lastGt = s;
+    }
+    if (tv->ok && tv->tracked) {
+        int b = tv->bad != 0;
+        if (b != lastTcBad) { logAdd(b ? LG_WARN : LG_INFO, b ? L"CPU/RAM: %d setting(s) differ from the saved setup" : L"CPU/RAM: matches the saved setup", tv->bad); lastTcBad = b; }
+    }
+    if (ov->ok) {
+        int rt = g_osd.on ? ov->rtssProc : -2;
+        if (rt != lastRt) {
+            if (g_osd.on) logAdd(ov->rtssProc ? LG_INFO : LG_WARN, ov->rtssProc ? L"Game Overlay: RTSS is running" : L"Game Overlay: RTSS is not running");
+            lastRt = rt;
+        }
+        if (ov->ncf != lastNcf) {
+            if (ov->ncf) {
+                wchar_t l[128];
+                l[0] = 0;
+                for (int i = 0; i < ov->ncf; i++) { if (i) wcsncat(l, L", ", 127 - wcslen(l)); wcsncat(l, ov->cf[i].name, 127 - wcslen(l)); }
+                logAdd(LG_WARN, L"Other software running: %ls", l);
+            } else if (lastNcf > 0) logAdd(LG_INFO, L"No other conflicting software running");
+            lastNcf = ov->ncf;
+        }
+    }
+    wchar_t sm[80];
+    int st = statusEval(sm, 80);
+    if (st != lastSt && st != ST_CHECKING) {
+        if (st == ST_OK) logAdd(LG_INFO, lastSt == ST_CHECKING || lastSt < 0 ? L"Start-up checks passed" : L"All checks pass again");
+        lastSt = st;
+    } else if (st == ST_CHECKING && lastSt < 0) lastSt = ST_CHECKING;
+    (void)lastMsg;
+}
+
+static void drawPulse(void)
+{
+    if (g_pulseX <= 0) return;
+    int st = g_stLast < 0 ? ST_CHECKING : g_stLast;
+    unsigned rgb = st == ST_OK ? accentRgb() : st == ST_WARN ? 0xFF9F0A : 0xFF3B30;
+    float t = (GetTickCount() % 1800) / 1800.0f, e = 1 - (1 - t) * (1 - t);
+    circle(g_pulseX, g_pulseY, 3.5f + 7.5f * e, ((ARGB)(unsigned)(0x55 * (1 - t)) << 24) | rgb);
+    circle(g_pulseX, g_pulseY, 3.6f, ARGBC(rgb));
+}
+
+static void setupG(HDC dc)
+{
+    GdipCreateFromHDC(dc, &G);
+    GdipSetSmoothingMode(G, SmoothingModeAntiAlias);
+    GdipSetPixelOffsetMode(G, PixelOffsetModeHalf);
+}
+
+static void paint(HDC hdc, int pulseOnly)
+{
+    RECT rc;
+    GetClientRect(g_hwnd, &rc);
+    ensureBuffers(hdc, rc.right, rc.bottom);
+    if (!pulseOnly || !g_cacheOk) {
+        setupG(g_cacheDC);
+        GdipGraphicsClear(G, T.bg);
+        g_nz = 0;
+        paintAll();
+        GdipDeleteGraphics(G);
+        G = NULL;
+        g_cacheOk = 1;
+    }
+    BitBlt(g_frameDC, 0, 0, rc.right, rc.bottom, g_cacheDC, 0, 0, SRCCOPY);
+    setupG(g_frameDC);
+    drawPulse();
+    GdipDeleteGraphics(G);
+    G = NULL;
+    BitBlt(hdc, 0, 0, rc.right, rc.bottom, g_frameDC, 0, 0, SRCCOPY);
+}
+
+static RECT pulseRect(void)
+{
+    RECT r = { (LONG)((g_pulseX - 14) * S), (LONG)((g_pulseY - 14) * S),
+               (LONG)((g_pulseX + 14) * S) + 1, (LONG)((g_pulseY + 14) * S) + 1 };
+    return r;
+}
+
+/* ------------------------------------------------------------------ table boxes (real edit controls) */
+static void setCellText(HWND h, int v)
+{
+    wchar_t now[16], want[16];
+    wsprintfW(want, L"%d", v);
+    GetWindowTextW(h, now, 16);
+    if (lstrcmpW(now, want)) SetWindowTextW(h, want);
+}
+
+static void fillCells(void)
+{
+    const Curve *c = curCurve();
+    for (int i = 0; i < c->n; i++)
+        for (int col = 0; col < 2; col++)
+            if (g_cell[i][col]) setCellText(g_cell[i][col], col ? c->y[i] : c->x[i]);
+}
+
+/* read the boxes back: clamp, sort by temperature, keep temperatures unique */
+static void tableCommit(void)
+{
+    Curve *c = curCurve();
+    Curve nc = *c;
+    int lo = rangeLo(), hi = rangeHi(), mn = curMin();
+    for (int i = 0; i < c->n; i++) {
+        for (int col = 0; col < 2; col++) {
+            if (!g_cell[i][col]) continue;
+            wchar_t b[16], *end;
+            GetWindowTextW(g_cell[i][col], b, 16);
+            long v = wcstol(b, &end, 10);
+            if (end == b) continue;
+            if (col == 0) nc.x[i] = (unsigned char)(v < lo ? lo : v > hi ? hi : v);
+            else nc.y[i] = (unsigned char)(v < mn ? mn : v > 100 ? 100 : v);
+        }
+    }
+    normalizeCurve(&nc, lo, hi, mn);
+    if (memcmp(&nc, c, sizeof nc)) { *c = nc; changed(); }
+    fillCells();
+}
+
+static LRESULT CALLBACK CellProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+{
+    int id = GetDlgCtrlID(h) - 300, row = id / 2, col = id % 2;
+    switch (msg) {
+    case WM_KEYDOWN:
+        if (wp == VK_TAB || wp == VK_RETURN || wp == VK_DOWN || wp == VK_UP) {
+            int n = curCurve()->n, idx = row * 2 + col;
+            int back = (wp == VK_TAB && GetKeyState(VK_SHIFT) < 0) || wp == VK_UP;
+            if (wp == VK_DOWN || wp == VK_UP) idx += back ? -2 : 2;
+            else idx += back ? -1 : 1;
+            if (idx < 0) idx = 2 * n - 1;
+            if (idx >= 2 * n) idx = 0;
+            PostMessageW(g_hwnd, WM_X_TABLE, 1, idx);
+            return 0;
+        }
+        if (wp == VK_ESCAPE) { fillCells(); SetFocus(g_hwnd); return 0; }
+        break;
+    case WM_CHAR:
+        if (wp == '\t' || wp == '\r' || wp == 27) return 0;
+        break;
+    case WM_KILLFOCUS:
+        PostMessageW(g_hwnd, WM_X_TABLE, 0, 0);
+        break;
+    }
+    return CallWindowProcW(g_cellOld, h, msg, wp, lp);
+}
+
+static void destroyCells(void)
+{
+    for (int i = 0; i < LK_MAXPTS; i++)
+        for (int col = 0; col < 2; col++)
+            if (g_cell[i][col]) { DestroyWindow(g_cell[i][col]); g_cell[i][col] = NULL; }
+}
+
+/* (re)creates the boxes when what they show changes */
+static void syncTable(void)
+{
+    int shown = IsWindowVisible(g_hwnd) && (g_tab == 0 || g_tab == 2) && g_view == 1 && !pumpFixedShown();
+    const Curve *c = curCurve();
+    if (g_tblSig.view == g_view && g_tblSig.tab == g_curveTab && g_tblSig.active == g_set.active && g_tblSig.n == c->n &&
+        g_tblSig.sensor == curProf()->sensor && g_tblSig.dark == T.dark && g_tblSig.shown == shown && g_tblSig.s == S &&
+        g_tblSig.gtab == g_tab && g_tblSig.fc == g_fcurve && g_tblSig.ed == g_cvEdit)
+        return;
+    g_tblSig.gtab = g_tab; g_tblSig.fc = g_fcurve; g_tblSig.ed = g_cvEdit;
+    g_tblSig.view = g_view; g_tblSig.tab = g_curveTab; g_tblSig.active = g_set.active; g_tblSig.n = c->n;
+    g_tblSig.sensor = curProf()->sensor; g_tblSig.dark = T.dark; g_tblSig.shown = shown; g_tblSig.s = S;
+    destroyCells();
+    if (!shown) return;
+    HFONT f = uiFont((int)(13 * S + 0.5f), FW_SEMIBOLD);
+    int eh = (int)(13 * S * 1.45f + 0.5f);
+    for (int i = 0; i < c->n; i++) {
+        for (int col = 0; col < 2; col++) {
+            float bx, by;
+            tableBox(col, i, &bx, &by);
+            int x0 = (int)((bx + 8) * S), x1 = (int)((bx + TB_W - 8) * S);
+            int yc = (int)((by + TB_BH / 2.0f) * S);
+            HWND h = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_CENTER | ES_NUMBER | ES_AUTOHSCROLL | (g_cvEdit ? 0 : ES_READONLY),
+                                     x0, yc - eh / 2, x1 - x0, eh, g_hwnd, (HMENU)(INT_PTR)(300 + i * 2 + col), g_inst, NULL);
+            if (!h) continue;
+            SendMessageW(h, WM_SETFONT, (WPARAM)f, 0);
+            SendMessageW(h, EM_SETLIMITTEXT, 3, 0);
+            g_cellOld = (WNDPROC)SetWindowLongPtrW(h, GWLP_WNDPROC, (LONG_PTR)CellProc);
+            g_cell[i][col] = h;
+        }
+    }
+    fillCells();
+}
+
+static void redraw(void)
+{
+    g_cacheOk = 0;
+    if (g_hwnd) {
+        syncTable();
+        InvalidateRect(g_hwnd, NULL, FALSE);
+    }
+}
+
+static void addPoint(int t, int pct)
+{
+    Curve *c = curCurve();
+    if (c->n >= LK_MAXPTS) return;
+    int lo = rangeLo(), hi = rangeHi(), mn = curMin();
+    if (t < 0) {                                       /* "+ Add": after the last point, or between the last two */
+        int last = c->x[c->n - 1];
+        if (last + 1 <= hi) t = last + 5 > hi ? hi : last + 5;
+        else if (c->n >= 2 && c->x[c->n - 1] - c->x[c->n - 2] > 1) t = (c->x[c->n - 1] + c->x[c->n - 2]) / 2;
+        else return;
+        if (t == last) return;
+        pct = lkCurve(c, (float)t);
+    }
+    if (t < lo) t = lo;
+    if (t > hi) t = hi;
+    for (int i = 0; i < c->n; i++) if (c->x[i] == t) return;
+    if (pct < mn) pct = mn;
+    if (pct > 100) pct = 100;
+    int pos = c->n;
+    while (pos > 0 && c->x[pos - 1] > t) { c->x[pos] = c->x[pos - 1]; c->y[pos] = c->y[pos - 1]; pos--; }
+    c->x[pos] = (unsigned char)t;
+    c->y[pos] = (unsigned char)pct;
+    c->n++;
+    changed();
+}
+
+static void delPoint(int i)
+{
+    Curve *c = curCurve();
+    if (c->n <= 2 || i < 0 || i >= c->n) return;
+    for (int k = i; k < c->n - 1; k++) { c->x[k] = c->x[k + 1]; c->y[k] = c->y[k + 1]; }
+    c->n--;
+    changed();
+}
+
+/* ------------------------------------------------------------------ window */
+static void applyTheme(int dark)
+{
+    T = dark ? DARK : LIGHT;
+    if (g_editBrush) DeleteObject(g_editBrush);
+    if (g_cellBrush) DeleteObject(g_cellBrush);
+    g_editBrush = CreateSolidBrush(T.bgRGB);
+    g_cellBrush = CreateSolidBrush(T.trackRGB);
+    if (!g_hwnd) return;
+    BOOL d = T.dark;
+    COLORREF cap = T.bgRGB, txt = T.capRGB, border = T.borderRGB;
+    DWORD corner = 2;
+    DwmSetWindowAttribute(g_hwnd, 19, &d, sizeof d);
+    DwmSetWindowAttribute(g_hwnd, 20, &d, sizeof d);
+    DwmSetWindowAttribute(g_hwnd, 35, &cap, sizeof cap);
+    DwmSetWindowAttribute(g_hwnd, 36, &txt, sizeof txt);
+    DwmSetWindowAttribute(g_hwnd, 34, &border, sizeof border);
+    DwmSetWindowAttribute(g_hwnd, 33, &corner, sizeof corner);
+    redraw();
+    for (int i = 0; i < LK_MAXPTS; i++)
+        for (int col = 0; col < 2; col++)
+            if (g_cell[i][col]) InvalidateRect(g_cell[i][col], NULL, TRUE);
+}
+
+static int defaultDark(void)
+{
+    HKEY k;
+    DWORD v = 1, sz = sizeof v, type;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                      0, KEY_READ, &k) == ERROR_SUCCESS) {
+        if (RegQueryValueExW(k, L"AppsUseLightTheme", NULL, &type, (BYTE *)&v, &sz) != ERROR_SUCCESS) v = 1;
+        RegCloseKey(k);
+    }
+    return v == 0;
+}
+
+typedef BOOL (WINAPI *PFN_AdjustForDpi)(LPRECT, DWORD, BOOL, DWORD, UINT);
+
+static void sizeWindow(HWND hwnd, int center)
+{
+    PFN_AdjustForDpi adj = (PFN_AdjustForDpi)(void *)GetProcAddress(GetModuleHandleW(L"user32"), "AdjustWindowRectExForDpi");
+    DWORD style = (DWORD)GetWindowLongPtrW(hwnd, GWL_STYLE);
+    S = g_dpiScale * g_zoom;
+    RECT r = { 0, 0, (LONG)(WIN_W * S + 0.5f), (LONG)(g_winH * S + 0.5f) };
+    if (adj) adj(&r, style, FALSE, 0, (UINT)(g_dpiScale * 96));
+    else AdjustWindowRectEx(&r, style, FALSE, 0);
+    int w = r.right - r.left, h = r.bottom - r.top;
+    if (center) {
+        RECT wa;
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+        int y = wa.top + (wa.bottom - wa.top - h) / 2;
+        if (y < wa.top) y = wa.top;
+        SetWindowPos(hwnd, NULL, wa.left + (wa.right - wa.left - w) / 2, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+    } else {
+        SetWindowPos(hwnd, NULL, 0, 0, w, h, SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE);
+    }
+    g_cacheOk = 0;
+}
+
+/* window frame size around the client area, at the current DPI */
+static void frameSize(HWND hwnd, int *fw, int *fh)
+{
+    PFN_AdjustForDpi adj = (PFN_AdjustForDpi)(void *)GetProcAddress(GetModuleHandleW(L"user32"), "AdjustWindowRectExForDpi");
+    DWORD style = (DWORD)GetWindowLongPtrW(hwnd, GWL_STYLE);
+    RECT r = { 0, 0, 100, 100 };
+    if (adj) adj(&r, style, FALSE, 0, (UINT)(g_dpiScale * 96));
+    else AdjustWindowRectEx(&r, style, FALSE, 0);
+    *fw = r.right - r.left - 100;
+    *fh = r.bottom - r.top - 100;
+}
+
+#define ZOOM_MIN 0.7f
+#define ZOOM_MAX 1.8f
+/* resizing keeps the layout's proportions: the whole window scales, like a zoom */
+static void onSizing(HWND hwnd, WPARAM edge, RECT *r)
+{
+    int fw, fh;
+    frameSize(hwnd, &fw, &fh);
+    float bw = WIN_W * g_dpiScale, bh = g_winH * g_dpiScale;
+    float zw = (r->right - r->left - fw) / bw, zh = (r->bottom - r->top - fh) / bh;
+    float z = (edge == WMSZ_TOP || edge == WMSZ_BOTTOM) ? zh : zw;
+    if (z < ZOOM_MIN) z = ZOOM_MIN;
+    if (z > ZOOM_MAX) z = ZOOM_MAX;
+    int w = (int)(bw * z + 0.5f) + fw, h = (int)(bh * z + 0.5f) + fh;
+    if (edge == WMSZ_LEFT || edge == WMSZ_TOPLEFT || edge == WMSZ_BOTTOMLEFT) r->left = r->right - w; else r->right = r->left + w;
+    if (edge == WMSZ_TOP || edge == WMSZ_TOPLEFT || edge == WMSZ_TOPRIGHT) r->top = r->bottom - h; else r->bottom = r->top + h;
+}
+
+static void relayout(void)
+{
+    /* the client size is fixed at the reserved height; a tab switch or a new sensor row must not resize.
+     * WM_DPICHANGED calls sizeWindow directly (same g_winH, new scale). */
+}
+
+/* ------------------------------------------------------------------ profile name box */
+static LRESULT CALLBACK EditProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_KEYDOWN:
+        if (wp == VK_RETURN) { PostMessageW(g_hwnd, WM_X_EDIT, 1, 0); return 0; }
+        if (wp == VK_ESCAPE) { PostMessageW(g_hwnd, WM_X_EDIT, 0, 0); return 0; }
+        break;
+    case WM_CHAR:
+        if (wp == '\r' || wp == 27) return 0;
+        break;
+    case WM_KILLFOCUS:
+        PostMessageW(g_hwnd, WM_X_EDIT, 1, 0);
+        break;
+    }
+    return CallWindowProcW(g_editOld, h, msg, wp, lp);
+}
+
+static void openNameEdit(void)
+{
+    if (g_edit) return;
+    float R = RCOL + COLW - 16;
+    int x0 = (int)((R - 190) * S), x1 = (int)(R * S), y0 = (int)((SEC_Y - 1) * S), y1 = (int)((SEC_Y + 23) * S);
+    g_edit = CreateWindowExW(0, L"EDIT", curProf()->name, WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL,
+                             x0, y0, x1 - x0, y1 - y0, g_hwnd, (HMENU)100, g_inst, NULL);
+    if (!g_edit) return;
+    SendMessageW(g_edit, WM_SETFONT, (WPARAM)uiFont((int)(12.5f * S + 0.5f), FW_SEMIBOLD), 0);
+    SendMessageW(g_edit, EM_SETLIMITTEXT, 30, 0);
+    SendMessageW(g_edit, EM_SETSEL, 0, -1);
+    g_editOld = (WNDPROC)SetWindowLongPtrW(g_edit, GWLP_WNDPROC, (LONG_PTR)EditProc);
+    SetFocus(g_edit);
+    redraw();
+}
+
+static void closeNameEdit(int commit)
+{
+    if (!g_edit) return;
+    if (commit) {
+        wchar_t b[32];
+        GetWindowTextW(g_edit, b, 32);
+        if (b[0]) { lstrcpynW(curProf()->name, b, 32); changed(); }
+    }
+    HWND e = g_edit;
+    g_edit = NULL;
+    DestroyWindow(e);
+    redraw();
+}
+
+static void profileMenu(HWND hwnd)
+{
+    POINT pt = { (LONG)((RCOL + COLW - 16) * S), (LONG)((SEC_Y + 28) * S) };
+    ClientToScreen(hwnd, &pt);
+    HMENU m = CreatePopupMenu();
+    for (int i = 0; i < g_set.nprof; i++)
+        AppendMenuW(m, MF_STRING | (i == g_set.active ? MF_CHECKED : 0), 100 + i, g_set.prof[i].name);
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(m, MF_STRING | (g_set.nprof >= LK_MAXPROF ? MF_GRAYED : 0), 1, L"New profile (copy of this one)");
+    AppendMenuW(m, MF_STRING, 2, L"Rename\x2026");
+    AppendMenuW(m, MF_STRING | (g_set.nprof <= 1 ? MF_GRAYED : 0), 3, L"Delete");
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(m, MF_STRING, 4, L"Restore the built-in profiles");
+    int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTALIGN, pt.x, pt.y, 0, hwnd, NULL);
+    DestroyMenu(m);
+    if (cmd >= 100 && cmd < 100 + g_set.nprof) { g_set.active = (unsigned char)(cmd - 100); changed(); }
+    else if (cmd == 1 && g_set.nprof < LK_MAXPROF) {
+        Profile np = *curProf();
+        wsprintfW(np.name, L"Profile %d", g_set.nprof + 1);
+        g_set.prof[g_set.nprof] = np;
+        g_set.active = g_set.nprof++;
+        changed();
+        openNameEdit();
+    } else if (cmd == 2) openNameEdit();
+    else if (cmd == 3 && g_set.nprof > 1) {
+        wchar_t q[96];
+        StringCchPrintfW(q, ARRAYSIZE(q), L"Delete the profile \"%ls\"?", curProf()->name);
+        if (MessageBoxW(hwnd, q, L"Panel", MB_OKCANCEL | MB_ICONQUESTION) == IDOK) {
+            for (int i = g_set.active; i < g_set.nprof - 1; i++) g_set.prof[i] = g_set.prof[i + 1];
+            g_set.nprof--;
+            if (g_set.active >= g_set.nprof) g_set.active = g_set.nprof - 1;
+            changed();
+        }
+    } else if (cmd == 4) {
+        Settings d;
+        lkDefaults(&d);
+        for (int i = 0; i < d.nprof; i++) {
+            int found = -1;
+            for (int j = 0; j < g_set.nprof; j++) if (!lstrcmpW(g_set.prof[j].name, d.prof[i].name)) found = j;
+            if (found >= 0) g_set.prof[found] = d.prof[i];
+            else if (g_set.nprof < LK_MAXPROF) g_set.prof[g_set.nprof++] = d.prof[i];
+        }
+        changed();
+    }
+}
+
+/* ------------------------------------------------------------------ actions */
+/* ---- the colour picker: an in-app popup (saturation / brightness square, hue bar, hex, presets), live on the AIO */
+#define PK_W 300
+#define PK_H 352
+static HWND g_pk, g_pkHex;
+static float g_pkH, g_pkS, g_pkV;
+static unsigned g_pkOrig, *g_pkDst;
+static int pkIsGr(void) { return g_pkDst == &g_grColor; }
+static int g_pkDrag, g_pkHexBusy;
+
+static unsigned hsv2rgb(float h, float s, float v)
+{
+    float r, g, b, c = v * s, x = c * (1 - fabsf(fmodf(h / 60.0f, 2) - 1)), mm = v - c;
+    if (h < 60) { r = c; g = x; b = 0; } else if (h < 120) { r = x; g = c; b = 0; } else if (h < 180) { r = 0; g = c; b = x; }
+    else if (h < 240) { r = 0; g = x; b = c; } else if (h < 300) { r = x; g = 0; b = c; } else { r = c; g = 0; b = x; }
+    return (unsigned)((r + mm) * 255 + 0.5f) << 16 | (unsigned)((g + mm) * 255 + 0.5f) << 8 | (unsigned)((b + mm) * 255 + 0.5f);
+}
+
+static void rgb2hsv(unsigned c, float *h, float *s, float *v)
+{
+    float r = ((c >> 16) & 0xFF) / 255.0f, g = ((c >> 8) & 0xFF) / 255.0f, b = (c & 0xFF) / 255.0f;
+    float mx = r > g ? (r > b ? r : b) : (g > b ? g : b), mn = r < g ? (r < b ? r : b) : (g < b ? g : b), d = mx - mn;
+    *v = mx;
+    *s = mx > 0 ? d / mx : 0;
+    if (d <= 0) return;                              /* grey: keep the hue as it was */
+    float hh = mx == r ? fmodf((g - b) / d, 6) : mx == g ? (b - r) / d + 2 : (r - g) / d + 4;
+    hh *= 60;
+    if (hh < 0) hh += 360;
+    *h = hh;
+}
+
+static void pkSet(int fromHex)
+{
+    unsigned c = hsv2rgb(g_pkH, g_pkS, g_pkV);
+    if (g_pkDst && *g_pkDst != c) { *g_pkDst = c; changed(); }   /* live on the AIO */
+    if (!fromHex && g_pkHex) {
+        wchar_t b[16];
+        wsprintfW(b, L"#%06X", c);
+        g_pkHexBusy = 1;
+        SetWindowTextW(g_pkHex, b);
+        g_pkHexBusy = 0;
+    }
+    if (g_pk) InvalidateRect(g_pk, NULL, FALSE);
+}
+
+static void pkClose(int keep)
+{
+    if (!keep && g_pkDst && *g_pkDst != g_pkOrig) { *g_pkDst = g_pkOrig; changed(); }
+    g_pkDst = NULL;
+    if (g_pk) { HWND h = g_pk; g_pk = NULL; g_pkHex = NULL; DestroyWindow(h); }
+    redraw();
+}
+
+static const unsigned PK_SW[8] = { 0xFFFFFF, 0xFF2D2D, 0xFF8A00, 0xFFD400, 0x30D158, 0x00D4FF, 0x2F6BFF, 0xA855F7 };
+#define PK_SV_Y 16
+#define PK_SV_H 168
+#define PK_HUE_Y 198
+#define PK_ROW_Y 228
+#define PK_SW_Y 280
+#define PK_BTN_Y 312
+
+static void pkPaint(void)
+{
+    float x0 = 16, w = PK_W - 32;
+    fillRR(0, 0, PK_W, PK_H, 0, T.group);
+    /* saturation (left to right) and brightness (top to bottom) for the hue */
+    fillRR(x0, PK_SV_Y, w, PK_SV_H, 10, ARGBC(hsv2rgb(g_pkH, 1, 1)));
+    {
+        GpPath *p = rrPath(x0, PK_SV_Y, w, PK_SV_H, 10);
+        GpLineGradient *lb = NULL;
+        PointF a = { x0 * S - 1, 0 }, b = { (x0 + w) * S + 1, 0 };
+        GdipCreateLineBrush(&a, &b, 0xFFFFFFFF, 0x00FFFFFF, WrapModeTileFlipX, &lb);
+        GdipFillPath(G, (GpBrush *)lb, p);
+        GdipDeleteBrush((GpBrush *)lb);
+        PointF c1 = { 0, PK_SV_Y * S - 1 }, c2 = { 0, (PK_SV_Y + PK_SV_H) * S + 1 };
+        GdipCreateLineBrush(&c1, &c2, 0x00000000, 0xFF000000, WrapModeTileFlipX, &lb);
+        GdipFillPath(G, (GpBrush *)lb, p);
+        GdipDeleteBrush((GpBrush *)lb);
+        GdipDeletePath(p);
+    }
+    unsigned cur = hsv2rgb(g_pkH, g_pkS, g_pkV);
+    float kx = x0 + w * g_pkS, ky = PK_SV_Y + PK_SV_H * (1 - g_pkV);
+    circle(kx, ky, 9, 0x40000000);
+    circle(kx, ky, 8, ARGBC(0xFFFFFF));
+    circle(kx, ky, 5.5f, ARGBC(cur));
+    /* hue */
+    static const unsigned hue[7] = { 0xFF0000, 0xFFFF00, 0x00FF00, 0x00FFFF, 0x0000FF, 0xFF00FF, 0xFF0000 };
+    gradientPill(x0, PK_HUE_Y, w, 14, hue, 7, 0xFF);
+    float hx = x0 + w * g_pkH / 360.0f, hy = PK_HUE_Y + 7;
+    circle(hx, hy, 10, 0x40000000);
+    circle(hx, hy, 9, ARGBC(0xFFFFFF));
+    circle(hx, hy, 6.5f, ARGBC(hsv2rgb(g_pkH, 1, 1)));
+    /* preview; the hex box is a child EDIT next to it */
+    fillRR(x0, PK_ROW_Y, 40, 36, 9, ARGBC(cur));
+    strokeRR(x0 + 0.25f, PK_ROW_Y + 0.25f, 39.5f, 35.5f, 9, 0.5f, T.line);
+    fillRR(x0 + 50, PK_ROW_Y, w - 50, 36, 8, T.track);
+    /* presets */
+    for (int i = 0; i < 8; i++) {
+        float cx = x0 + 12 + i * (w - 24) / 7.0f, cy = PK_SW_Y + 4;
+        circle(cx, cy, 12, ARGBC(PK_SW[i]));
+        if (PK_SW[i] == cur) ring(cx, cy, 15, 1.6f, T.text);
+    }
+    /* Cancel / Done */
+    fillRR(PK_W - 16 - 76 - 8 - 76, PK_BTN_Y, 76, 28, 8, T.track);
+    text(L"Cancel", PK_W - 16 - 76 - 8 - 76, PK_BTN_Y, 76, 28, 12.5f, 0, T.text, 1);
+    segRaised(PK_W - 16 - 76, PK_BTN_Y, 76, 28);
+    text(L"Done", PK_W - 16 - 76, PK_BTN_Y, 76, 28, 12.5f, 1, T.text, 1);
+}
+
+static void pkMouse(float x, float y, int down)
+{
+    float x0 = 16, w = PK_W - 32;
+    if (down) {
+        g_pkDrag = 0;
+        if (x >= x0 - 4 && x <= x0 + w + 4 && y >= PK_SV_Y - 4 && y <= PK_SV_Y + PK_SV_H + 4) g_pkDrag = 1;
+        else if (x >= x0 - 8 && x <= x0 + w + 8 && y >= PK_HUE_Y - 8 && y <= PK_HUE_Y + 22) g_pkDrag = 2;
+        else if (y >= PK_SW_Y - 12 && y <= PK_SW_Y + 20) {
+            for (int i = 0; i < 8; i++) {
+                float cx = x0 + 12 + i * (w - 24) / 7.0f;
+                if (fabsf(x - cx) <= 13) { rgb2hsv(PK_SW[i], &g_pkH, &g_pkS, &g_pkV); pkSet(0); }
+            }
+            return;
+        } else if (y >= PK_BTN_Y && y <= PK_BTN_Y + 28) {
+            if (x >= PK_W - 16 - 76) pkClose(1);
+            else if (x >= PK_W - 16 - 76 - 8 - 76) pkClose(0);
+            return;
+        }
+        if (g_pkDrag) SetCapture(g_pk);
+    }
+    if (g_pkDrag == 1) {
+        float s = (x - x0) / w, v = 1 - (y - PK_SV_Y) / PK_SV_H;
+        g_pkS = s < 0 ? 0 : s > 1 ? 1 : s;
+        g_pkV = v < 0 ? 0 : v > 1 ? 1 : v;
+        pkSet(0);
+    } else if (g_pkDrag == 2) {
+        float hh = (x - x0) / w * 360;
+        g_pkH = hh < 0 ? 0 : hh > 359.9f ? 359.9f : hh;
+        pkSet(0);
+    }
+}
+
+static LRESULT CALLBACK PickProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(h, &ps);
+        RECT rc;
+        GetClientRect(h, &rc);
+        HDC mdc = CreateCompatibleDC(dc);
+        HBITMAP bm = CreateCompatibleBitmap(dc, rc.right, rc.bottom);
+        HGDIOBJ old = SelectObject(mdc, bm);
+        GpGraphics *keep = G;
+        GdipCreateFromHDC(mdc, &G);
+        GdipSetSmoothingMode(G, SmoothingModeAntiAlias);
+        GdipSetPixelOffsetMode(G, PixelOffsetModeHalf);
+        pkPaint();
+        GdipDeleteGraphics(G);
+        G = keep;
+        BitBlt(dc, 0, 0, rc.right, rc.bottom, mdc, 0, 0, SRCCOPY);
+        SelectObject(mdc, old);
+        DeleteObject(bm);
+        DeleteDC(mdc);
+        EndPaint(h, &ps);
+        return 0;
+    }
+    case WM_ERASEBKGND: return 1;
+    case WM_LBUTTONDOWN: pkMouse(GET_X_LPARAM(lp) / S, GET_Y_LPARAM(lp) / S, 1); return 0;
+    case WM_MOUSEMOVE: if (g_pkDrag) pkMouse(GET_X_LPARAM(lp) / S, GET_Y_LPARAM(lp) / S, 0); return 0;
+    case WM_LBUTTONUP: if (g_pkDrag) { g_pkDrag = 0; ReleaseCapture(); } return 0;
+    case WM_CAPTURECHANGED: g_pkDrag = 0; return 0;
+    case WM_KEYDOWN:
+        if (wp == VK_ESCAPE) pkClose(0);
+        else if (wp == VK_RETURN) pkClose(1);
+        return 0;
+    case WM_COMMAND:
+        if ((HWND)lp == g_pkHex && HIWORD(wp) == EN_CHANGE && !g_pkHexBusy) {
+            wchar_t b[16];
+            GetWindowTextW(g_pkHex, b, 16);
+            const wchar_t *p = b[0] == L'#' ? b + 1 : b;
+            unsigned v = 0;
+            int n = 0;
+            for (; p[n]; n++) {
+                wchar_t ch = p[n];
+                int d = ch >= L'0' && ch <= L'9' ? ch - L'0' : ch >= L'a' && ch <= L'f' ? ch - L'a' + 10 : ch >= L'A' && ch <= L'F' ? ch - L'A' + 10 : -1;
+                if (d < 0) { n = -1; break; }
+                v = v << 4 | (unsigned)d;
+            }
+            if (n == 6) { rgb2hsv(v, &g_pkH, &g_pkS, &g_pkV); pkSet(1); }
+        }
+        return 0;
+    case WM_CTLCOLOREDIT: {
+        HDC dc = (HDC)wp;
+        SetTextColor(dc, T.textRGB);
+        SetBkColor(dc, T.trackRGB);
+        return (LRESULT)g_cellBrush;
+    }
+    case WM_ACTIVATE:
+        if (LOWORD(wp) == WA_INACTIVE && g_pk && !g_pkDrag) PostMessageW(h, WM_CLOSE, 0, 0);   /* a click elsewhere keeps the colour */
+        return 0;
+    case WM_CLOSE: if (g_pk) pkClose(1); return 0;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+static LRESULT CALLBACK PickHexProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+{
+    if (msg == WM_KEYDOWN && (wp == VK_RETURN || wp == VK_ESCAPE)) { PostMessageW(GetParent(h), WM_KEYDOWN, wp, 0); return 0; }
+    if (msg == WM_CHAR && (wp == '\r' || wp == 27)) return 0;
+    return CallWindowProcW((WNDPROC)GetPropW(h, L"old"), h, msg, wp, lp);
+}
+
+static void openPicker(HWND owner, unsigned *dst)
+{
+    if (g_pk) pkClose(1);
+    static int reg;
+    if (!reg) {
+        WNDCLASSEXW wc;
+        memset(&wc, 0, sizeof wc);
+        wc.cbSize = sizeof wc;
+        wc.lpfnWndProc = PickProc;
+        wc.hInstance = g_inst;
+        wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
+        wc.lpszClassName = L"PanelPicker";
+        wc.style = CS_DROPSHADOW;
+        RegisterClassExW(&wc);
+        reg = 1;
+    }
+    g_pkDst = dst;
+    g_pkOrig = *dst;
+    g_pkH = 0; g_pkS = 0; g_pkV = 1;
+    rgb2hsv(*dst, &g_pkH, &g_pkS, &g_pkV);
+    POINT pt;
+    GetCursorPos(&pt);
+    int w = (int)(PK_W * S + 0.5f), h = (int)(PK_H * S + 0.5f);
+    HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi = { sizeof mi };
+    GetMonitorInfoW(mon, &mi);
+    int x = pt.x - w / 2, y = pt.y + (int)(18 * S);
+    if (x < mi.rcWork.left) x = mi.rcWork.left;
+    if (x + w > mi.rcWork.right) x = mi.rcWork.right - w;
+    if (y + h > mi.rcWork.bottom) y = pt.y - h - (int)(18 * S);
+    g_pk = CreateWindowExW(WS_EX_TOOLWINDOW, L"PanelPicker", L"Color", WS_POPUP, x, y, w, h, owner, NULL, g_inst, NULL);
+    if (!g_pk) { g_pkDst = NULL; return; }
+    DWORD corner = 2;
+    DwmSetWindowAttribute(g_pk, 33, &corner, sizeof corner);   /* rounded corners on Windows 11 */
+    COLORREF border = T.borderRGB;
+    DwmSetWindowAttribute(g_pk, 34, &border, sizeof border);
+    float x0 = 16, wf = PK_W - 32;
+    g_pkHex = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
+                              (int)((x0 + 62) * S), (int)((PK_ROW_Y + 9) * S), (int)((wf - 74) * S), (int)(19 * S), g_pk, NULL, g_inst, NULL);
+    SendMessageW(g_pkHex, WM_SETFONT, (WPARAM)uiFont((int)(13 * S + 0.5f), FW_SEMIBOLD), 0);
+    SendMessageW(g_pkHex, EM_SETLIMITTEXT, 7, 0);
+    SetPropW(g_pkHex, L"old", (HANDLE)SetWindowLongPtrW(g_pkHex, GWLP_WNDPROC, (LONG_PTR)PickHexProc));
+    pkSet(0);
+    ShowWindow(g_pk, SW_SHOW);
+    SetForegroundWindow(g_pk);
+}
+
+static void pickCustomColor(HWND hwnd)
+{
+    Light *L = curLight();
+    openPicker(hwnd, g_slot ? &L->color2 : &L->color);
+}
+
+static BOOL CALLBACK closeIcueWnd(HWND h, LPARAM lp)
+{
+    DWORD pid = 0;
+    GetWindowThreadProcessId(h, &pid);
+    const DWORD *pids = (const DWORD *)lp;
+    for (int i = 1; i <= (int)pids[0]; i++) if (pids[i] == pid) PostMessageW(h, WM_CLOSE, 0, 0);
+    return TRUE;
+}
+
+static int icuePids(DWORD *pids, int cap)
+{
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    int n = 0;
+    if (snap == INVALID_HANDLE_VALUE) return 0;
+    PROCESSENTRY32W pe;
+    memset(&pe, 0, sizeof pe);
+    pe.dwSize = sizeof pe;
+    for (BOOL ok = Process32FirstW(snap, &pe); ok && n < cap; ok = Process32NextW(snap, &pe))
+        if (!lstrcmpiW(pe.szExeFile, L"iCUE.exe") || !lstrcmpiW(pe.szExeFile, L"iCUEDevicePluginHost.exe"))
+            pids[n++] = pe.th32ProcessID;
+    CloseHandle(snap);
+    return n;
+}
+
+/* ask iCUE to close, give it a few seconds, and only then end what is left */
+static DWORD WINAPI quitIcueThread(LPVOID unused)
+{
+    (void)unused;
+    DWORD pids[33];
+    pids[0] = (DWORD)icuePids(pids + 1, 32);
+    if (!pids[0]) return 0;
+    EnumWindows(closeIcueWnd, (LPARAM)pids);
+    for (int i = 0; i < 30; i++) {
+        Sleep(200);
+        DWORD left[32];
+        if (!icuePids(left, 32)) return 0;
+    }
+    DWORD left[32];
+    int n = icuePids(left, 32);
+    for (int i = 0; i < n; i++) {
+        HANDLE p = OpenProcess(PROCESS_TERMINATE, FALSE, left[i]);
+        if (p) { TerminateProcess(p, 0); CloseHandle(p); }
+    }
+    return 0;
+}
+
+static void quitIcue(void) { CloseHandle(CreateThread(NULL, 0, quitIcueThread, NULL, 0, NULL)); }
+
+static void dragPoint(int i, float x, float y)
+{
+    Curve *c = curCurve();
+    if (i < 0 || i >= c->n) return;
+    int mn = curMin();
+    int v = (int)((PY1 - y) / (PY1 - PY0) * 100 + 0.5f);
+    if (v < mn) v = mn;
+    if (v > 100) v = 100;
+    int t = (int)floorf(x2t(x) + 0.5f);
+    int lo = i > 0 ? c->x[i - 1] + 1 : rangeLo(), hi = i < c->n - 1 ? c->x[i + 1] - 1 : rangeHi();
+    if (t < lo) t = lo;
+    if (t > hi) t = hi;
+    if (c->y[i] != v || c->x[i] != t) { c->y[i] = (unsigned char)v; c->x[i] = (unsigned char)t; changed(); }
+}
+
+/* which: 1 brightness (snaps to 5%), 2 speed */
+static void setSlider(int which, float x)
+{
+    if (which == 3 || which == 6 || which == 7) {      /* Fans tab: Top Intake / GPU Fan / AIO Fans manual override */
+        int t = which == 6 ? FT_GPU : which == 7 ? FT_AIO : FT_CHASSIS;
+        int p = g_fsx1[t] > g_fsx0[t] ? (int)((x - g_fsx0[t]) / (g_fsx1[t] - g_fsx0[t]) * 100 + 0.5f) : 0;
+        if (p < 0) p = 0;
+        if (p > 100) p = 100;
+        g_fmanT = t;
+        if (p != g_fmanDrag) { g_fmanDrag = p; if (t == FT_AIO) lkSetFanManual(p); else fanSetManual(t, p); }
+        g_fmanAt = GetTickCount();
+        redraw();
+        return;
+    }
+    float sx0 = LCOL + 16 + 100, sx1 = LCOL + COLW - 16 - 64;
+    int v = (int)((x - sx0) / (sx1 - sx0) * 100 + 0.5f);
+    if (v < 0) v = 0;
+    if (v > 100) v = 100;
+    Light *L = curLight();
+    if (which == 1) {
+        v = (v + 2) / 5 * 5;
+        if (L->bright != v) { L->bright = (unsigned char)v; changed(); }
+    } else {
+        if (v > 46 && v < 54) v = 50;                     /* a gentle snap to "normal" */
+        if (L->speed != v) { L->speed = (unsigned char)v; changed(); }
+    }
+}
+
+/* copy Unicode text to the clipboard and flash "Copied" on the diagnostics / setup buttons */
+static void copyWide(HWND hwnd, const wchar_t *text)
+{
+    if (!text || !OpenClipboard(hwnd)) return;
+    EmptyClipboard();
+    size_t bytes = (lstrlenW(text) + 1) * sizeof(wchar_t);
+    HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    void *dst = g ? GlobalLock(g) : NULL;
+    if (dst) {
+        memcpy(dst, text, bytes);
+        GlobalUnlock(g);
+        if (!SetClipboardData(CF_UNICODETEXT, g)) GlobalFree(g);
+    } else if (g) GlobalFree(g);
+    CloseClipboard();
+    g_copiedAt = GetTickCount();
+    if (!g_copiedAt) g_copiedAt = 1;
+    SetTimer(hwnd, TIMER_COPY, 1700, NULL);
+    redraw();
+}
+
+/* everything about the current setup as text, to paste into a chat */
+static void copySetup(HWND hwnd)
+{
+    static wchar_t s[6000];
+    wchar_t t1[16], t2[16];
+    int n = 0;
+    const Profile *p = curProf();
+    const wchar_t *sens = p->sensor == SENS_CPU ? L"CPU" : L"liquid";
+#define ADD(...) do { if (n < 5999) { int k_ = swprintf(s + n, 6000 - n, __VA_ARGS__); if (k_ > 0) n += k_; else { n = 5999; s[n] = 0; } } } while (0)
+    ADD(L"Panel \x2014 current setup\r\n");
+    ADD(L"Cooler: %ls (hub firmware %ls)\r\n", g_st.aioName[0] ? g_st.aioName : L"?", g_st.fw[0] ? g_st.fw : L"?");
+    ADD(L"Profile: %ls \x2014 curves follow the %ls temperature\r\n\r\n", p->name, sens);
+    {
+        static const wchar_t *mn[4] = { L"Curve (below)", L"Quiet", L"Balanced", L"Extreme" };
+        int pmode = p->pumpMode <= 3 ? p->pumpMode : 0;
+        if (pmode) ADD(L"Pump mode: %ls \x2014 fixed %d%%\r\n\r\n", mn[pmode], LK_PUMP_FIXED[pmode]);
+        else ADD(L"Pump mode: Curve\r\n\r\n");
+    }
+    for (int k = 0; k < 2; k++) {
+        const Curve *c = k ? &p->pump : &p->fan;
+        if (k && p->pumpMode) continue;
+        ADD(L"%ls curve (%ls \x00B0" L"C \x2192 %%):\r\n", k ? L"Pump" : L"Fans", sens);
+        for (int i = 0; i < c->n; i++)
+            ADD(L"  %ls%d\x00B0  %d%%\r\n", i == 0 ? L"up to " : i == c->n - 1 ? L"from " : L"", c->x[i], c->y[i]);
+        ADD(L"\r\n");
+    }
+    fmtTemp(g_st.liquid, t1);
+    fmtTemp(g_st.cpu, t2);
+    ADD(L"Right now: liquid %ls, CPU %ls", t1, t2);
+    if (g_st.state == LK_OK) ADD(L" \x2192 fans %d%%, pump %d%%", g_st.fanPct, g_st.pumpPct);
+    ADD(L"\r\n");
+    for (int i = 0; g_st.state == LK_OK && i < g_st.ndev; i++) {
+        const LkDev *d = &g_st.dev[i];
+        if (d->hasSpeed) ADD(L"  %ls: %d RPM (%d%%)\r\n", d->name, d->rpm, d->pct);
+    }
+    ADD(L"\r\nLimits: pump never below %d%%, fans never below %d%%, liquid at %d\x00B0 or more runs everything at 100%%. "
+        L"Speed changes ramp up by 10%%/s and down by 3%%/s.\r\n", LK_PUMP_MIN, LK_FAN_MIN, LK_CRIT_LIQ);
+#undef ADD
+    if (!OpenClipboard(hwnd)) return;
+    EmptyClipboard();
+    size_t bytes = (lstrlenW(s) + 1) * sizeof(wchar_t);
+    HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    void *dst = g ? GlobalLock(g) : NULL;
+    if (dst) {
+        memcpy(dst, s, bytes);
+        GlobalUnlock(g);
+        if (!SetClipboardData(CF_UNICODETEXT, g)) GlobalFree(g);
+    } else if (g) GlobalFree(g);
+    CloseClipboard();
+    g_copiedAt = GetTickCount();
+    if (!g_copiedAt) g_copiedAt = 1;
+    SetTimer(hwnd, TIMER_COPY, 1700, NULL);
+    redraw();
+}
+
+/* ------------------------------------------------------------------ tray */
+static int g_trayOk;
+static UINT g_wmTaskbarCreated;
+static void logAdd(int lvl, const wchar_t *fmt, ...);
+static void trayAdd(HWND hwnd)
+{
+    memset(&g_nid, 0, sizeof g_nid);
+    g_nid.cbSize = sizeof g_nid;
+    g_nid.hWnd = hwnd;
+    g_nid.uID = 1;
+    g_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    g_nid.uCallbackMessage = WM_X_TRAY;
+    g_nid.hIcon = (HICON)LoadImageW(g_inst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
+                                    GetSystemMetrics(SM_CYSMICON), 0);
+    if (!g_nid.hIcon) g_nid.hIcon = LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
+    lstrcpyW(g_nid.szTip, L"Panel");
+    g_trayOk = Shell_NotifyIconW(NIM_ADD, &g_nid) != FALSE;
+    /* at sign-in Panel can start before the taskbar is ready and the add fails: TIMER_STATUS retries every second */
+}
+
+/* the taskbar was (re)created, or an earlier add failed: put the icon (back) */
+static void trayEnsure(HWND hwnd)
+{
+    if (g_trayOk) return;
+    NOTIFYICONDATAW n = g_nid;
+    n.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    if (!n.hWnd) { trayAdd(hwnd); return; }
+    Shell_NotifyIconW(NIM_DELETE, &n);              /* a stale one from before an Explorer restart */
+    g_trayOk = Shell_NotifyIconW(NIM_ADD, &n) != FALSE;
+    if (g_trayOk) logAdd(LG_INFO, L"Tray icon added");
+}
+
+static void trayTip(void)
+{
+    wchar_t tip[128], l[16], c[16];
+    fmtTemp(g_st.liquid, l);
+    fmtTemp(g_st.cpu, c);
+    if (g_st.state == LK_OK) swprintf(tip, 128, L"Panel\nLiquid %ls \x00B7 CPU %ls\n%ls", l, c, curProf()->name);
+    else if (g_st.state == LK_ICUE) lstrcpyW(tip, L"Panel \x2014 paused, iCUE is running");
+    else lstrcpyW(tip, L"Panel \x2014 hub not connected");
+    if (lstrcmpW(tip, g_nid.szTip)) {
+        lstrcpynW(g_nid.szTip, tip, 128);
+        g_nid.uFlags = NIF_TIP;
+        Shell_NotifyIconW(NIM_MODIFY, &g_nid);
+    }
+}
+
+static void showWin(HWND hwnd)
+{
+    ShowWindow(hwnd, IsIconic(hwnd) ? SW_RESTORE : SW_SHOW);
+    SetForegroundWindow(hwnd);
+    SetTimer(hwnd, TIMER_PULSE, 40, NULL);
+    relayout();
+    redraw();
+}
+
+static void trayMenu(HWND hwnd)
+{
+    POINT pt;
+    GetCursorPos(&pt);
+    HMENU m = CreatePopupMenu(), pm = CreatePopupMenu();
+    for (int i = 0; i < g_set.nprof; i++)
+        AppendMenuW(pm, MF_STRING | (i == g_set.active ? MF_CHECKED : 0), 100 + i, g_set.prof[i].name);
+    AppendMenuW(m, MF_STRING, 1, L"Open Panel");
+    AppendMenuW(m, MF_POPUP, (UINT_PTR)pm, L"Profile");
+    AppendMenuW(m, MF_STRING | (g_autostart == 1 ? MF_CHECKED : 0), 2, L"Start with Windows");
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(m, MF_STRING, 3, L"Exit");
+    SetForegroundWindow(hwnd);
+    int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, NULL);
+    DestroyMenu(m);
+    if (cmd == 1) showWin(hwnd);
+    else if (cmd == 2) autostartAsync(g_autostart == 1 ? 2 : 1);
+    else if (cmd == 3) DestroyWindow(hwnd);
+    else if (cmd >= 100 && cmd < 100 + g_set.nprof) { g_set.active = (unsigned char)(cmd - 100); titanChanged(); }
+}
+
+/* ------------------------------------------------------------------ window procedure */
+static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    if (g_wmTaskbarCreated && msg == g_wmTaskbarCreated) { g_trayOk = 0; trayEnsure(hwnd); return 0; }   /* Explorer (re)started */
+    if (msg == g_msgShow && g_msgShow) { showWin(hwnd); return 0; }
+    switch (msg) {
+    case WM_PAINT: {
+        RECT ur, pr = pulseRect(), both;
+        GetUpdateRect(hwnd, &ur, FALSE);
+        UnionRect(&both, &ur, &pr);
+        int pulseOnly = EqualRect(&both, &pr);
+        PAINTSTRUCT ps;
+        HDC hdc = BeginPaint(hwnd, &ps);
+        paint(hdc, pulseOnly);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_DPICHANGED:
+        if (g_edit) closeNameEdit(0);
+        g_dpiScale = HIWORD(wp) / 96.0f;
+        sizeWindow(hwnd, 0);
+        redraw();
+        return 0;
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORSTATIC: {                         /* read-only edits (a locked curve's table) ask with CTLCOLORSTATIC */
+        HDC dc = (HDC)wp;
+        int id = GetDlgCtrlID((HWND)lp);
+        SetTextColor(dc, msg == WM_CTLCOLORSTATIC && id >= 300 ? (COLORREF)(T.dark ? RGB(0x98, 0x98, 0x9F) : RGB(0x67, 0x5F, 0x51)) : T.textRGB);
+        SetBkColor(dc, id >= 300 ? T.trackRGB : T.bgRGB);
+        return (LRESULT)(id >= 300 ? g_cellBrush : g_editBrush);
+    }
+    case WM_X_EDIT:
+        closeNameEdit((int)wp);
+        return 0;
+    case WM_X_TABLE:
+        tableCommit();
+        if (wp == 1) {
+            int idx = (int)lp, row = idx / 2, col = idx % 2;
+            if (row < LK_MAXPTS && g_cell[row][col]) { SetFocus(g_cell[row][col]); SendMessageW(g_cell[row][col], EM_SETSEL, 0, -1); }
+        }
+        return 0;
+    case WM_X_TUNE:
+        tcUpdate();
+        if (g_tcSignIn && tcView()->ok) {                 /* started with Windows: a minute later, show it only if something changed */
+            g_tcSignIn = 0;
+            if (tcView()->tracked && tcView()->bad) { g_tab = 1; g_hot = H_NONE; showWin(hwnd); return 0; }
+        }
+        if (g_tab == 1 && IsWindowVisible(hwnd)) redraw();
+        return 0;
+    case WM_X_UPD: {
+        static int lastSt = UPD_NONE;
+        wchar_t uv[24], uw[96];
+        int us = updState(uv, 24, uw, 96);
+        if (us != lastSt) {
+            if (us == UPD_AVAILABLE) {
+                logAdd(LG_INFO, L"Update available: %ls (now %ls)", uv, PANEL_VERSION);
+                if (!IsWindowVisible(hwnd)) {               /* in the tray: say so once per version */
+                    g_nid.uFlags = NIF_INFO;
+                    swprintf(g_nid.szInfoTitle, 64, L"Panel %ls is available", uv);
+                    lstrcpyW(g_nid.szInfo, L"Open Panel and click \"Update\" at the bottom.");
+                    g_nid.dwInfoFlags = NIIF_INFO;
+                    Shell_NotifyIconW(NIM_MODIFY, &g_nid);
+                }
+            }
+            else if (us == UPD_LATEST) logAdd(LG_INFO, L"Checked for updates: %ls is the latest", PANEL_VERSION);
+            else if (us == UPD_CHECKFAIL) logAdd(LG_WARN, L"Couldn't check for updates: %ls", uw);
+            else if (us == UPD_FAILED) logAdd(LG_WARN, L"Update to %ls failed: %ls", uv, uw);
+            lastSt = us;
+        }
+        if (us == UPD_READY) {
+            /* the new exe is in place: start it (it waits for this one to exit), then exit, giving the fans and the
+             * GPU back to BIOS / driver on the way out as on any exit */
+            logAdd(LG_INFO, L"Updated to %ls: restarting", uv);
+            if (updRelaunch(IsWindowVisible(hwnd) ? L"--updated" : L"--tray --updated")) { DestroyWindow(hwnd); return 0; }
+            logAdd(LG_WARN, L"Updated to %ls, but it couldn't be started: start Panel again", uv);
+        }
+        if (IsWindowVisible(hwnd) && !IsIconic(hwnd)) redraw();
+        return 0;
+    }
+    case WM_X_OSD:
+        osdUpdate();
+        if (g_tab == 4 && IsWindowVisible(hwnd) && !IsIconic(hwnd)) redraw();
+        return 0;
+    case WM_X_GT:
+        gtSetVisible(g_tab == 3 && IsWindowVisible(hwnd) && !IsIconic(hwnd));   /* GPU tab on screen */
+        gtUpdate();
+        gtEditSync();
+        if (g_tab == 3 && IsWindowVisible(hwnd) && !IsIconic(hwnd) && !g_dragSlider) redraw();
+        return 0;
+    case WM_X_FANS:
+        fanUpdate();
+        osdSetCpu(fanView()->src[FSRC_CPU]);
+        if (g_tab == 2 && IsWindowVisible(hwnd) && !IsIconic(hwnd)) { relayout(); if (g_drag < 0 && !g_dragSlider) redraw(); }
+        else if (IsWindowVisible(hwnd) && !IsIconic(hwnd)) {
+            /* the header's GPU temperature: other tabs redraw only when the shown value changes */
+            static wchar_t lastG[24];
+            const FanView *fv = fanView();
+            wchar_t g[24];
+            fmtTemp(fv->ok && fv->srcShow[FSRC_GEDGE] ? fv->srcHold[FSRC_GEDGE] : NAN, g);
+            if ((g_tab == 1 || lstrcmpW(g, lastG)) && !g_dragSlider && g_drag < 0) { lstrcpyW(lastG, g); redraw(); }
+        }
+        return 0;
+    case WM_X_AUTOST:
+        g_autostart = (int)wp;
+        if (lp) MessageBoxW(hwnd, L"Windows Task Scheduler didn't accept the start-up task, so this is still off.\n\n"
+                                  L"Make sure the app runs as administrator (it asks when it starts) and try again.",
+                            L"Panel", MB_OK | MB_ICONWARNING);
+        redraw();
+        return 0;
+    case WM_X_STATUS: {
+        int oldN = g_ntgt;
+        lkGetStatus(&g_st);
+        fanSetExternal(g_st.cpu, g_st.state == LK_OK ? g_st.liquid : NAN);
+        buildTargets();
+        trayTip();
+        if (IsWindowVisible(hwnd) && !IsIconic(hwnd)) {
+            relayout();
+            if (g_drag < 0 && !g_dragSlider) redraw();
+            else if (oldN != g_ntgt) redraw();
+        }
+        return 0;
+    }
+    case WM_X_TRAY:
+        if (LOWORD(lp) == WM_LBUTTONUP || LOWORD(lp) == WM_LBUTTONDBLCLK) showWin(hwnd);
+        else if (LOWORD(lp) == WM_RBUTTONUP) trayMenu(hwnd);
+        return 0;
+
+    case WM_MOUSEMOVE: {
+        float x = GET_X_LPARAM(lp) / S, y = GET_Y_LPARAM(lp) / S;
+        if (g_drag >= 0) { dragPoint(g_drag, x, y); return 0; }
+        if (gtDragKey() >= 0) { gtSlider(gtDragKey(), x); return 0; }
+        if (g_dragSlider) { setSlider(g_dragSlider, x); return 0; }
+        int val, h = hitTest(x, y, &val);
+        if (h != g_hot || val != g_hotSeg) {
+            g_hot = h; g_hotSeg = val;
+            g_cacheOk = 0;
+            InvalidateRect(hwnd, NULL, FALSE);
+            TRACKMOUSEEVENT t = { sizeof t, TME_LEAVE, hwnd, 0 };
+            TrackMouseEvent(&t);
+        }
+        return 0;
+    }
+    case WM_MOUSELEAVE:
+        if (g_hot && g_drag < 0 && !g_dragSlider) { g_hot = H_NONE; g_hotSeg = -1; g_cacheOk = 0; InvalidateRect(hwnd, NULL, FALSE); }
+        return 0;
+    case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT) {
+            LPCWSTR c = IDC_ARROW;
+            if ((g_hot == H_POINT && g_cvEdit) || g_drag >= 0) c = IDC_SIZEALL;
+            else if (g_hot == H_GRAPH && g_cvEdit) c = IDC_CROSS;
+            else if (g_hot) c = IDC_HAND;
+            SetCursor(LoadCursorW(NULL, c));
+            return TRUE;
+        }
+        break;
+    case WM_LBUTTONDBLCLK: {
+        float x = GET_X_LPARAM(lp) / S, y = GET_Y_LPARAM(lp) / S;
+        int val, h = hitTest(x, y, &val);
+        if (h == H_GRAPH && g_view == 0 && g_cvEdit) {
+            int t = (int)floorf(x2t(x) + 0.5f), v = (int)((PY1 - y) / (PY1 - PY0) * 100 + 0.5f);
+            addPoint(t, v);
+            return 0;
+        }
+        if (h == H_POINT || h == H_GRAPH) return 0;
+    }   /* fall through: a double click elsewhere acts as a click */
+    /* FALLTHRU */
+    case WM_LBUTTONDOWN: {
+        if (g_edit) SetFocus(hwnd);
+        float x = GET_X_LPARAM(lp) / S, y = GET_Y_LPARAM(lp) / S;
+        int val, h = hitTest(x, y, &val);
+        if (h != H_NONE && GetFocus() != hwnd) SetFocus(hwnd);   /* commits a table box */
+        if (gtLocked() && (h == H_GTSLIDER || h == H_GTSTEP || h == H_GTSTART || h == H_GTCUR || h == H_GTSLOT ||
+                           h == H_GTSAVE || h == H_GTCLEAR || h == H_GTAPPLY || h == H_GTRESET || h == H_GTAUTO)) return 0;   /* the GPU tab's lock */
+        if (g_tab == 0 && g_curveTab == 1 && curProf()->pumpMode != PUMP_CURVE &&
+            (h == H_POINT || h == H_GRAPH || h == H_ADDPT || h == H_DELPT)) return 0;
+        if (!g_cvEdit && (h == H_POINT || h == H_GRAPH || h == H_ADDPT || h == H_DELPT)) return 0;   /* the curve is locked */
+        Light *L = curLight();
+        Profile *p = curProf();
+        switch (h) {
+        case H_THEME: applyTheme(!T.dark); regSet(L"Theme", (DWORD)T.dark); break;
+        case H_TAB:
+            if (val >= 0 && val < 5) val = kTabOrder[val];
+            if (val >= 0 && val != g_tab) {
+                cvStop();
+                if (g_edit) closeNameEdit(1);
+                g_tab = val;
+                g_hot = H_NONE;
+                redraw();
+            }
+            break;
+        case H_TCSAVE:
+            if (tcView()->bad && tcView()->tracked &&
+                MessageBoxW(hwnd, L"Some values are different from what you saved before.\n\n"
+                                  L"Save what is applied right now as your setup instead?",
+                            L"Panel", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) break;
+            tcSaveBaseline();
+            g_tcSavedAt = GetTickCount();
+            if (!g_tcSavedAt) g_tcSavedAt = 1;
+            SetTimer(hwnd, TIMER_TCSAVED, 1900, NULL);
+            redraw();
+            break;
+        case H_TCCHECK: tcRecheck(); break;
+        case H_TCINFO:
+            MessageBoxW(hwnd, L"The CPU/RAM tab reads the Curve Optimizer values straight from the CPU through PawnIO, "
+                              L"the small signed driver LibreHardwareMonitor installs.\n\n"
+                              L"\x2022 Install LibreHardwareMonitor once (it sets up PawnIO), and\n"
+                              L"\x2022 run Panel as administrator (it asks when it starts).",
+                        L"Panel", MB_OK | MB_ICONINFORMATION);
+            break;
+        case H_FMASTER: g_fcfg.master = !g_fcfg.master; changed(); break;
+        case H_FSLIDER: {
+            int t = val == FT_GPU ? FT_GPU : val == FT_AIO ? FT_AIO : FT_CHASSIS;
+            g_dragSlider = FDRAG(t); g_fmanDrag = -1; g_fmanT = t; SetCapture(hwnd); setSlider(g_dragSlider, x);
+            break;
+        }
+        case H_FAUTO:
+            if (val == FT_AIO) lkSetFanManual(-1); else fanSetManual(val == FT_GPU ? FT_GPU : FT_CHASSIS, -1);
+            g_fmanDrag = -1; redraw(); break;
+        case H_GTLOCK: gtLocked(); g_gtLock = !g_gtLock; redraw(); break;
+        case H_GTSLIDER: if (val >= 0 && val < GK_N) { gtEditSync(); g_dragSlider = GT_DRAG0 + val; SetCapture(hwnd); gtSlider(val, x); } break;
+        case H_GTSTEP:
+            if (val >= 0 && val < 2 * GK_N) { gtEditSync(); int k = val / 2; gtSetVal(k, gtShown(k) + (val % 2 ? 1 : -1) * kGtStep[k], 1); }
+            break;
+        case H_GTSTART:
+            gtEditSync();
+            if (!g_gtEdit.atStartup && MessageBoxW(hwnd, L"Apply this profile every time Panel starts (and after sleep)?\n\n"
+                                                        L"Turn this on only after the values held up in a stress test and in games. "
+                                                        L"If the driver crashes, Panel stops applying until you press Apply again.",
+                                                  L"Panel", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) break;
+            g_gtEdit.atStartup = !g_gtEdit.atStartup; gtSetProfile(&g_gtEdit); redraw();
+            break;
+        case H_GTCUR: {
+            const GtView *gv = gtView();
+            gtEditSync();
+            /* the card's current values for the keys already in the profile and for any key that is not at stock */
+            for (int k = 0; k < GK_N; k++)
+                if (gv->cur.has[k] && (gtSet(k) || !gv->cur.hasDef[k] || gv->cur.val[k] != gv->cur.def[k])) {
+                    g_gtEdit.cur.val[k] = gv->cur.val[k]; g_gtEdit.cur.mask |= 1u << k;
+                }
+            gtSetProfile(&g_gtEdit); redraw();
+            break;
+        }
+        case H_GTSLOT:
+            if (val >= 0 && val < GT_SLOTS) {
+                gtEditSync();
+                g_gtEdit.slot = val;
+                if (g_gtEdit.slots[val].mask) g_gtEdit.cur = g_gtEdit.slots[val];   /* exactly the slot's keys */
+                gtSetProfile(&g_gtEdit); redraw();
+            }
+            break;
+        case H_GTSAVE: gtEditSync(); g_gtEdit.slots[g_gtEdit.slot] = g_gtEdit.cur; gtSetProfile(&g_gtEdit); redraw(); break;
+        case H_GTCLEAR: gtEditSync(); memset(&g_gtEdit.slots[g_gtEdit.slot], 0, sizeof g_gtEdit.slots[0]); gtSetProfile(&g_gtEdit); redraw(); break;
+        case H_GTAPPLY: gtEditSync(); gtSetProfile(&g_gtEdit); gtApplyNow(); break;
+        case H_GTAUTO: if (val >= 0 && val < GK_N) { gtEditSync(); g_gtEdit.cur.mask &= ~(1u << val); gtSetProfile(&g_gtEdit); redraw(); } break;
+        case H_RTSSSTART: osdStartRtss(); break;
+        case H_LOGS: logShow(); break;
+        case H_UPDCHECK: updCheckNow(); redraw(); break;
+        case H_UPDATE: {
+            wchar_t uv[24];
+            updState(uv, 24, NULL, 0);
+            logAdd(LG_INFO, L"Updating to %ls: downloading", uv);
+            updInstall();
+            redraw();
+            break;
+        }
+        case H_CVEDIT: g_cvSnapPtr = curCurve(); g_cvSnap = *g_cvSnapPtr; g_cvEdit = 1; syncTable(); redraw(); break;
+        case H_CVDONE: cvStop(); redraw(); break;
+        case H_CVREVERT:
+            if (g_cvEdit && g_cvSnapPtr) { *g_cvSnapPtr = g_cvSnap; changed(); fillCells(); redraw(); }
+            break;
+        case H_STATUS: if (val >= 0 && val <= 4 && val != g_tab) { if (g_edit) closeNameEdit(1); g_tab = val; g_hot = H_NONE; redraw(); } break;
+        case H_OSDON: g_osd.on = !g_osd.on; saveOsd(); redraw(); break;
+        case H_OSDITEM: if (val >= 0 && val < OI_N) { g_osd.mask ^= 1u << val; saveOsd(); redraw(); } break;
+        case H_GTRESET:
+            if (MessageBoxW(hwnd, L"Set the values Panel changes (the profile's) back to the card's stock values?",
+                            L"Panel", MB_OKCANCEL | MB_ICONQUESTION) == IDOK) gtResetStock();
+            break;
+        case H_FEN: if (val >= 0 && val < FAN_NT) { g_fcfg.en[val] = !g_fcfg.en[val]; changed(); } break;
+        case H_FCURVE: if (val >= 0 && val < FAN_NT && val != g_fcurve) { SetFocus(hwnd); g_fcurve = val; redraw(); } break;
+        case H_FSENSOR: fanSensorMenu(hwnd); break;
+        case H_FSTEP: if (val >= 0) fanStep(val / 2, val % 2); break;
+        case H_FCOPY: {
+            static wchar_t dg[24576];
+            fanDiag(dg, 24576);
+            copyWide(hwnd, dg);
+            break;
+        }
+        case H_GRMODE:
+            if (val == 0) {                               /* Leave: stop sending anything to the card's LEDs */
+                g_grSet = 0;
+                regSet(L"GpuLedSet", 0);
+                logAdd(LG_INFO, L"GPU LEDs: left to the card (Panel sends nothing)");
+                redraw();
+            } else if (val == 1 || val == 2) { g_grOn = val == 2; grApplyUi(); }
+            break;
+        case H_GRCAL:
+            if (val >= 0 && val < 6) {
+                g_grCal = val;
+                grZoneTest(val);
+                logAdd(LG_INFO, L"GPU LED zone test: red to zone %d", val);
+                redraw();
+            }
+            break;
+        case H_GRSAVE:
+            grSaveToCard();
+            g_grSavedAt = GetTickCount();
+            logAdd(LG_INFO, L"GPU LEDs: stored on the card");
+            redraw();
+            break;
+        case H_GRPROTO:
+            if (val >= 0 && val <= 2) {
+                g_grProto = val; regSet(L"GpuLedProto3", (DWORD)val); grSetProto(val);
+                logAdd(LG_INFO, L"GPU LEDs: protocol %ls", val == 1 ? L"8-byte (RGB Fusion 2)" : val == 2 ? L"static, zones 0-5" : L"direct, zone 2");
+                if (g_grSet) grSet(g_grOn, g_grColor, 0);
+                redraw();
+            }
+            break;
+        case H_GRORDER:
+            if (val >= 0 && val < 6) { g_grOrder = val; regSet(L"GpuLedOrder3", (DWORD)val); grSetFormat(g_grOrder, g_grInv); if (g_grSet) grSet(g_grOn, g_grColor, 0); redraw(); }
+            break;
+        case H_GRINV:
+            if (val == 0 || val == 1) { g_grInv = val; regSet(L"GpuLedInv3", (DWORD)val); grSetFormat(g_grOrder, g_grInv); if (g_grSet) grSet(g_grOn, g_grColor, 0); redraw(); }
+            break;
+        case H_GRCOLOR:
+            if (!g_grOn || !g_grSet) { g_grOn = 1; grApplyUi(); }
+            openPicker(hwnd, &g_grColor);
+            break;
+        case H_GTCOPY: {
+            static wchar_t dg[2560];
+            gpuTuneDiag(dg, 2048);
+            {
+                size_t l = wcslen(dg);
+                if (l < 2300) { lstrcpyW(dg + l, L"\r\n"); grDiag(dg + l + 2, (int)(2560 - l - 2)); }
+            }
+            copyWide(hwnd, dg);
+            break;
+        }
+        case H_TARGET: if (val >= 0 && val < g_ntgt) { g_tgtSel = val; redraw(); } break;
+        case H_FX: case H_FX2: case H_FX3: case H_FX4: {
+            if (val < 0) break;
+            int idx = val + (h == H_FX2 ? 4 : h == H_FX3 ? 8 : h == H_FX4 ? 12 : 0);
+            int fx = FXORDER[idx < FX_COUNT ? idx : 0];
+            if (L->fx != fx) {
+                int wasBg = lkFxBackground(L->fx);
+                if (lkFxBackground(fx) && !wasBg) L->color2 = 0x000000;          /* new background starts dark */
+                else if (!lkFxBackground(fx) && wasBg && L->color2 == 0) L->color2 = 0x2F6BFF;
+                L->fx = (unsigned char)fx;
+                L->palette = PAL_DEFAULT;
+                g_slot = 0;
+                relayout();
+                changed();
+            }
+            break;
+        }
+        case H_GROUP: {
+            int mode = g_set.sync ? 2 : g_set.linkFans ? 1 : 0;
+            if (val < 0 || val == mode) break;
+            Light here = *curLight();
+            if (mode == 2) {                             /* leaving "All same": everyone starts from it */
+                for (int i = 0; i < LK_MAXCH; i++) g_set.ch[i] = g_set.all;
+                g_set.fans = g_set.all;
+            } else if (mode == 1) {                      /* leaving "Link fans": each fan starts from it */
+                for (int i = 0; i < g_st.ndev; i++)
+                    if (devIsFan(&g_st.dev[i]) && g_st.dev[i].channel > 0 && g_st.dev[i].channel < LK_MAXCH) g_set.ch[g_st.dev[i].channel] = g_set.fans;
+            }
+            if (val == 2) { g_set.all = here; g_set.sync = 1; }
+            else {
+                g_set.sync = 0;
+                if (val == 1) {
+                    /* start the linked fans from the fan you're on, or the first fan */
+                    Light f = g_set.fans;
+                    int found = 0;
+                    if (g_ntgt && g_tgtSel < g_ntgt && g_tgtCh[g_tgtSel] > 0)
+                        for (int i = 0; i < g_st.ndev; i++)
+                            if (g_st.dev[i].channel == g_tgtCh[g_tgtSel] && devIsFan(&g_st.dev[i])) { f = here; found = 1; }
+                    for (int i = 0; !found && i < g_st.ndev; i++)
+                        if (devIsFan(&g_st.dev[i]) && g_st.dev[i].leds && g_st.dev[i].channel > 0 && g_st.dev[i].channel < LK_MAXCH) { f = g_set.ch[g_st.dev[i].channel]; found = 1; }
+                    if (mode == 2) f = here;
+                    g_set.fans = f;
+                }
+                g_set.linkFans = (unsigned char)(val == 1);
+            }
+            buildTargets();
+            for (int i = 0; i < g_ntgt; i++) if (g_tgtCh[i] < 0) g_tgtSel = i;   /* jump to "Fans" when linking */
+            changed();
+            break;
+        }
+        case H_SLOT: if (val >= 0) { g_slot = val; redraw(); } break;
+        case H_SPEED: g_dragSlider = 2; SetCapture(hwnd); setSlider(2, x); break;
+        case H_PALETTE: if (val > 0 && val < PAL_COUNT) {
+                if (val == PAL_CUSTOM && L->color == L->color2) L->color2 = L->color == 0x2F6BFF ? 0xA855F7 : 0x2F6BFF;
+                L->palette = (unsigned char)val;
+                g_slot = 0;
+                relayout();
+                changed();
+            }
+            break;
+        case H_SWATCH:
+            if (val == 8) pickCustomColor(hwnd);
+            else if (val >= 0) {
+                unsigned c = (g_slot == 1 && lkFxBackground(L->fx) && val == 0) ? 0x000000u : SWATCH[val];
+                if (g_slot) L->color2 = c; else L->color = c;
+                changed();
+            }
+            break;
+        case H_BRIGHT: g_dragSlider = 1; SetCapture(hwnd); setSlider(1, x); break;
+        case H_PROFILE: profileMenu(hwnd); break;
+        case H_COPY: copySetup(hwnd); break;
+        case H_SENSOR: if (val >= 0 && p->sensor != val) {
+                /* move the points into the new sensor's range, keeping their shape */
+                int ol = LK_RANGE[p->sensor][0], oh = LK_RANGE[p->sensor][1];
+                int nl = LK_RANGE[val][0], nh = LK_RANGE[val][1];
+                for (int k = 0; k < 2; k++) {
+                    Curve *c = k ? &p->pump : &p->fan;
+                    for (int i = 0; i < c->n; i++) {
+                        int xi = c->x[i] < ol ? ol : c->x[i] > oh ? oh : c->x[i];
+                        c->x[i] = (unsigned char)(nl + (xi - ol) * (nh - nl) / (oh - ol));
+                    }
+                    normalizeCurve(c, nl, nh, k ? LK_PUMP_MIN : LK_FAN_MIN);
+                }
+                p->sensor = (unsigned char)val;
+                changed();
+            }
+            break;
+        case H_VIEW: if (val >= 0) { g_view = val; redraw(); } break;
+        case H_CURVE: if (val >= 0) { g_curveTab = val; redraw(); } break;
+        case H_POINT: g_drag = val; SetCapture(hwnd); redraw(); break;
+        case H_GRAPH: {                                 /* click in the graph: move the nearest dot up/down */
+            const Curve *c = curCurve();
+            int best = 0;
+            for (int i = 1; i < c->n; i++) if (fabsf(t2x(c->x[i]) - x) < fabsf(t2x(c->x[best]) - x)) best = i;
+            g_drag = best;
+            SetCapture(hwnd);
+            dragPoint(best, t2x(c->x[best]), y);
+            break;
+        }
+        case H_PUMPMODE: if (val >= 0) {
+                int m = val == 3 ? PUMP_CURVE : val + 1;
+                if (p->pumpMode != m) { p->pumpMode = (unsigned char)m; changed(); }
+            }
+            break;
+        case H_ADDPT: addPoint(-1, 0); break;
+        case H_DELPT: delPoint(val); break;
+        case H_AUTOSTART: if (g_autostart >= 0) { autostartAsync(g_autostart == 1 ? 2 : 1); g_autostart = -1; redraw(); } break;
+        case H_QUITICUE:
+            if (MessageBoxW(hwnd, L"Close iCUE now? Panel will take over the lighting and the fan curves.\n\n"
+                                  L"To keep it that way, uninstall iCUE (or turn off its \"Start with Windows\").",
+                            L"Panel", MB_OKCANCEL | MB_ICONINFORMATION) == IDOK) quitIcue();
+            break;
+        case H_CPUINFO:
+            MessageBoxW(hwnd, L"Panel reads the CPU temperature directly through PawnIO, the small driver "
+                              L"LibreHardwareMonitor installs. It shows up when:\n\n"
+                              L"\x2022 PawnIO is installed (Settings \x2192 Apps should list it), and\n"
+                              L"\x2022 Panel runs as administrator (it asks for this when it starts).\n\n"
+                              L"If PawnIO isn't there, LibreHardwareMonitor's Remote Web Server (port 8085) works as a fallback.",
+                        L"Panel", MB_OK | MB_ICONINFORMATION);
+            break;
+        default:
+            ReleaseCapture();
+            SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+            break;
+        }
+        return 0;
+    }
+    case WM_LBUTTONUP:
+        if (gtDragKey() >= 0) gtSetProfile(&g_gtEdit);   /* saved when the knob is let go */
+        if (g_drag >= 0 || g_dragSlider) {
+            g_drag = -1;
+            g_dragSlider = 0;
+            ReleaseCapture();
+            redraw();
+        }
+        return 0;
+    case WM_CAPTURECHANGED:
+        if ((HWND)lp != hwnd && gtDragKey() >= 0) gtSetProfile(&g_gtEdit);
+        if ((HWND)lp != hwnd && (g_drag >= 0 || g_dragSlider)) { g_drag = -1; g_dragSlider = 0; redraw(); }
+        return 0;
+    case WM_RBUTTONUP: {
+        float x = GET_X_LPARAM(lp) / S, y = GET_Y_LPARAM(lp) / S;
+        int val, h = hitTest(x, y, &val);
+        if (h == H_POINT) { if (g_cvEdit) delPoint(val); return 0; }
+        trayMenu(hwnd);
+        return 0;
+    }
+    case WM_COMMAND:
+        return 0;
+    case WM_TIMER:
+        if (wp == TIMER_PULSE) {
+            if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) { KillTimer(hwnd, TIMER_PULSE); return 0; }
+            wchar_t sm[80];
+            int st = statusEval(sm, 80);
+            static unsigned ticks;
+            int loading = g_tab == 0 && !g_set.sync && g_ntgt == 0 && (++ticks % 5 == 0);   /* the "Connecting" dots, ~5 fps */
+            if (loading || st != g_stLast || lstrcmpW(sm, g_stMsg)) { g_stLast = st; lstrcpynW(g_stMsg, sm, 80); redraw(); }   /* the text / colour next to the dot changed */
+            else { RECT pr = pulseRect(); InvalidateRect(hwnd, &pr, FALSE); }
+        } else if (wp == TIMER_STATUS) {
+            statusTick();
+            trayEnsure(hwnd);
+            static int updLast = -1;                     /* "Up to date" goes back to "Check for updates" after 5 s */
+            int us = updState(NULL, 0, NULL, 0);
+            if (us != updLast) { updLast = us; if (IsWindowVisible(hwnd) && !IsIconic(hwnd)) redraw(); }
+        } else if (wp == TIMER_SAVE) {
+            KillTimer(hwnd, TIMER_SAVE);
+            saveSettings();
+        } else if (wp == TIMER_COPY) {
+            KillTimer(hwnd, TIMER_COPY);
+            g_copiedAt = 0;
+            redraw();
+        } else if (wp == TIMER_TCSAVED) {
+            KillTimer(hwnd, TIMER_TCSAVED);
+            g_tcSavedAt = 0;
+            redraw();
+        } else if (wp == TIMER_FSAVE) {
+            KillTimer(hwnd, TIMER_FSAVE);
+            saveFanCfg();
+        } else if (wp == TIMER_TCSIGNIN) {
+            KillTimer(hwnd, TIMER_TCSIGNIN);
+            g_tcSignIn = 1;
+            tcRecheck();
+        }
+        return 0;
+    case WM_SIZING:
+        onSizing(hwnd, wp, (RECT *)lp);
+        return TRUE;
+    case WM_SIZE:
+        if (wp != SIZE_MINIMIZED) {
+            SetTimer(hwnd, TIMER_PULSE, 40, NULL);
+            int cw = LOWORD(lp), ch = HIWORD(lp);
+            if (cw > 0 && g_dpiScale > 0) {
+                /* the content keeps its proportions: snapped to half a screen or maximized, it fits the smaller of
+                 * width and height and sits at the top left (the rest is background) */
+                float z = cw / (WIN_W * g_dpiScale);
+                if (ch > 0) { float zh = ch / (g_winH * g_dpiScale); if (zh < z) z = zh; }
+                if (z < ZOOM_MIN) z = ZOOM_MIN;
+                if (z > ZOOM_MAX) z = ZOOM_MAX;
+                if (fabsf(z - g_zoom) > 0.001f) {
+                    if (g_edit) closeNameEdit(1);
+                    g_zoom = z;
+                    S = g_dpiScale * g_zoom;
+                    redraw();
+                }
+            }
+        }
+        break;
+    case WM_EXITSIZEMOVE:
+        if (!IsZoomed(hwnd)) regSet(L"Zoom", (DWORD)(g_zoom * 100 + 0.5f));
+        break;
+    case WM_SHOWWINDOW:
+        PostMessageW(hwnd, WM_X_STATUS, 0, 0);
+        break;
+    case WM_CLOSE:
+        if (g_edit) closeNameEdit(1);
+        SetFocus(hwnd);
+        ShowWindow(hwnd, SW_HIDE);
+        syncTable();
+        if (!regGet(L"TrayTipShown", 0)) {
+            regSet(L"TrayTipShown", 1);
+            g_nid.uFlags = NIF_INFO;
+            lstrcpyW(g_nid.szInfoTitle, L"Panel is still running");
+            lstrcpyW(g_nid.szInfo, L"It keeps your curves and lighting going from the tray. Right-click the icon to exit.");
+            g_nid.dwInfoFlags = NIIF_INFO;
+            Shell_NotifyIconW(NIM_MODIFY, &g_nid);
+        }
+        return 0;
+    case WM_POWERBROADCAST:
+        if (wp == PBT_APMSUSPEND) { lkSuspend(); fanRestoreAll(1); }   /* else the hub's watchdog runs the fans at 100% in sleep */
+        else if (wp == PBT_APMRESUMEAUTOMATIC || wp == PBT_APMRESUMESUSPEND) { lkResume(); fanResumed(); gtResumed(); }
+        return TRUE;
+    case WM_QUERYENDSESSION:
+        return TRUE;
+    case WM_ENDSESSION:
+        if (wp) { fanRestoreAll(1); gtStop(); osdStop(); saveSettings(); saveFanCfg(); lkStop(); }
+        return 0;
+    case WM_DESTROY:
+        KillTimer(hwnd, TIMER_SAVE);
+        fanRestoreAll(1);
+        gtStop();
+        osdStop();
+        saveSettings();
+        saveFanCfg();
+        lkStop();
+        Shell_NotifyIconW(NIM_DELETE, &g_nid);
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+/* a crash or a console close: give the fans back to BIOS / driver first */
+static LPTOP_LEVEL_EXCEPTION_FILTER g_prevFilter;
+static LONG WINAPI fanCrash(EXCEPTION_POINTERS *e)
+{
+    fanRestoreAll(1);
+    return g_prevFilter ? g_prevFilter(e) : EXCEPTION_CONTINUE_SEARCH;
+}
+static BOOL WINAPI fanCtrl(DWORD type) { (void)type; fanRestoreAll(1); return FALSE; }
+
+int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
+{
+    (void)hPrev;
+    g_inst = hInst;
+    loadFonts();                                       /* before any font is created */
+    g_msgShow = RegisterWindowMessageW(L"Panel_Show");
+    int updated = cmd && wcsstr(cmd, L"--updated") != NULL;
+    HANDLE mtx = CreateMutexW(NULL, TRUE, L"Local\\Panel_SingleInstance");
+    if (GetLastError() == ERROR_ALREADY_EXISTS && updated && mtx) {
+        DWORD w = WaitForSingleObject(mtx, 30000);       /* started by the old version: wait for it to exit */
+        if (w == WAIT_OBJECT_0 || w == WAIT_ABANDONED) SetLastError(0);
+    }
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        PostMessageW(HWND_BROADCAST, g_msgShow, 0, 0);
+        return 0;
+    }
+    (void)mtx;
+    int startHidden = cmd && wcsstr(cmd, L"--tray") != NULL;
+    int startDelay = startHidden && !updated;           /* after an update: take the fans back at once, no start delay */
+    g_startAt = GetTickCount64();
+
+    typedef BOOL (WINAPI *PFN_SetCtx)(HANDLE);
+    PFN_SetCtx setCtx = (PFN_SetCtx)(void *)GetProcAddress(GetModuleHandleW(L"user32"), "SetProcessDpiAwarenessContext");
+    if (!setCtx || !setCtx((HANDLE)-4)) SetProcessDPIAware();
+
+    ULONG_PTR tok;
+    GdiplusStartupInput si = { 1, NULL, FALSE, FALSE };
+    GdiplusStartup(&tok, &si, NULL);
+    g_st.liquid = g_st.cpu = g_st.sensorUsed = NAN;
+    g_st.fanManual = -1;
+    loadSettings();
+    loadFanCfg();
+    applyTheme((int)regGet(L"Theme", (DWORD)defaultDark()));
+
+    WNDCLASSEXW wc;
+    memset(&wc, 0, sizeof wc);
+    wc.cbSize = sizeof wc;
+    wc.style = CS_DBLCLKS;
+    wc.lpfnWndProc = WndProc;
+    wc.hInstance = hInst;
+    wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
+    wc.lpszClassName = L"PanelWnd";
+    wc.hIcon = (HICON)LoadImageW(hInst, MAKEINTRESOURCEW(1), IMAGE_ICON,
+                                 GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), 0);
+    wc.hIconSm = (HICON)LoadImageW(hInst, MAKEINTRESOURCEW(1), IMAGE_ICON,
+                                   GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
+    if (!wc.hIcon) wc.hIcon = LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
+    RegisterClassExW(&wc);
+
+    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_THICKFRAME | WS_CLIPCHILDREN;   /* maximize box: Windows snap needs it */
+    {
+        DWORD zp = regGet(L"Zoom", 100);                 /* the window size the user left it at, 70-180 % */
+        if (zp < 70 || zp > 180) zp = 100;
+        g_zoom = zp / 100.0f;
+    }
+    g_winH = layoutHeight();
+    g_hwnd = CreateWindowExW(0, wc.lpszClassName, L"Panel", style, CW_USEDEFAULT, CW_USEDEFAULT,
+                             WIN_W, g_winH, NULL, NULL, hInst, NULL);
+    typedef BOOL (WINAPI *PFN_MsgFilter)(HWND, UINT, DWORD, void *);
+    PFN_MsgFilter mf = (PFN_MsgFilter)(void *)GetProcAddress(GetModuleHandleW(L"user32"), "ChangeWindowMessageFilterEx");
+    if (mf) { mf(g_hwnd, g_msgShow, 1, NULL); mf(g_hwnd, WM_X_TRAY, 1, NULL); }
+    typedef UINT (WINAPI *PFN_GetDpiForWindow)(HWND);
+    PFN_GetDpiForWindow gdw = (PFN_GetDpiForWindow)(void *)GetProcAddress(GetModuleHandleW(L"user32"), "GetDpiForWindow");
+    if (gdw) g_dpiScale = gdw(g_hwnd) / 96.0f;
+    else { HDC dc = GetDC(NULL); g_dpiScale = GetDeviceCaps(dc, LOGPIXELSX) / 96.0f; ReleaseDC(NULL, dc); }
+    sizeWindow(g_hwnd, 1);
+    applyTheme(T.dark);
+    /* Explorer broadcasts "TaskbarCreated" when the taskbar comes up (or back after a restart); Panel runs as admin,
+     * so the message has to be let through UIPI explicitly */
+    g_wmTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+    ChangeWindowMessageFilterEx(g_hwnd, g_wmTaskbarCreated, MSGFLT_ALLOW, NULL);
+    trayAdd(g_hwnd);
+
+    lkSetSettings(&g_set);
+    lkStart(g_hwnd, WM_X_STATUS);
+    tcStart(g_hwnd, WM_X_TUNE);
+    g_prevFilter = SetUnhandledExceptionFilter(fanCrash);   /* after lkStart: chains to its filter */
+    SetConsoleCtrlHandler(fanCtrl, TRUE);
+    fanSetCfg(&g_fcfg);
+    fanStart(g_hwnd, WM_X_FANS, startDelay);           /* started with Windows: wait the start delay first */
+    gtStart(g_hwnd, WM_X_GT, startDelay, g_fcfg.delay);   /* 9070XT profile: the same start delay */
+    grLoad();
+    grStart();
+    grSetFormat(g_grOrder, g_grInv);
+    grSetProto(g_grProto);
+    if (g_grSet) grSet(g_grOn, g_grColor, 0);            /* at every start: the card keeps only what "Save" stored */
+    loadOsd();
+    osdStart(g_hwnd, WM_X_OSD);
+    /* the status dot: red until the start delay (started with Windows) or a few seconds of readings have passed */
+    g_checksAt = g_startAt + (ULONGLONG)(startDelay ? (g_fcfg.delay > 5 ? g_fcfg.delay : 5) : 5) * 1000;
+    if (updated) logAdd(LG_INFO, L"Panel %ls started after an update", PANEL_VERSION);
+    else logAdd(LG_INFO, L"Panel %ls started%ls", PANEL_VERSION, startHidden ? L" with Windows" : L"");
+    updStart(g_hwnd, WM_X_UPD);
+    SetTimer(g_hwnd, TIMER_STATUS, 1000, NULL);
+    osdSetCfg(&g_osd);
+    if (startDelay) SetTimer(g_hwnd, TIMER_TCSIGNIN, 60000, NULL);   /* Tune Check's "one minute after sign-in" check */
+    autostartAsync(0);
+
+    if (!startHidden) {
+        ShowWindow(g_hwnd, nShow);
+        UpdateWindow(g_hwnd);
+        SetTimer(g_hwnd, TIMER_PULSE, 40, NULL);
+    }
+
+    MSG m;
+    while (GetMessageW(&m, NULL, 0, 0) > 0) {
+        TranslateMessage(&m);
+        DispatchMessageW(&m);
+    }
+    GdiplusShutdown(tok);
+    return 0;
+}

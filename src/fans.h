@@ -1,0 +1,128 @@
+/* fans.h - the "Fans" tab: a Fan Control replacement.
+ * Motherboard fans and temperatures from the Nuvoton Super I/O hardware monitor through PawnIO + its signed
+ * LpcIO module (resource 9), the Radeon's fan and temperatures through AMD ADLX (tunegpu.c) and ADL's PMLog,
+ * NVMe temperatures through IOCTL_STORAGE_QUERY_PROPERTY.
+ * Control (phase 2) is limited to two confirmed outputs: the board's Chassis Fan (NCT6701D channel 0 on the
+ * ROG STRIX B850-I) and the Radeon's fans (ADLX manual fan tuning). Every other header stays on BIOS control. */
+#pragma once
+#include <windows.h>
+#include "link.h"                 /* Curve: the same curve type (and editor) as the Titan tab */
+
+#define FAN_MAXCH  7
+#define FAN_MAXSEN 12
+
+enum { SIO_WAIT, SIO_OK, SIO_NO_PAWNIO, SIO_NO_ACCESS, SIO_NO_MODULE, SIO_BUSY, SIO_NOT_FOUND, SIO_UNKNOWN, SIO_DENIED, SIO_BADVENDOR };
+
+typedef struct {
+    int shown;                    /* a header the board has */
+    wchar_t name[32];
+    int rpm;                      /* -1 unknown */
+    int pwm;                      /* 0..255, -1 unknown */
+    int mode;                     /* bits 7:4 of the mode register, -1 unknown */
+} FanCh;
+
+typedef struct { wchar_t name[40]; float t; } FanSen;   /* t NAN when unknown */
+
+/* ADLX read-only (tunegpu.c), shares ADLX with the Tune Checker */
+enum { GF_EDGE = 1, GF_HOT = 2, GF_MEM = 4, GF_RPM = 8 };
+typedef struct {
+    int ok, has;
+    wchar_t name[64];
+    double edge, hot, mem;
+    int rpm, rpmMin, rpmMax;
+    int mft;                      /* manual fan tuning supported */
+    int spdMin, spdMax, spdStep, tMin, tMax, nst, stSpd[8], stTmp[8];
+    int zeroSup, zeroOn, tgtSup, tgt, tgtMin, tgtMax, minSup, minSpd;
+} GpuFanInfo;
+int gpuFanRead(GpuFanInfo *g, int full);
+int gpuFanReadTry(GpuFanInfo *g, int full);   /* -1: busy, nothing read (the Fans loop keeps its last reading) */
+
+/* Game Overlay (tunegpu.c, read-only) */
+enum { GO_TEMP = 1, GO_HOT = 2, GO_USE = 4, GO_CLK = 8, GO_VRAM = 16, GO_PWR = 32, GO_VOLT = 64 };
+typedef struct { int ok, has; double temp, hot, usage, power; int clk, vram, mv; } GpuOsd;
+int gpuOsdRead(GpuOsd *o);
+
+/* ADLX fan curve write (tunegpu.c) */
+typedef struct { int ok, n, spd[8], tmp[8], zeroSup, zeroOn, spdMin, spdMax; } GpuFanSave;
+int gpuFanSave(GpuFanSave *s);                 /* read the driver's curve points and zero-RPM state (Get only) */
+int gpuFanApply(const GpuFanSave *s, int pct); /* every point at pct (temperatures kept), zero RPM off */
+int gpuFanRestore(const GpuFanSave *s);
+int gpuFanSaveTry(GpuFanSave *s);              /* the same, but -1 instead of waiting when ADLX is busy */
+int gpuFanApplyTry(const GpuFanSave *s, int pct);        /* points and zero-RPM state back as saved */
+
+/* ---- control (phase 2) */
+#define FAN_NT 2                  /* controllable outputs */
+enum { FT_CHASSIS, FT_GPU };
+#define FAN_MAXSSD 4
+enum { FSRC_CPU, FSRC_GEDGE, FSRC_GHOT, FSRC_GMEM, FSRC_COOL, FSRC_MB, FSRC_SSD0, FSRC_N = FSRC_SSD0 + FAN_MAXSSD };
+enum { FMIX_ONE, FMIX_MAX, FMIX_AVG };
+typedef struct {
+    wchar_t name[24];
+    int src;                      /* FSRC_* when mix == FMIX_ONE */
+    int mix;                      /* FMIX_*: one sensor, the highest or the average of the sensors in mask */
+    unsigned mask;                /* 1 << FSRC_* */
+    Curve cv;                     /* deg C -> %, flat below the first point, 100% above the last */
+    int hyst, resp;               /* deg C, seconds */
+    int maxSpd;                   /* % */
+    int tMin, tMax;               /* editor range */
+} FanCurve;
+typedef struct {
+    unsigned version, size;
+    int master;                   /* "Panel controls fans" */
+    int delay;                    /* seconds before taking control when started with --tray (and after resume) */
+    int en[FAN_NT];
+    FanCurve c[FAN_NT];           /* c[FT_CHASSIS] "Top Exhaust", c[FT_GPU] "GPU Fans" */
+} FanCfg;
+#define FANCFG_VERSION 1
+enum { FCTL_OFF, FCTL_WAIT, FCTL_ON, FCTL_SAFE, FCTL_BLOCKED, FCTL_NA, FCTL_ERR };
+
+void fanDefaults(FanCfg *c);
+void fanSetCfg(const FanCfg *c);
+void fanSetExternal(float cpu, float coolant);    /* CPU Tctl/Tdie and the Titan's coolant, from the UI thread */
+void fanRestoreAll(int halt);                     /* back to BIOS / driver now (exit, sleep, crash); halt: stay off until fanResumed */
+void fanNudgeGpu(void);                           /* write the GPU curve again on the next tick (after a 9070XT tab write) */
+void fanResumed(void);                            /* after resume: take control again after the delay */
+void fanSetManual(int t, int pct);                /* testing override, not saved: pct -1 = back to the curve; also back to
+                                                     the curve by itself when the curve's sensor goes above 80 C */
+
+typedef struct {
+    int ok;                       /* a reading has arrived */
+    ULONGLONG at;                 /* GetTickCount64 of this reading: the loop is alive */
+    int sio;                      /* SIO_* */
+    wchar_t board[64], chip[32];
+    int chipId, rev, slot, base, baseRaw;
+    int nch;
+    FanCh ch[FAN_MAXCH];
+    int nsen;
+    FanSen sen[FAN_MAXSEN];
+    int gpuOk;
+    wchar_t gpuName[64];
+    float gEdge, gHot, gMem;      /* NAN when unknown */
+    int gRpm, gPct;               /* -1 unknown */
+    int fanControlRunning;        /* Fan Control (Rem0o) is open: it may be setting the fans */
+    /* sources for the curves (FSRC_*): NAN when unknown or older than 3 s (failsafe treats that as lost).
+     * srcHold / srcShow: last valid value, kept on the Sensors list for 30 s so a one-second miss doesn't flicker. */
+    float src[FSRC_N], srcHold[FSRC_N];
+    int srcShow[FSRC_N];          /* 1 = keep the row (has been valid; last valid no older than 30 s) */
+    wchar_t srcName[FSRC_N][40], srcSub[FSRC_N][48];
+    int nssd;
+    int senShow[FAN_MAXSEN];      /* motherboard Super I/O sensors, same 30 s hold */
+    /* control */
+    int ctl[FAN_NT];              /* FCTL_* */
+    int outPct[FAN_NT];           /* what Panel asks for */
+    int manual[FAN_NT];           /* manual override in %, -1 = following the curve */
+    float inT[FAN_NT];            /* the (hysteresis-held) temperature the curve was read at */
+    int waitS;                    /* seconds left of the start delay */
+    int canCtl[FAN_NT];           /* the output exists and is confirmed */
+    int gMin, gMax;               /* driver fan speed limits (%) */
+    wchar_t warn[96];             /* other fan software running (Armoury Crate, GCC, iCUE) */
+    /* Tune Checker "Fans" row: 0 BIOS / driver, 1 controlled by Panel, 2 something differs */
+    int chkSt;
+    wchar_t chk[120];
+} FanView;
+
+void fanStart(HWND notify, UINT msg, int startDelayed);   /* reads (and controls) every second on its own thread, posts msg */
+void fanUpdate(void);                      /* on the UI thread when msg arrives */
+const FanView *fanView(void);
+void fanDiag(wchar_t *out, int cap);       /* chip id, register reads, PWM raw values, modes, control state */
+const wchar_t *fanModeName(int mode);

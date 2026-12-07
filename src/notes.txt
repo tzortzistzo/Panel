@@ -1,0 +1,232 @@
+Panel - combined source (Titan AIO + Tune Checker + Fans; Manrope UI font, PANEL wordmark)
+
+The 9070XT RGB tab was removed after every colour candidate stayed yellow and a
+read-only I2C scan found only 0x75 (acks, reads 00) with 0x73 absent. Panel no
+longer talks to the GPU over I2C. A stale HKCU\Software\TitanControl\GpuRgb
+value, if present, is left alone and ignored.
+
+Tune Checker graphics rows: not-stock -> green check; stock -> plain "STOCK" (no badge).
+The registry key stays HKCU\Software\TitanControl so existing settings survive the rename.
+
+Fans tab: monitoring (Nuvoton NCT6701D on the ROG STRIX B850-I via PawnIO LpcIO 0.2.11, resource 9, inside the
+Global\Access_ISABUS.HTP.Method mutex; Radeon via ADLX + ADL PMLog; NVMe via IOCTL_STORAGE_QUERY_PROPERTY) and
+control of two confirmed outputs only:
+  - Chassis Fan = NCT6701D channel 0, as LibreHardwareMonitor's Nct677X.SetControl: save 0x102 (mode) and 0x109
+    (PWM command); take = 0x102 <- 0x00, 0x109 <- duty; restore = both back. No Super I/O config writes for it.
+  - Radeon = ADLX IADLXManualFanTuning: save the curve points + zero-RPM state; take = every point at the wanted
+    speed (temperatures kept), zero RPM off; restore = points and zero RPM back. No ResetToFactory.
+CPU Fan, Extra Flow Fan, AIO Pump: never written (BIOS).
+Restore on exit, end of session, sleep (taken again after resume + start delay), crash (chained to link.c's
+filter) and console close. A hard kill can't restore: HKCU\Software\TitanControl\FanRestore keeps what to put
+back and the next start restores it first; until then the chip keeps the last PWM Panel wrote.
+Settings: HKCU\Software\TitanControl\FanCfg. "Panel control" is off by default. Start delay 30 s (with --tray).
+Manual override (Chassis Fan slider) is never saved and returns to the curve above 80 C on the curve's sensor.
+
+Default curves (from the user's Fan Control screenshots; only the first point of each is exact,
+the others are +/-1 C / +/-1 %, to confirm with the user):
+  Curve        Fan                 Source    Hysteresis    Points (C -> %)                                       Below 1st
+  Top Exhaust  Chassis Fan (ch0)   GPU temp  3 C + 3 s     40->30  55->35  65->45  72->60  80->100                flat 30%
+  GPU Fans     RX 9070 XT (ADLX)   GPU temp  3 C + 5 s     30->21  56->30  60->33  65->38  71->45  76->55  81->70  86->100   flat 21%
+  Both: max speed 100 %, editor range 20-120 C, percent mode, 100 % above the last point.
+
+9070XT tab (v2): core voltage offset, power limit, max/min core clock, VRAM clock and TDC limit, each shown only
+if the driver reports a range for it. Read and written through ADL Overdrive8 (atiadlxx.dll, the path MSI
+Afterburner uses), read fresh on every poll, so the "0 mV" from ADLX's stale session is gone. Writes follow AMD's
+Overdrive8 sample: manual tuning mode first (OD8 id 36 = 3), core clock min+max and VRAM min+max requested
+together, range checks, then IsAutoDefault = 0 (Reset to stock: reset=1 on every key, IsAutoDefault = 1). After
+a write Panel reads back and checks the driver kept the values (clocks within 15 MHz). ADLX remains for the
+card's name/PCI id and as a fallback (voltage and power only) when ADL is missing.
+Profiles: 5 slots like Afterburner. A slot click loads it into the editor, Apply writes it, Save stores the
+editor into the selected slot. Settings: HKCU\Software\TitanControl\GpuTune\Profile2 (the v1 "Profile" is
+migrated: its voltage and power kept, Apply at startup off). Apply at startup is off by default and asks
+for confirmation when turned on.
+Safety unchanged: "applying" marker HKCU\Software\TitanControl\GpuTune\Applying, cleared after 60 s stable;
+every kept key back at stock on its own = driver reset (TDR) -> no auto-apply until Apply; at most 3 re-applies
+a minute; nothing written while MSIAfterburner.exe runs. After a write the Fans tab re-writes its GPU curve.
+Tune Checker: crossOne no longer needs ADLX and ADL to report the same range (that kept the stale 0 mV).
+Copy diagnostics: ADLX vs ADL, write count and last write result, OD8 caps, power mode and every adjustable
+OD8 entry (id=current [min..max] default).
+
+v2.0.1: RX 9000 drivers report no ADL Overdrive8 (Copy diagnostics now says why), so the 9070XT tab reads and writes
+all six keys through ADLX (IADLXManualGraphicsTuning2(_1) min/max clock + voltage, IADLXManualPowerTuning(1) power +
+TDC, IADLXManualVRAMTuning2(_1) max VRAM clock); a fresh ADLX session before every write and every ~30 s, so
+outside changes show. The window can be resized: it scales as a whole (70-180 %, kept in HKCU\...\Zoom).
+
+v2.1: tabs AIO, CPU/RAM, GPU, Fans, Game Overlay; the window resizes as a zoom.
+Game Overlay (osd.c): replaces MSI Afterburner's on-screen display. Once a second Panel writes one RTSS OSD slot
+(owner "Panel", shared memory RTSSSharedMemoryV2, dwBusy lock on v2.14+, dwOSDFrame++), in szOSDEx with RTSS tags:
+GPU temp / hotspot / usage / core clock / board power / voltage (ADLX metrics), VRAM clock, CPU temperature (the Fans
+tab's CPU source), <APP> <FR> FPS <FT> ms, and a frametime graph as an embedded object (GR00, flag FRAMETIME, RTSS
+fills it, 0-25 ms). Nothing is injected by Panel; RTSS draws. The slot is cleared when the overlay is turned off and
+when Panel exits. Settings: HKCU OsdOn / OsdMask. Needs RTSS 7.x running; Afterburner's own OSD would show too.
+v2.1.1: a GPU profile holds only the keys the user changed (Apply leaves the rest to the driver; "Auto" takes a key
+out); v2 profiles keep voltage and power only (v2 could store a wrong VRAM value). Hub status dot moved to the footer.
+v2.2: Game Overlay shows when RTSS is not running (banner, header) and has a Launch RTSS button (RTSS.exe from Program
+Files (x86)\RivaTuner Statistics Server). "Other software": tools that overlap with Panel by process name (GPU tuning,
+overlay, fans, AIO/RGB) and other RTSS clients showing text right now; the GPU tab names other GPU tuners. Light theme
+is a warmer, darker cream with cream knobs (no pure white).
+v2.2.1: Launch / Open RTSS runs on its own thread: starts RTSS.exe if needed (Program Files folders, or the
+installer's InstallLocation), then shows RTSS's window (it starts hidden in the tray). New black "PANEL" app icon.
+v2.2.2 (load review): background work and its cost
+  hub (link.c) 30 ms while LEDs animate, else 100 ms, HID only | Fans 1 s (Super I/O via PawnIO, ADLX metrics; NVMe 2 s)
+  CPU/RAM check 5 s | GPU tab 2.5 s (ADLX Get calls) | Game Overlay 1 s (ADLX metrics + one RTSS shared-memory write)
+  UI paints only when its tab is on screen; the 40 ms status-dot timer stops when the window is hidden.
+  Fixed: ADL was started again every minute on RX 9000 (no Overdrive8): now once per run. The ADLX session refresh
+  (driver calls) is every 30 s only while the GPU tab is on screen, every 10 minutes otherwise. RTSS's shared memory
+  stays mapped instead of being mapped every second; the process list for "Other software" is read every 3 s.
+v2.2.3 (review): RTSS path built with StringCchPrintfW (MAX_PATH); osdStop waits for the overlay thread; Reset to stock
+resets only the keys Panel sets; the ADLX session refreshes every 30 s while the GPU or CPU/RAM tab is on screen;
+a little more room between the tabs and the CPU temperature; exe description updated. art/ (icon, wordmark, fonts,
+PawnIO modules) ships as Panel-art.zip next to this file: binary files are not part of this text.
+v2.3: wordmark and icon in Airstrike Bold (Iconian Fonts, free for non-commercial use; rendered into the PNG / ICO,
+the font itself is not embedded). Brightness greys out when the lights are off. More space around Devices and the
+Sensors list, more inner padding on the Game Overlay tab, no stock mark at the end of a slider's range.
+Fans loop: the ADLX session is no longer re-opened in the background (it held tunegpu.c's lock long enough for the
+Fans loop's GPU readings to pause, which the CPU/RAM tab showed as "Panel's fan loop has stopped"): only every
+minute while the GPU tab is on screen, and on Apply / Reset / Check now. The CPU/RAM tab now reports a stopped
+loop after 8 s instead of 3 s.
+v2.4: GPU Fan card has a manual slider like the Chassis Fan; for the GPU it can only raise the fans above the curve
+(fans.c takes the higher of the two), never lower them, and it falls back to the curve above 80 C like the chassis.
+GPU tab lock (HKCU GpuLock): when locked every GPU-tab control is ignored and dimmed. Selected buttons / tabs use the
+accent blue with white text. All tabs start 12 px lower under the header. Header tabs have widths of their own.
+v2.4.1: selected buttons are grey with a light blue tint (not solid blue); every segment label uses one font weight
+so the text no longer shifts when the selection moves; a cleaner padlock (shackle, body, keyhole).
+v2.4.2: selected buttons / tabs: grey with a 1.5 px accent-blue outline. Padlock drawn as an outline icon (body,
+shackle arc, keyhole) on a 24-unit grid; the Lock button uses the same selected style when locked.
+v2.4.3: selected buttons / tabs: grey with a short accent-blue bar along the bottom (40 % of the button wide).
+v2.5: the GPU tab is locked every time Panel starts. The footer dot is an overall status: red and pulsing while
+starting (the start delay when started with Windows, else 5 s, plus the first readings), blue when every check passes,
+amber with a short reason when one does not (AIO hub, fan safe mode / stopped loop, GPU tuning crash / failed / paused /
+blocked / not applied at startup, CPU/RAM settings changed, other software running, RTSS missing with the overlay on);
+clicking the reason opens that tab.
+v2.6: Logs: state changes (AIO hub, each fan output incl. safe mode and a stopped loop, GPU tuning states, CPU/RAM
+check, RTSS, other software, start-up checks passed) are logged once a second whether the window is shown or not;
+the last 300 lines in memory (Logs button in the footer, amber with a count of unseen warnings / errors; a window,
+newest first) and %LOCALAPPDATA%\Panel\panel.log (restarted past 256 KB). Selected buttons: grey with blue text.
+Footer text: "Closing the window keeps Panel in the tray".
+v2.6.1: selected buttons: grey, normal text, a small accent-blue dot under the text. Footer right side: status, Logs (plain text, amber with a count), dot, theme.
+v2.6.2 (Grok's review): manifest name/version Panel 2.6.2.0; panel.log keeps its newest 128 KB once past 256 KB;
+the GPU lock's comment says what it does (editor only, not saved, locked at every start); the status dot turns amber
+for other software only when it shows a second overlay now (running tools are listed on the Game Overlay tab and in
+the log). The GPU fan slider raising only (never below the curve) is on purpose.
+v2.6.3: selected buttons are a lighter, raised grey with a hairline edge (no colour). Footer right side: Logs · status, dot, theme.
+v2.7: the Fans loop reads the GPU with TryAcquire (gpuFanReadTry): when ADLX is busy it keeps its last reading for up
+to 10 s instead of waiting. A sensor value now counts for the curves 6 s after its last good read (failsafe 100% after
+~9 s lost, was ~6 s). ADLX session refresh in the background every 2 minutes, only when RTSS is running and reports no
+hooked 3D application (no RTSS: none); every minute while the GPU tab is on screen.
+v2.7.1: the Fans loop's GPU curve save / write use TryAcquire too (gpuFanSaveTry / gpuFanApplyTry): when ADLX is
+busy nothing is written that second and the loop tries again; only the restore on exit / sleep waits. The ADLX
+refresh while the GPU tab is on screen skips while RTSS reports a 3D application.
+v2.8: curves (AIO and Fans tabs) are locked until "Edit curve": dots, the graph, add / remove and the table ignore
+input; while editing, Revert puts back the curve as it was at Edit, Done ends editing (switching tab or curve ends it
+too). The Windows colour dialog is replaced by an in-app picker (saturation / brightness square, hue bar, hex box,
+8 presets, Cancel / Done); the AIO follows it live, Cancel or Esc puts the old colour back, a click elsewhere keeps it.
+v2.8.1: a locked curve table is drawn like the editable one (read-only EDITs colour through WM_CTLCOLORSTATIC), its numbers a shade dimmer.
+v2.8.2: FileDescription "Panel - Custom Controller" (the name Task Manager shows).
+v2.8.3: frametime graph 48 px tall (positive size = zoomed pixels) and its range follows the game's frametime read
+from RTSS's application list (dwFrameTime): 0-10 / 20 / 33 / 50 / 100 ms, about 2.5x the frametime. The Game Overlay
+tab shows the frametime and the graph's range it is using.
+v2.8.4: the frametime graph object carries 512 samples (dwDataCount = 512, the floats zeroed) for RTSS to fill from its per-frame history; with 0 it drew a flat line.
+v2.8.5: until the hub lists its devices the AIO Lighting card shows "Connecting to the hub..." (three dots) instead of the shared "All devices" settings, which flashed colours that are not the per-device ones.
+v2.9: frametime graph: Panel samples the game's dwFrameTime from RTSS's application list (~60 reads a second, a
+shared-memory read) into 240 samples (~4 s) and sends them as plain graph data 5 times a second; the full overlay
+update stays once a second. The FRAMETIME flag (RTSS filling the graph itself) drew a flat line with 0 and with 512
+samples. Sampling runs only while the overlay, its graph and a game are on.
+v2.9.1: dwFrameTime is at 4 + MAX_PATH + 16 in the app entry (was read at +20, dwStatFlags, always 0: no game seen, flat line). Graph 30 px, no margin.
+v2.9.2: the Fans loop's first GPU reading waits for ADLX (TryAcquire only after that), so the GPU card is not blank and Panel takes the GPU fans sooner after a start.
+v2.9.3: frametime graph as in RTSS's SDK sample (RTSSSharedMemorySample.cpp, EmbedGraph(..., NULL, 0, 0, -32, -2, 1,
+0.0f, 50000.0f, RTSS_EMBEDDED_OBJECT_GRAPH_FLAG_FRAMETIME)): no data, the FRAMETIME flag, the range in MICROSECONDS.
+The earlier flag attempts gave the range in milliseconds (0-25), so every frame was above the top: a flat line. RTSS
+draws every frame in the game; Panel's own sampling (v2.9) is removed. The top follows the game's frametime in steps
+(10/20/33/50/100 ms), changed after 5 s in a new band.
+v2.9.4: tray icon at sign-in: when Panel starts before the taskbar is ready, Shell_NotifyIcon(NIM_ADD) fails and the
+icon never appeared. The add is now retried every second until it succeeds, and the icon is put back on "TaskbarCreated"
+(Explorer started / restarted; let through UIPI with ChangeWindowMessageFilterEx since Panel runs as admin).
+v2.9.5: icon letters centred by their visual weight (Airstrike is slanted, its box put the P too far right).
+v2.9.6: Fans: the Chassis Fan card is always shown on the B850-I, even at 0 RPM (a stopped fan hid the card and with it the switch to turn Panel control back on).
+v2.9.7: updates from github.com/tzortzistzo/panel (update.c): version.txt (version, SHA-256, size) is read one minute
+  after start and every 6 h; an update shows in the footer and installs only on a click (download to memory, size + MZ +
+  SHA-256 checked, Panel.exe -> Panel.old, new -> Panel.exe, old put back on failure), then Panel restarts with
+  --updated (the new one waits for the old to exit; no start delay). installSelf only replaces the installed exe with a
+  newer file. Fans: "Top Exhaust" is "Top Intake" (saved name migrated); the graph's blue marker sits on the curve and a
+  manual override is a second, amber marker. NVMe temperatures every 5 s (valid 15 s; kept across the minute rescan).
+  Footer: "v2.9.7 · Check for updates" (checks at once; "Up to date" / "Couldn't check · retry"); an update on offer is an
+  accent "Update to x" button (and a tray balloon if the window is hidden). This takes the place of the tray hint text.
+v2.9.8: test release for the updater (no other change).
+v2.9.9: updater: "Up to date" / "Couldn't check" go back to "Check for updates" after 5 s; "Checking..." shows at
+  least 0.8 s; every request has a unique query string, so raw.githubusercontent.com's ~5 min cache can't serve an old
+  version.txt or exe right after a release.
+v2.9.10: header shows CPU · Liquid · GPU (the Radeon's edge temperature, live), columns 84 apart.
+v2.9.11: Fans tab: the Titan's card is "AIO Fans" with a manual slider (lkSetFanManual: only faster than the AIO tab's
+  curve, not saved, ends by itself at 50 C liquid or when the curve falls back; the card shows "curve is higher" like the
+  GPU card). The Top Intake card takes its name from the curve ("Top Intake" instead of "Chassis Fan").
+v2.9.12: Fans tab cards in the order AIO Fans (top left), Top Intake (right), GPU Fan (under AIO Fans).
+v2.9.13: the per-fan on/off switches (Top Intake, GPU Fan) are gone; both curves are always on (en[] forced to 1 on load).
+  The "Panel control" master switch stays.
+v2.9.14: the Fans tab is "Fans & Temps" (110 wide); header temperatures 21 px, columns 76 apart.
+v2.9.15: GPU tab, right: "Lighting" - the card's LEDs Off or one colour (gpurgb.c). Gigabyte RX 9070/9060: RGB Fusion 2
+  "Blackwell" controller at I2C 0x75, line 1, via ADL2_Display_WriteAndReadI2C (OpenRGB's protocol: probe 10 01 -> 01 0x
+  01; mode 12 01 MODE SPD BRT R G B 00 ZONE; save 13 01). Zones 0..5 (zone 2 first), 120 ms apart; stored on the card 3 s
+  after the last change; re-sent at start if the user has chosen. Only Gigabyte (subsystem vendor 1458) adapters are
+  probed. Registry: GpuLedSet/GpuLedOn/GpuLedColor. The GPU lock no longer covers lighting ("Tuning and profiles can't be
+  changed"). Copy diagnostics (GPU tab) adds the LED probe result.
+v2.9.16: GPU LEDs: Off showed light yellow (mode 00 is not off on this card) and Color showed black. Now every write is
+  static with the colour at byte 5 and as a one-colour list (byte 10 = 1, bytes 12-14); Off = static black.
+v2.9.17: updates come from api.github.com (contents API, Accept: application/vnd.github.raw) instead of
+  raw.githubusercontent.com, which served a new version.txt only minutes after a push. "Up to date" resets after 2 s.
+v2.9.18: GPU LEDs still wrong (Off -> bright yellow, a colour -> green). Lighting gets an "LED test" row: each click
+  writes pure red one of 8 ways (0x12 static / 0x16 direct, colour at byte 5 or as a list at 11/12, zone 2 / 0 / 0-5,
+  brightness 10 / 5); never stored on the card; each test is logged.
+v2.9.19: Windows snap: the window has a maximize box (snap and snap layouts need it); in a snapped or maximized window
+  the content keeps its proportions (zoom = the smaller fit of width and height), top left.
+v2.9.20: GPU LEDs: ADL_Display_WriteAndReadI2C carries at most 12 bytes a write (ADL_DL_I2C_MAXWRITEDATASIZE), so the
+  64-byte packets arrived cut short (every test showed green). Writes over 12 bytes now go through
+  ADL2_Display_WriteAndReadI2CLargePayload (flags 0), falling back to the old call. GPU tab: Lighting is first (left, top),
+  Tuning under it; Profiles stay on the right. Diagnostics say whether the large-payload call exists and was used.
+v2.9.21: the large-payload write returns 0 and the card still shows green / yellow. The LED test now sends one fixed
+  "static red, zone 2" packet over 8 transports (large / short call, offset 0 or the first byte as offset, 64/63/12/11
+  bytes, 50/100 kHz, flags 0/1); each test's return code is in Copy diagnostics.
+v2.9.22: every transport showed the same result, so the bytes arrive; what was seen fits inverted colour channels exactly
+  (00 00 00 -> white, seen as light yellow; FF 00 00 -> cyan, seen as green; white -> dark). Colours are now sent as
+  255 - value (Off = FF FF FF). The LED test row is gone (Lighting is one row again).
+v2.9.23: inverted, red showed white, so it is not just inversion. Lighting gets a "Format" row: the order of the three
+  colour bytes (RGB, RBG, GRB, GBR, BRG, BGR) and Normal / Invert, saved (GpuLedOrder, GpuLedInvert), re-sent on change;
+  default RGB Normal (as OpenRGB). The CPU/RAM tab is "Volt Check".
+v2.9.24: the card stopped taking colours after a while (stuck white in 2.9.22, stuck pink in 2.9.23): the common
+  factor is the automatic "store in the card" (13 01) 3 s after a change. Panel no longer stores by itself; a "Save"
+  button does it on request. Every write starts with the probe packet (10 01 + a 4-byte read) to wake the controller.
+  Default format: RGB, inverted (keys GpuLedOrder2 / GpuLedInv2, so earlier test choices don't carry over).
+  The Volt Check tab is "Volts".
+v2.9.25: the card stays pink whatever is sent (the colour stored by the automatic save in 2.9.15-2.9.23). Lighting gets
+  "Leave" (Panel sends nothing to the LEDs, GpuLedSet = 0) next to Off / Color, so Gigabyte Control Center can set and
+  store the card's lighting without Panel overwriting it at start.
+v2.9.26: without the automatic save nothing changes any more, so the card seems to show a colour only once it is stored
+  (13 01). Lighting gets "Calibrate": 5 steps, each writes one raw colour (red, green, blue, black, white) to all zones
+  and stores it at once; what the card shows for each gives the mapping.
+v2.9.27: found with Grok: ADLI2CLargePayload.iAddress is the plain 7-bit address (adl_structures.h: "The 7-bit I2C
+  slave device address"), unlike ADLI2C ("shifted one bit to the left"). Panel sent 0xEA, so every large write since
+  2.9.20 went to no device (and returned 0). Now 0x75. Format back to RGB / not inverted (new keys GpuLedOrder3 /
+  GpuLedInv3): the earlier colour results came from 12-byte-cut or misaddressed writes.
+v2.9.28: Lighting "Protocol": 64-byte (Blackwell, 12 01 ..) or 8-byte (the older RGB Fusion 2 GPU protocol OpenRGB first
+  used for this card: per zone 88 01 02 BRIGHT 00 Z+1, then B0/B1/40 colour packets; store AA 00), sent with the plain
+  ADL call (shifted address), which carries up to 12 bytes. Default 8-byte (GpuLedProto). The byte-order row is gone.
+v2.9.29: 8-byte protocol as captured on this exact card by the contributor who first added it to OpenRGB (issue #4672,
+  "I2C using AMD ADL"): mode 88 01 02 63 00 01 (one zone, zone byte 01), then colour 40 R G B 01 (off = 40 00 00 00).
+  Detection also sends the old probe AB 00.. and shows the 4-byte reply in Copy diagnostics.
+v2.9.30: detection also runs the Blackwell probe through the large-payload call both ways (write 10 01.., read 4 at
+  0x75); return codes and reply in Copy diagnostics, to see whether that call really reaches the controller.
+v2.9.31: at 0x75 unshifted the large-payload call returns -1 both ways (so 64-byte writes fell back to the plain call,
+  cut to 12 bytes). The probe now runs it four ways (address 0x75 / 0xEA x flags 0 / 1) and reports each.
+v2.9.32: from Grok: MR !2918 (worked on Windows) registered this card with the OLD RGB Fusion 2 GPU controller at 0x73,
+  not 0x75. The 8-byte protocol now goes to 0x73 (ADL 0xE6) with OpenRGB's full sequence for zones 0-3 (88 mode, then
+  B0/B1/40 colour); save AA 00. Detection also probes AB at 0x73 (reply in Copy diagnostics).
+v2.9.33: measured: the large-payload call wants the SHIFTED address too (0xEA: write 0, read 01 02 01 00; 0x75: -1),
+  and 0x73 does not answer on line 1. So 64-byte writes go large-payload at 0xEA again. Live colour = direct mode
+  (0x16, mode 00) to zone 2 only (MR !3011); no probe before writes. "Save" first writes the colour as static to zones
+  0-5, then 13 01. Default protocol 64-byte (key GpuLedProto2).
+v2.9.34-35: live writes reach the card now (red showed: red top, yellow bottom; blue no change; black -> all red). Lighting
+  "Mode": Direct (0x16 zone 2), 8-byte (old, 0x73), Static (0x12 mode 01 to zones 0-5, OpenRGB's way), key GpuLedProto3.
+v2.9.36: Static: blue -> blue, then whitish blue; off -> stayed; red -> nothing. The Calibrate row is now "Zone test":
+  0..5 each sends one direct pure-red packet to that zone only (not stored), to map zones to the card's two parts.
+v2.9.37: "Couldn't check (no connection)" was GitHub's API limit (60 unauthenticated requests an hour). Updates fall
+  back to raw.githubusercontent.com when the API refuses.

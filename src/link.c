@@ -1,0 +1,1070 @@
+/* link.c - talks to the iCUE LINK System Hub over HID and runs the lighting
+ * effects and fan / pump curves on a background thread. */
+#define WIN32_LEAN_AND_MEAN
+#ifndef UNICODE
+#define UNICODE
+#endif
+#include <windows.h>
+#include <setupapi.h>
+#include <hidsdi.h>
+#include <hidpi.h>
+#include <tlhelp32.h>
+#include <winhttp.h>
+#include <winioctl.h>
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+#include "link.h"
+
+const unsigned char LK_RANGE[2][2] = { { 20, 70 }, { 30, 100 } };
+const unsigned char LK_PUMP_FIXED[4] = { 0, 50, 70, 100 };
+
+#define FAN_MIN   LK_FAN_MIN
+#define PUMP_MIN  LK_PUMP_MIN
+#define CRIT_LIQ  ((float)LK_CRIT_LIQ)
+
+/* ------------------------------------------------------------------ shared state */
+static CRITICAL_SECTION g_cs;
+static Settings g_set;
+static LkStatus g_st;
+static HWND g_notify;
+static UINT g_msg;
+static HANDLE g_stop, g_thread, g_cpuThread;
+static volatile LONG g_setDirty, g_speedDirty;
+static float g_cpuTemp = NAN;          /* PawnIO (direct) or LibreHardwareMonitor */
+static ULONGLONG g_cpuTime;            /* when g_cpuTemp was read */
+static volatile LONG g_paused;         /* 1 while the PC sleeps */
+static HANDLE g_pausedAck;
+static ULONGLONG g_resumeAt;
+static int g_cpuSrc;
+static float g_liqForFx = NAN;         /* for the temperature lighting effect */
+
+/* ------------------------------------------------------------------ defaults */
+void lkMkCurve(Curve *c, int n, const unsigned char *x, const unsigned char *y)
+{
+    memset(c, 0, sizeof *c);
+    c->n = (unsigned char)(n > LK_MAXPTS ? LK_MAXPTS : n);
+    memcpy(c->x, x, c->n);
+    memcpy(c->y, y, c->n);
+}
+
+static void mkProf(Profile *p, const wchar_t *name, int sensor, int n, const unsigned char *x,
+                   const unsigned char *f, int pn, const unsigned char *px, const unsigned char *pu)
+{
+    memset(p, 0, sizeof *p);
+    lstrcpynW(p->name, name, 32);
+    p->sensor = (unsigned char)sensor;
+    lkMkCurve(&p->fan, n, x, f);
+    lkMkCurve(&p->pump, pn, px, pu);
+}
+
+void lkDefaults(Settings *s)
+{
+    static const unsigned char lx[] = { 25, 30, 35, 40, 45, 50 }, cx[] = { 40, 50, 60, 70, 80, 90 };
+    static const unsigned char qf[] = { 20, 25, 35, 55, 80, 100 }, qp[] = { 50, 55, 65, 80, 100, 100 };
+    static const unsigned char bf[] = { 25, 35, 50, 70, 90, 100 }, bp[] = { 70, 70, 80, 90, 100, 100 };
+    static const unsigned char pf[] = { 45, 60, 75, 90, 100, 100 }, pp[] = { 100, 100, 100, 100, 100, 100 };
+    static const unsigned char cf[] = { 25, 30, 45, 65, 85, 100 }, cp[] = { 70, 70, 80, 90, 100, 100 };
+    static const unsigned char mx[] = { 35, 40, 44, 48, 52, 56, 70 }, mf[] = { 30, 48, 53, 60, 75, 100, 100 };
+    memset(s, 0, sizeof *s);
+    s->version = 5;
+    s->all.fx = FX_STATIC; s->all.speed = 50; s->all.bright = 100; s->all.color = 0xFFFFFF; s->all.color2 = 0x2F6BFF;
+    for (int i = 0; i < LK_MAXCH; i++) s->ch[i] = s->all;
+    s->sync = 0;
+    s->fans = s->all;
+    s->linkFans = 0;
+    mkProf(&s->prof[0], L"Quiet", SENS_LIQUID, 6, lx, qf, 6, lx, qp);
+    mkProf(&s->prof[1], L"Balanced", SENS_LIQUID, 6, lx, bf, 6, lx, bp);
+    mkProf(&s->prof[2], L"Performance", SENS_LIQUID, 6, lx, pf, 6, lx, pp);
+    mkProf(&s->prof[3], L"CPU Balanced", SENS_CPU, 6, cx, cf, 6, cx, cp);
+    mkProf(&s->prof[4], L"My curve", SENS_LIQUID, 7, mx, mf, 6, lx, bp);
+    s->prof[0].pumpMode = PUMP_QUIET;
+    s->prof[1].pumpMode = PUMP_BALANCED;
+    s->prof[2].pumpMode = PUMP_EXTREME;
+    s->prof[3].pumpMode = PUMP_BALANCED;
+    s->prof[4].pumpMode = PUMP_BALANCED;
+    s->nprof = 5;
+    s->active = 1;
+}
+
+int lkCurve(const Curve *c, float t)
+{
+    int n = c->n < 1 ? 1 : c->n > LK_MAXPTS ? LK_MAXPTS : c->n;
+    if (isnan(t)) return c->y[n - 1];
+    if (t <= c->x[0]) return c->y[0];
+    for (int i = 1; i < n; i++) {
+        if (t <= c->x[i]) {
+            int dx = c->x[i] - c->x[i - 1];
+            float f = dx > 0 ? (t - c->x[i - 1]) / (float)dx : 1;
+            return (int)(c->y[i - 1] + (c->y[i] - c->y[i - 1]) * f + 0.5f);
+        }
+    }
+    return c->y[n - 1];
+}
+
+/* ------------------------------------------------------------------ known devices */
+typedef struct { int type, model, leds, pump, speed; const wchar_t *name; } Known;
+static const Known KNOWN[] = {
+    { 0x11, 1, 20, 1, 1, L"Titan 280" }, { 0x11, 0, 20, 1, 1, L"Titan 240" }, { 0x11, 4, 20, 1, 1, L"Titan 240" },
+    { 0x11, 2, 20, 1, 1, L"Titan 360" }, { 0x11, 5, 20, 1, 1, L"Titan 360" }, { 0x11, 3, 20, 1, 1, L"Titan 420" },
+    { 0x07, 0, 20, 1, 1, L"H100i" }, { 0x07, 4, 20, 1, 1, L"H100i" }, { 0x07, 1, 20, 1, 1, L"H115i" },
+    { 0x07, 2, 20, 1, 1, L"H150i" }, { 0x07, 5, 20, 1, 1, L"H150i" }, { 0x07, 3, 20, 1, 1, L"H170i" },
+    { 0x0F, 0, 8, 0, 1, L"RX RGB fan" }, { 0x03, 0, 8, 0, 1, L"RX RGB MAX fan" },
+    { 0x13, 0, 0, 0, 1, L"RX fan" }, { 0x04, 0, 0, 0, 1, L"RX MAX fan" },
+    { 0x01, 0, 34, 0, 1, L"QX RGB fan" }, { 0x02, 0, 18, 0, 1, L"LX RGB fan" },
+    { 0x06, 0, 24, 0, 0, L"Pump LCD" },
+    { 0x0C, 0, 22, 1, 1, L"XD5 Elite" }, { 0x19, 0, 22, 1, 1, L"XD6 Elite" },
+    { 0x09, 0, 24, 0, 0, L"XC7 Elite" }, { 0x09, 1, 24, 0, 0, L"XC7 Elite" }, { 0x0D, 0, 16, 0, 0, L"XG7 RGB" },
+    { 0x0A, 0, 0, 0, 1, L"XG3 Hybrid" }, { 0x10, 0, 0, 0, 1, L"VRM cooler" },
+};
+
+/* ------------------------------------------------------------------ HID */
+static HANDLE g_h = INVALID_HANDLE_VALUE;
+static OVERLAPPED g_ovR, g_ovW;
+static int g_inLen = 513;
+
+static void hidClose(void)
+{
+    if (g_h != INVALID_HANDLE_VALUE) { CancelIo(g_h); CloseHandle(g_h); }
+    g_h = INVALID_HANDLE_VALUE;
+}
+
+static int hidOpen(void)
+{
+    GUID hg;
+    HidD_GetHidGuid(&hg);
+    HDEVINFO set = SetupDiGetClassDevsW(&hg, NULL, NULL, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+    if (set == INVALID_HANDLE_VALUE) return 0;
+    SP_DEVICE_INTERFACE_DATA ifd = { sizeof ifd };
+    int found = 0;
+    for (DWORD i = 0; !found && SetupDiEnumDeviceInterfaces(set, NULL, &hg, i, &ifd); i++) {
+        DWORD need = 0;
+        SetupDiGetDeviceInterfaceDetailW(set, &ifd, NULL, 0, &need, NULL);
+        if (!need) continue;
+        SP_DEVICE_INTERFACE_DETAIL_DATA_W *det = malloc(need);
+        if (!det) continue;
+        det->cbSize = sizeof *det;
+        if (SetupDiGetDeviceInterfaceDetailW(set, &ifd, det, need, NULL, NULL)) {
+            wchar_t low[512];
+            lstrcpynW(low, det->DevicePath, 512);
+            CharLowerW(low);
+            if (wcsstr(low, L"vid_1b1c&pid_0c3f")) {
+                HANDLE h = CreateFileW(det->DevicePath, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                       NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
+                if (h != INVALID_HANDLE_VALUE) {
+                    PHIDP_PREPARSED_DATA pp;
+                    HIDP_CAPS caps;
+                    int ok = 0;
+                    if (HidD_GetPreparsedData(h, &pp)) {
+                        if (HidP_GetCaps(pp, &caps) == HIDP_STATUS_SUCCESS && caps.OutputReportByteLength >= 513) {
+                            ok = 1;
+                            g_inLen = caps.InputReportByteLength ? caps.InputReportByteLength : 513;
+                        }
+                        HidD_FreePreparsedData(pp);
+                    }
+                    if (ok) { g_h = h; found = 1; HidD_FlushQueue(h); }
+                    else CloseHandle(h);
+                }
+            }
+        }
+        free(det);
+    }
+    SetupDiDestroyDeviceInfoList(set);
+    return found;
+}
+
+static int hidWrite(const BYTE *buf)
+{
+    DWORD n = 0;
+    ResetEvent(g_ovW.hEvent);
+    if (!WriteFile(g_h, buf, 513, NULL, &g_ovW) && GetLastError() != ERROR_IO_PENDING) return 0;
+    if (WaitForSingleObject(g_ovW.hEvent, 1000) != WAIT_OBJECT_0) {
+        CancelIo(g_h);
+        GetOverlappedResult(g_h, &g_ovW, &n, TRUE);    /* the buffer must outlive the cancelled I/O */
+        return 0;
+    }
+    return GetOverlappedResult(g_h, &g_ovW, &n, FALSE) && n > 0;
+}
+
+/* reads one input report; out gets the 512 data bytes without the report id */
+static int hidRead(BYTE *out, DWORD ms)
+{
+    BYTE buf[1100];
+    DWORD n = 0;
+    int len = g_inLen < (int)sizeof buf ? g_inLen : (int)sizeof buf;
+    ResetEvent(g_ovR.hEvent);
+    if (!ReadFile(g_h, buf, len, NULL, &g_ovR) && GetLastError() != ERROR_IO_PENDING) return 0;
+    if (WaitForSingleObject(g_ovR.hEvent, ms) != WAIT_OBJECT_0) {
+        CancelIo(g_h);
+        GetOverlappedResult(g_h, &g_ovR, &n, TRUE);
+        return 0;
+    }
+    if (!GetOverlappedResult(g_h, &g_ovR, &n, FALSE) || n < 2) return 0;
+    memset(out, 0, 512);
+    memcpy(out, buf + 1, n - 1 > 512 ? 512 : n - 1);
+    return 1;
+}
+
+static int g_ioErr;
+
+/* one request / response. r (512 bytes) may be NULL */
+static int cmd(const BYTE *c, int cl, const BYTE *d, int dl, BYTE v2, BYTE *r)
+{
+    BYTE w[513], tmp[512];
+    memset(w, 0, sizeof w);
+    w[1] = v2;
+    w[2] = 0x01;
+    memcpy(w + 3, c, cl);
+    if (d && dl) memcpy(w + 3 + cl, d, dl > 510 - cl ? 510 - cl : dl);
+    if (!hidWrite(w) || !hidRead(r ? r : tmp, 1000)) {
+        g_ioErr++;
+        HidD_FlushQueue(g_h);                          /* a late answer must not be taken for the next one */
+        return 0;
+    }
+    return 1;
+}
+
+static int sendModeSoftware(void) { static const BYTE c[] = { 0x01, 0x03, 0x00, 0x02 }; return cmd(c, 4, NULL, 0, 0, NULL); }
+static int sendModeHardware(void) { static const BYTE c[] = { 0x01, 0x03, 0x00, 0x01 }; return cmd(c, 4, NULL, 0, 0, NULL); }
+
+/* reads an endpoint; returns bytes in out (stripped packets: first packet whole,
+ * continuation packets from byte 4) */
+static int readEp(BYTE ep, const BYTE *type, BYTE v2, int pages, BYTE *out, int cap)
+{
+    BYTE cl[] = { 0x05, 0x01, 0x01, ep }, op[] = { 0x0d, 0x01, ep }, rd[] = { 0x08, 0x01 };
+    BYTE r[512];
+    int n = 0;
+    cmd(cl, 4, NULL, 0, v2, NULL);
+    if (!cmd(op, 3, NULL, 0, v2, NULL)) return 0;
+    if (!cmd(rd, 2, NULL, 0, v2, r)) return 0;
+    for (int tries = 0; type && (r[4] != type[0] || r[5] != type[1]) && tries < 5; tries++)
+        if (!hidRead(r, 500)) break;
+    if (type && (r[4] != type[0] || r[5] != type[1])) { cmd(cl, 4, NULL, 0, v2, NULL); return 0; }
+    memcpy(out, r, 512 < cap ? 512 : cap);
+    n = 512 < cap ? 512 : cap;
+    for (int p = 1; p < pages && n + 508 <= cap; p++) {
+        if (!cmd(rd, 2, NULL, 0, v2, r)) break;
+        memcpy(out + n, r + 4, 508);
+        n += 508;
+    }
+    cmd(cl, 4, NULL, 0, v2, NULL);
+    return n;
+}
+
+static int writeEp(BYTE ep, BYTE t0, BYTE t1, const BYTE *data, int dl)
+{
+    BYTE cl[] = { 0x05, 0x01, 0x01, ep }, op[] = { 0x0d, 0x01, ep }, wr[] = { 0x06, 0x01 };
+    BYTE buf[508], r[512];
+    if (dl > 500) return 0;
+    memset(buf, 0, sizeof buf);
+    buf[0] = (BYTE)((dl + 2) & 0xFF);
+    buf[1] = (BYTE)((dl + 2) >> 8);
+    buf[4] = t0;
+    buf[5] = t1;
+    memcpy(buf + 6, data, dl);
+    cmd(cl, 4, NULL, 0, 0, NULL);
+    if (!cmd(op, 3, NULL, 0, 0, NULL)) return 0;
+    int ok = cmd(wr, 2, buf, dl + 6, 0, r);
+    cmd(cl, 4, NULL, 0, 0, NULL);
+    return ok && r[3] == 0;
+}
+
+static void openColor(void)
+{
+    static const BYTE cl[] = { 0x05, 0x01, 0x01, 0x22 }, op[] = { 0x0d, 0x00, 0x22 };
+    cmd(cl, 4, NULL, 0, 0, NULL);
+    cmd(op, 3, NULL, 0, 0, NULL);
+}
+
+static void writeColor(const BYTE *rgb, int n)
+{
+    static BYTE buf[6 + 3 * LK_MAXLEDS];
+    static const BYTE c0[] = { 0x06, 0x00 }, c1[] = { 0x07, 0x00 };
+    if (n > 3 * LK_MAXLEDS) n = 3 * LK_MAXLEDS;
+    int total = 6 + n;
+    buf[0] = (BYTE)((n + 2) & 0xFF);
+    buf[1] = (BYTE)((n + 2) >> 8);
+    buf[2] = buf[3] = 0;
+    buf[4] = 0x12;
+    buf[5] = 0x00;
+    memcpy(buf + 6, rgb, n);
+    for (int off = 0, i = 0; off < total; off += 508, i++) {
+        int len = total - off > 508 ? 508 : total - off;
+        cmd(i ? c1 : c0, 2, buf + off, len, 0, NULL);
+    }
+}
+
+/* ------------------------------------------------------------------ hub session */
+static LkDev g_dev[LK_MAXDEV];
+static int g_ndev, g_totalLeds;
+static wchar_t g_fw[16], g_aio[40];
+
+static int parseV2(const BYTE *d, LkDev *dev)
+{
+    int plen = d[8] | d[9] << 8, end = 10 + plen, gotLeds = 0;
+    if (end > 512) return 0;
+    for (int off = 10; off + 2 <= end;) {
+        int id = d[off], len = d[off + 1];
+        off += 2;
+        if (off + len > end) break;
+        if (id == 3) {
+            char nm[40];
+            int k = len < 39 ? len : 39;
+            memcpy(nm, d + off, k);
+            nm[k] = 0;
+            MultiByteToWideChar(CP_UTF8, 0, nm, -1, dev->name, 40);
+        } else if (id == 12) { dev->leds = len; gotLeds = 1; }
+        off += len;
+    }
+    return gotLeds;
+}
+
+static int hubInit(void)
+{
+    BYTE r[512];
+    static BYTE big[2048];
+    static const BYTE fw[] = { 0x02, 0x13 }, tDev[] = { 0x21, 0x00 };
+    if (!cmd(fw, 2, NULL, 0, 0, r)) return 0;
+    wsprintfW(g_fw, L"%d.%d.%d", r[4], r[5], r[6] | r[7] << 8);
+    sendModeSoftware();
+    Sleep(500);
+    int n = readEp(0x36, tDev, 0, 2, big, sizeof big);
+    if (n < 8) return 0;
+    int last = big[6], pos = 7;
+    g_ndev = 0;
+    g_totalLeds = 0;
+    g_aio[0] = 0;
+    int fanNo = 0;
+    for (int ch = 1; ch <= last && pos + 8 <= n && g_ndev < LK_MAXDEV; ch++) {
+        int idLen = big[pos + 7];
+        if (!idLen) { pos += 8; continue; }
+        int type = big[pos + 2], model = big[pos + 3];
+        pos += 8 + idLen;
+        if (ch >= LK_MAXCH) continue;                  /* outside what the settings can address */
+        LkDev *d = &g_dev[g_ndev];
+        memset(d, 0, sizeof *d);
+        d->channel = ch;
+        d->type = type;
+        d->model = model;
+        const Known *k = NULL;
+        for (unsigned i = 0; i < sizeof KNOWN / sizeof KNOWN[0]; i++)
+            if (KNOWN[i].type == type && KNOWN[i].model == model) { k = &KNOWN[i]; break; }
+        if (k) {
+            d->leds = k->leds;
+            d->isPump = k->pump;
+            d->hasSpeed = k->speed;
+            lstrcpynW(d->name, k->name, 40);
+        } else if (type == 0x1A) {                      /* newer devices describe themselves */
+            BYTE m[512];
+            d->hasSpeed = 1;
+            d->isPump = model == 1;
+            lstrcpyW(d->name, model == 1 ? L"AIO pump" : L"Fan");
+            if (readEp(0x40, NULL, (BYTE)ch, 1, m, sizeof m) > 10) parseV2(m, d);
+        } else {
+            wsprintfW(d->name, L"Device %02X/%02X", type, model);
+            d->hasSpeed = 1;
+        }
+        if (d->isPump && !g_aio[0]) lstrcpynW(g_aio, d->name, 40);
+        if (!d->isPump && type != 0x06 && d->hasSpeed) {
+            wchar_t nm[40];
+            lstrcpynW(nm, d->name, 32);
+            wsprintfW(d->name, L"%s %d", nm, ++fanNo);
+        }
+        if (d->leds > 64) d->leds = 64;
+        if (g_totalLeds + d->leds > LK_MAXLEDS) d->leds = LK_MAXLEDS - g_totalLeds;
+        g_totalLeds += d->leds;
+        g_ndev++;
+    }
+    openColor();
+    return 1;
+}
+
+static int readSensors(float *liquid)
+{
+    static const BYTE tSp[] = { 0x25, 0x00 }, tTe[] = { 0x10, 0x00 };
+    BYTE r[600];
+    int ok = 0;
+    if (readEp(0x17, tSp, 0, 1, r, sizeof r) >= 512) {
+        int cnt = r[6];
+        for (int i = 0; i < g_ndev; i++) {
+            int ch = g_dev[i].channel;
+            if (ch < cnt && 7 + ch * 3 + 2 < 512 && r[7 + ch * 3] == 0)
+                g_dev[i].rpm = r[8 + ch * 3] | r[9 + ch * 3] << 8;
+        }
+        ok = 1;
+    }
+    if (readEp(0x21, tTe, 0, 1, r, sizeof r) >= 512) {
+        int cnt = r[6];
+        *liquid = NAN;
+        for (int i = 0; i < g_ndev; i++) {
+            int ch = g_dev[i].channel;
+            if (g_dev[i].isPump && ch < cnt && r[7 + ch * 3] == 0) {
+                short t = (short)(r[8 + ch * 3] | r[9 + ch * 3] << 8);
+                if (t > 10) { *liquid = t / 10.0f; break; }
+            }
+        }
+    } else ok = 0;
+    return ok;
+}
+
+static int writeSpeeds(void)
+{
+    BYTE d[1 + LK_MAXDEV * 4];
+    int n = 0;
+    memset(d, 0, sizeof d);
+    for (int i = 0; i < g_ndev; i++) {
+        if (!g_dev[i].hasSpeed) continue;
+        d[1 + n * 4] = (BYTE)g_dev[i].channel;
+        d[1 + n * 4 + 2] = (BYTE)g_dev[i].pct;
+        n++;
+    }
+    if (!n) return 1;
+    d[0] = (BYTE)n;
+    return writeEp(0x18, 0x07, 0x00, d, 1 + n * 4);
+}
+
+/* ------------------------------------------------------------------ lighting */
+static void hsv(float h, BYTE *rgb)
+{
+    h = h - floorf(h);
+    float r, g, b, f = h * 6 - floorf(h * 6);
+    switch ((int)(h * 6) % 6) {
+    case 0: r = 1; g = f; b = 0; break;
+    case 1: r = 1 - f; g = 1; b = 0; break;
+    case 2: r = 0; g = 1; b = f; break;
+    case 3: r = 0; g = 1 - f; b = 1; break;
+    case 4: r = f; g = 0; b = 1; break;
+    default: r = 1; g = 0; b = 1 - f; break;
+    }
+    rgb[0] = (BYTE)(r * 255); rgb[1] = (BYTE)(g * 255); rgb[2] = (BYTE)(b * 255);
+}
+
+int lkFxUsesColor(int fx)
+{
+    switch (fx) {
+    case FX_STATIC: return 1;
+    case FX_BREATHE: case FX_SPINNER: case FX_TWINKLE: case FX_PULSE: case FX_STROBE: case FX_RADAR:
+    case FX_GRADIENT: case FX_FADE: case FX_POLICE: return 2;
+    case FX_RAINBOW: case FX_WAVE: case FX_FIRE: case FX_AURORA: case FX_TEMP: return 3;
+    default: return 0;
+    }
+}
+
+int lkFxBackground(int fx)
+{
+    return fx == FX_BREATHE || fx == FX_SPINNER || fx == FX_TWINKLE || fx == FX_PULSE || fx == FX_STROBE || fx == FX_RADAR;
+}
+
+int lkFxDefaultPalette(int fx)
+{
+    switch (fx) {
+    case FX_FIRE: return PAL_FIRE;
+    case FX_AURORA: return PAL_AURORA;
+    case FX_TEMP: return PAL_THERMAL;
+    default: return PAL_SPECTRUM;
+    }
+}
+
+int lkPalStops(int pal, const Light *L, unsigned *st)
+{
+    switch (pal) {
+    case PAL_FIRE:    st[0] = 0xB01000; st[1] = 0xFF4A00; st[2] = 0xFFA020; return 3;
+    case PAL_AURORA:  st[0] = 0x20E070; st[1] = 0x10C0C0; st[2] = 0x8A40FF; return 3;
+    case PAL_OCEAN:   st[0] = 0x0A2AFF; st[1] = 0x0090FF; st[2] = 0x00E0E0; return 3;
+    case PAL_SUNSET:  st[0] = 0xFF2A6A; st[1] = 0xFF6A00; st[2] = 0xFFC400; return 3;
+    case PAL_ICE:     st[0] = 0xFFFFFF; st[1] = 0x7FE8FF; st[2] = 0x2F7BFF; return 3;
+    case PAL_THERMAL: st[0] = 0x2F6BFF; st[1] = 0x30D158; st[2] = 0xFF8A00; st[3] = 0xFF2D2D; return 4;
+    case PAL_CUSTOM:  st[0] = L->color; st[1] = L->color2; return 2;
+    default: return 0;
+    }
+}
+
+int lkFxAnimated(int fx)
+{
+    return fx == FX_BREATHE || fx == FX_SPINNER || fx == FX_GRADIENT || fx == FX_FADE ||
+           fx == FX_RAINBOW || fx == FX_WAVE || fx == FX_TWINKLE || fx == FX_FIRE ||
+           fx == FX_AURORA || fx == FX_PULSE || fx == FX_POLICE || fx == FX_STROBE || fx == FX_RADAR;
+}
+
+static int isFan(const LkDev *d) { return !d->isPump && d->type != 0x06 && d->hasSpeed; }
+
+static const Light *lightFor(const Settings *s, const LkDev *d)
+{
+    if (s->sync) return &s->all;
+    if (s->linkFans && isFan(d)) return &s->fans;
+    return &s->ch[d->channel > 0 && d->channel < LK_MAXCH ? d->channel : 0];
+}
+
+static int animated(const Settings *s)
+{
+    for (int i = 0; i < g_ndev; i++)
+        if (g_dev[i].leds && lkFxAnimated(lightFor(s, &g_dev[i])->fx)) return 1;
+    return 0;
+}
+
+static void mixc(unsigned a, unsigned b, float f, float m, BYTE *out)
+{
+    for (int k = 0; k < 3; k++) {
+        int sh = 16 - 8 * k;
+        float ca = (float)((a >> sh) & 0xFF), cb = (float)((b >> sh) & 0xFF);
+        float v = (ca + (cb - ca) * f) * m;
+        out[k] = (BYTE)(v < 0 ? 0 : v > 255 ? 255 : v);
+    }
+}
+
+static float frac(double v) { return (float)(v - floor(v)); }
+
+/* speed 0..100 -> multiplier 0.33x .. 3x, 50 = 1x */
+static float speedK(int sp)
+{
+    if (sp > 100) sp = 100;
+    return 0.33f * powf(9.0f, sp / 100.0f);
+}
+
+static float smoothstep(float x) { return x * x * (3 - 2 * x); }
+
+/* a colour from the light's palette; cyclic palettes loop back to the first stop */
+static void palAt(const Light *L, float f, int cyclic, float m, BYTE *c)
+{
+    unsigned st[4];
+    int pal = L->palette ? L->palette : lkFxDefaultPalette(L->fx);
+    int n = lkPalStops(pal, L, st);
+    if (n == 0) {                                      /* full spectrum */
+        hsv(cyclic ? frac(f) : (f < 0 ? 0 : f > 1 ? 1 : f) * 0.83f, c);
+        c[0] = (BYTE)(c[0] * m); c[1] = (BYTE)(c[1] * m); c[2] = (BYTE)(c[2] * m);
+        return;
+    }
+    if (cyclic) {
+        float u = frac(f) * n;
+        int i = (int)u;
+        if (i >= n) i = n - 1;
+        mixc(st[i], st[(i + 1) % n], smoothstep(u - i), m, c);
+    } else {
+        if (f < 0) f = 0;
+        if (f > 1) f = 1;
+        float u = f * (n - 1);
+        int i = (int)u;
+        if (i >= n - 1) { mixc(st[n - 1], st[n - 1], 0, m, c); return; }
+        mixc(st[i], st[i + 1], u - i, m, c);
+    }
+}
+
+static int buildColors(const Settings *s, double t, BYTE *out)
+{
+    int n = 0;
+    for (int i = 0; i < g_ndev; i++) {
+        const LkDev *d = &g_dev[i];
+        const Light *L = lightFor(s, d);
+        int nl = d->leds ? d->leds : 1;
+        float br = L->bright / 100.0f, K = speedK(L->speed);
+        double tk = t * K;                             /* time, scaled by the speed slider */
+        unsigned fg = L->color, bg = L->color2;
+        for (int k = 0; k < d->leds; k++, n += 3) {
+            BYTE c[3] = { 0, 0, 0 };
+            switch (L->fx) {
+            case FX_STATIC: mixc(fg, fg, 0, br, c); break;
+            case FX_BREATHE: {                         /* background <-> colour */
+                float m = 0.5f - 0.5f * cosf((float)(tk * 6.2831853 / 4.0));
+                mixc(bg, fg, m, br, c);
+                break;
+            }
+            case FX_SPINNER: {                         /* a lit arc with a fading tail over the background */
+                float head = frac(tk / 1.8) * nl, dist = head - k;
+                if (dist < 0) dist += nl;
+                float m = 1.0f - dist / (nl * 0.45f);
+                mixc(bg, fg, m > 0 ? m * m : 0, br, c);
+                break;
+            }
+            case FX_GRADIENT: {
+                float f = 0.5f - 0.5f * cosf(6.2831853f * (frac((double)k / nl + tk / 6.0)));
+                mixc(fg, bg, f, br, c);
+                break;
+            }
+            case FX_FADE: {
+                float f = 0.5f - 0.5f * cosf((float)(tk * 6.2831853 / 4.0));
+                mixc(fg, bg, f, br, c);
+                break;
+            }
+            case FX_RAINBOW: palAt(L, (float)(tk / 9.0), 1, br, c); break;
+            case FX_WAVE: palAt(L, (float)(tk / 9.0) + (float)k / nl, 1, br, c); break;
+            case FX_TWINKLE: {                         /* LEDs flash at their own rhythm over the background */
+                unsigned hsh = (unsigned)(d->channel * 7919 + k * 104729);
+                hsh ^= hsh >> 13; hsh *= 0x5bd1e995u; hsh ^= hsh >> 15;
+                float ph = (hsh & 0xFFFF) / 65536.0f, rate = 1.1f * (0.6f + ((hsh >> 16) & 0xFF) / 255.0f);
+                float w = sinf(6.2831853f * frac(tk * rate + ph));
+                float m = 0.12f + 0.88f * (w > 0 ? powf(w, 12) : 0);
+                mixc(bg, fg, m, br, c);
+                break;
+            }
+            case FX_TEMP: {                            /* cold end of the palette at 25 C, hot end at 50 C */
+                float f = isnan(g_liqForFx) ? 0.5f : (g_liqForFx - 25.0f) / 25.0f;
+                palAt(L, f, 0, br, c);
+                break;
+            }
+            case FX_FIRE: {                            /* flickering embers along the palette */
+                float ph = (float)(d->channel * 1.7 + k * 2.39);
+                float tt = (float)tk;
+                float nz = 0.5f + 0.25f * sinf(tt * 6.1f + ph) + 0.15f * sinf(tt * 13.7f + ph * 2.3f) + 0.10f * sinf(tt * 23.3f + ph * 0.7f);
+                if (nz < 0) nz = 0;
+                if (nz > 1) nz = 1;
+                palAt(L, nz, 0, br * (0.35f + 0.65f * nz), c);
+                break;
+            }
+            case FX_AURORA: {                          /* slow curtains flowing through the palette */
+                float u = (float)(tk / 9.0) + (float)k / nl * 0.6f + d->channel * 0.13f;
+                float m = 0.45f + 0.55f * (0.5f + 0.5f * sinf(6.2831853f * (u * 1.7f + 0.3f)));
+                palAt(L, u, 1, br * m, c);
+                break;
+            }
+            case FX_PULSE: {                           /* heartbeat: two quick beats, then rest */
+                float p = frac(tk / 1.15);
+                float a = expf(-p * 18.0f), b = p > 0.22f ? expf(-(p - 0.22f) * 16.0f) * 0.75f : 0;
+                mixc(bg, fg, a > b ? a : b, br, c);
+                break;
+            }
+            case FX_POLICE: {                          /* halves flash in turn, three blinks each */
+                float p = frac(tk / 1.0);
+                int half = k < nl / 2, firstHalf = p < 0.5f;
+                float q = frac(p * 6.0);
+                float m = (half == firstHalf && q < 0.55f) ? 1.0f : 0.0f;
+                unsigned col = half ? fg : bg;
+                mixc(col, col, 0, br * m, c);
+                break;
+            }
+            case FX_RADAR: {                           /* a sweep going round clockwise; what it passed fades slowly */
+                /* every ring uses the same clock, so the pump and the fans sweep together */
+                float head = frac(tk / 2.4) * nl;
+                float dist = head - k;                 /* how far behind the sweep this LED is, in LEDs */
+                if (dist < 0) dist += nl;
+                float d = dist / nl;                   /* 0 = just lit, 1 = about to be lit again */
+                float m = dist < 1.0f ? 1.0f : 0.10f + 0.80f * powf(1.0f - d, 2.2f);
+                mixc(bg, fg, m, br, c);
+                break;
+            }
+            case FX_STROBE: mixc(bg, fg, frac(tk / 0.5) < 0.12f ? 1.0f : 0.0f, br, c); break;
+            default: break;
+            }
+            out[n] = c[0]; out[n + 1] = c[1]; out[n + 2] = c[2];
+        }
+    }
+    return n;
+}
+
+/* ------------------------------------------------------------------ iCUE detection */
+static int icueRunning(void)
+{
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return 0;
+    PROCESSENTRY32W pe = { sizeof pe };
+    int found = 0;
+    for (BOOL ok = Process32FirstW(snap, &pe); ok && !found; ok = Process32NextW(snap, &pe))
+        if (!lstrcmpiW(pe.szExeFile, L"iCUE.exe") || !lstrcmpiW(pe.szExeFile, L"iCUEDevicePluginHost.exe")) found = 1;
+    CloseHandle(snap);
+    return found;
+}
+
+/* ------------------------------------------------------------------ CPU temperature (LibreHardwareMonitor) */
+static float findSensor(const char *js, const char *name)
+{
+    char pat[64];
+    wsprintfA(pat, "\"%s\"", name);
+    const char *p = strstr(js, pat);
+    if (!p) return NAN;
+    const char *next = strstr(p + 1, "\"Text\"");
+    const char *rv = strstr(p, "\"RawValue\"");
+    if (!rv || (next && rv > next)) return NAN;
+    rv = strchr(rv + 10, ':');
+    if (!rv) return NAN;
+    rv++;
+    while (*rv == ' ' || *rv == '"') rv++;
+    char nb[24];
+    int k = 0;
+    while (k < 23 && ((*rv >= '0' && *rv <= '9') || *rv == '.' || *rv == ',' || *rv == '-')) nb[k++] = *rv == ',' ? '.' : *rv, rv++;
+    nb[k] = 0;
+    char *end;
+    float v = strtof(nb, &end);
+    return end != nb && v > 0 && v < 130 ? v : NAN;
+}
+
+/* Direct CPU temperature via the PawnIO driver (the one LibreHardwareMonitor
+ * installs) and its signed AMDFamily17 module, embedded as resource 2. Reads
+ * THM_TCON_CUR_TMP over SMN, exactly like LibreHardwareMonitor. Needs admin. */
+#define PIO_DEVTYPE   (41394u << 16)
+#define PIO_LOAD      (PIO_DEVTYPE | (0x821u << 2))
+#define PIO_EXECUTE   (PIO_DEVTYPE | (0x841u << 2))
+
+static HANDLE g_pio = INVALID_HANDLE_VALUE, g_pciMutex;
+
+static int pioOpen(void)
+{
+    HRSRC r = FindResourceW(NULL, MAKEINTRESOURCEW(2), (LPCWSTR)RT_RCDATA);
+    HGLOBAL g = r ? LoadResource(NULL, r) : NULL;
+    const void *bin = g ? LockResource(g) : NULL;
+    DWORD sz = r ? SizeofResource(NULL, r) : 0, ret = 0;
+    if (!bin || !sz) return 0;
+    HANDLE h = CreateFileW(L"\\\\?\\GLOBALROOT\\Device\\PawnIO", GENERIC_READ | GENERIC_WRITE,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    if (!DeviceIoControl(h, PIO_LOAD, (void *)bin, sz, NULL, 0, &ret, NULL)) { CloseHandle(h); return 0; }
+    g_pio = h;
+    if (!g_pciMutex) g_pciMutex = CreateMutexW(NULL, FALSE, L"Global\\Access_PCI");
+    return 1;
+}
+
+static int pioReadSmn(unsigned addr, unsigned *val)
+{
+    BYTE in[32 + 8];
+    unsigned long long out = 0, a = addr;
+    DWORD ret = 0;
+    memset(in, 0, sizeof in);
+    memcpy(in, "ioctl_read_smn", 14);
+    memcpy(in + 32, &a, 8);
+    DWORD w = g_pciMutex ? WaitForSingleObject(g_pciMutex, 20) : WAIT_OBJECT_0;
+    if (w != WAIT_OBJECT_0 && w != WAIT_ABANDONED) return 0;
+    BOOL ok = DeviceIoControl(g_pio, PIO_EXECUTE, in, sizeof in, &out, sizeof out, &ret, NULL);
+    if (g_pciMutex) ReleaseMutex(g_pciMutex);
+    if (!ok || ret < 8) return 0;
+    *val = (unsigned)out;
+    return 1;
+}
+
+static float pioCpuTemp(void)
+{
+    unsigned v;
+    if (g_pio == INVALID_HANDLE_VALUE || !pioReadSmn(0x00059800, &v)) return NAN;
+    int off49 = (v & 0x80000) || (v & 0x30000) == 0x30000;
+    float t = (v >> 21) * 0.125f;
+    if (off49) t -= 49.0f;
+    return t > 0 && t < 125 ? t : NAN;
+}
+
+static DWORD WINAPI cpuWorker(LPVOID unused)
+{
+    (void)unused;
+    HINTERNET ses = NULL;
+    char *buf = NULL;
+    int cap = 0;
+    ULONGLONG nextPio = GetTickCount64();
+    while (WaitForSingleObject(g_stop, 1000) == WAIT_TIMEOUT) {
+        float t = NAN;
+        int src = CPU_NONE;
+        if (g_pio == INVALID_HANDLE_VALUE && GetTickCount64() >= nextPio) {
+            nextPio = GetTickCount64() + 30000;
+            pioOpen();
+        }
+        if (g_pio != INVALID_HANDLE_VALUE) {
+            t = pioCpuTemp();
+            if (!isnan(t)) src = CPU_PAWNIO;
+        }
+        if (isnan(t)) {                                /* fall back to LibreHardwareMonitor's web server */
+            if (!ses) {
+                ses = WinHttpOpen(L"TitanControl/1.0", WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+                if (ses) WinHttpSetTimeouts(ses, 500, 500, 500, 1000);
+            }
+            HINTERNET con = ses ? WinHttpConnect(ses, L"127.0.0.1", 8085, 0) : NULL;
+            HINTERNET req = con ? WinHttpOpenRequest(con, L"GET", L"/data.json", NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0) : NULL;
+            if (req && WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+                WinHttpReceiveResponse(req, NULL)) {
+                int n = 0;
+                for (;;) {
+                    DWORD avail = 0, got = 0;
+                    if (!WinHttpQueryDataAvailable(req, &avail) || !avail) break;
+                    if (n + (int)avail + 1 > cap) {
+                        int nc = (n + (int)avail + 1) * 2;
+                        char *nb = realloc(buf, nc);
+                        if (!nb) break;
+                        buf = nb; cap = nc;
+                    }
+                    if (!WinHttpReadData(req, buf + n, avail, &got) || !got) break;
+                    n += (int)got;
+                    if (n > 8 * 1024 * 1024) break;
+                }
+                if (n > 2) {
+                    buf[n] = 0;
+                    t = findSensor(buf, "Core (Tctl/Tdie)");
+                    if (isnan(t)) t = findSensor(buf, "CPU Package");
+                    if (isnan(t)) t = findSensor(buf, "Core (Tctl)");
+                    if (!isnan(t)) src = CPU_LHM;
+                }
+            }
+            if (req) WinHttpCloseHandle(req);
+            if (con) WinHttpCloseHandle(con);
+        }
+        EnterCriticalSection(&g_cs);
+        g_cpuTemp = t;
+        g_cpuSrc = src;
+        g_cpuTime = GetTickCount64();
+        LeaveCriticalSection(&g_cs);
+    }
+    free(buf);
+    if (ses) WinHttpCloseHandle(ses);
+    if (g_pio != INVALID_HANDLE_VALUE) CloseHandle(g_pio);
+    return 0;
+}
+
+/* ------------------------------------------------------------------ control thread */
+static volatile LONG g_fanMan = -1;            /* Fans tab: the radiator fans run at least this (-1 = off) */
+#define FAN_MANUAL_LIMIT 50.0f                 /* liquid at/above this: the override ends, the curve has it alone */
+
+void lkSetFanManual(int pct)
+{
+    if (pct > 100) pct = 100;
+    InterlockedExchange(&g_fanMan, pct < 0 ? -1 : pct);
+}
+
+static void publish(int state)
+{
+    EnterCriticalSection(&g_cs);
+    g_st.state = state;
+    lstrcpyW(g_st.fw, g_fw);
+    lstrcpyW(g_st.aioName, g_aio);
+    g_st.ndev = state == LK_OK ? g_ndev : 0;
+    memcpy(g_st.dev, g_dev, sizeof g_dev);
+    g_st.cpu = GetTickCount64() - g_cpuTime <= 3000 ? g_cpuTemp : NAN;
+    g_st.cpuSrc = g_cpuSrc;
+    LeaveCriticalSection(&g_cs);
+    if (g_notify) PostMessageW(g_notify, g_msg, 0, 0);
+}
+
+/* hand the hub back to its own (hardware) mode. Tried a few times: if it is left
+ * in software mode with nobody talking to it, its watchdog runs every fan at
+ * 100% until it gives up and reverts by itself. */
+static void releaseHub(void)
+{
+    if (g_h == INVALID_HANDLE_VALUE) return;
+    for (int i = 0; i < 3; i++) if (sendModeHardware()) break;
+    hidClose();
+}
+
+static LONG WINAPI crashFilter(EXCEPTION_POINTERS *e)
+{
+    (void)e;
+    releaseHub();
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+static DWORD WINAPI worker(LPVOID unused)
+{
+    (void)unused;
+    static BYTE rgb[3 * LK_MAXLEDS];
+    Settings s;
+    int open = 0, lastIcue = 0, crit = 0;
+    ULONGLONG now0 = GetTickCount64();
+    ULONGLONG nextSensors = now0, nextIcue = now0, nextColor = now0, nextRetry = now0, icueGoneAt = 0;
+    float smooth = NAN, curFan = NAN, curPump = NAN;
+    int lastSensor = -1;
+    ULONGLONG cpuMissingSince = 0, liqMissingSince = 0;
+    LARGE_INTEGER freq, t0, now;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&t0);
+    g_ovR.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    g_ovW.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+
+    for (;;) {
+        EnterCriticalSection(&g_cs);
+        s = g_set;
+        LeaveCriticalSection(&g_cs);
+        int anim = open && animated(&s);
+        if (WaitForSingleObject(g_stop, open ? (anim ? 30 : 100) : 250) != WAIT_TIMEOUT) break;
+        ULONGLONG tick = GetTickCount64();
+
+        if (g_paused) {                               /* PC going to sleep */
+            if (open) { releaseHub(); open = 0; }
+            SetEvent(g_pausedAck);
+            continue;
+        }
+        if (g_resumeAt) {                             /* just woke up: start clean a moment later */
+            if (open) { hidClose(); open = 0; }       /* the hub was reset by the sleep */
+            nextRetry = g_resumeAt;
+            g_resumeAt = 0;
+        }
+
+        if (tick >= nextIcue) {
+            nextIcue = tick + 2000;
+            int was = lastIcue;
+            lastIcue = icueRunning();
+            if (was && !lastIcue) icueGoneAt = tick;
+        }
+        if (lastIcue) {                               /* never fight iCUE */
+            if (open) { releaseHub(); open = 0; }
+            publish(LK_ICUE);
+            continue;
+        }
+        if (!open) {
+            if (tick < nextRetry) continue;
+            if (icueGoneAt && tick - icueGoneAt < 3000) continue;   /* let iCUE let go first */
+            nextRetry = tick + 2000;
+            g_ioErr = 0;
+            if (!hidOpen()) { publish(LK_NOTFOUND); continue; }
+            if (!hubInit()) { releaseHub(); publish(LK_ERROR); continue; }
+            open = 1;
+            curFan = curPump = NAN;
+            nextSensors = tick;
+            nextColor = tick;
+            InterlockedExchange(&g_setDirty, 1);
+        }
+        g_ioErr = 0;
+
+        /* lighting: every frame when animated, else on change and once a second */
+        QueryPerformanceCounter(&now);
+        double t = (double)(now.QuadPart - t0.QuadPart) / freq.QuadPart;
+        if (anim || InterlockedExchange(&g_setDirty, 0) || tick >= nextColor) {
+            int n = buildColors(&s, t, rgb);
+            if (n) writeColor(rgb, n);
+            nextColor = tick + 1000;
+        }
+
+        /* sensors and curves once a second, or right away after a curve edit */
+        if (InterlockedExchange(&g_speedDirty, 0)) { nextSensors = tick; curFan = curPump = NAN; }
+        if (tick >= nextSensors) {
+            nextSensors = tick + 1000;
+            float liquid = NAN;
+            readSensors(&liquid);
+            g_liqForFx = liquid;
+            EnterCriticalSection(&g_cs);
+            float cpu = tick - g_cpuTime <= 3000 ? g_cpuTemp : NAN;   /* a stale reading counts as none */
+            LeaveCriticalSection(&g_cs);
+
+            const Profile *p = &s.prof[s.active < s.nprof ? s.active : 0];
+            int sensor = p->sensor ? SENS_CPU : SENS_LIQUID, fallback = 0;
+            if (sensor != lastSensor) { smooth = NAN; lastSensor = sensor; }
+            float src = sensor == SENS_CPU ? cpu : liquid;
+            if (sensor == SENS_CPU && isnan(cpu)) {
+                if (!cpuMissingSince) cpuMissingSince = tick;
+                if (tick - cpuMissingSince > 5000) fallback = 1;
+            } else cpuMissingSince = 0;
+            if (isnan(liquid)) { if (!liqMissingSince) liqMissingSince = tick; }
+            else liqMissingSince = 0;
+
+            int tf, tp;
+            if (fallback) {                            /* CPU sensor gone: safe liquid curve */
+                static const unsigned char lx[] = { 25, 30, 35, 40, 45, 50 };
+                static const unsigned char ff[] = { 35, 45, 60, 80, 100, 100 }, fp[] = { 80, 80, 90, 100, 100, 100 };
+                Curve cf, cpc;
+                lkMkCurve(&cf, 6, lx, ff);
+                lkMkCurve(&cpc, 6, lx, fp);
+                tf = lkCurve(&cf, liquid);
+                tp = lkCurve(&cpc, liquid);
+                src = liquid;
+                smooth = NAN;
+            } else {
+                if (!isnan(src)) smooth = isnan(smooth) ? src : smooth + (src - smooth) * (sensor == SENS_CPU ? 0.3f : 0.6f);
+                tf = lkCurve(&p->fan, smooth);
+                tp = p->pumpMode >= PUMP_QUIET && p->pumpMode <= PUMP_EXTREME ? LK_PUMP_FIXED[p->pumpMode]
+                                                                              : lkCurve(&p->pump, smooth);
+            }
+            if (tf < FAN_MIN) tf = FAN_MIN;
+            if (tf > 100) tf = 100;
+            if (tp < PUMP_MIN) tp = PUMP_MIN;
+            if (tp > 100) tp = 100;
+
+            /* Fans tab override: only ever faster than the curve; never in the fallback, gone above 50 C liquid */
+            int curveFan = tf;
+            {
+                LONG m = g_fanMan;
+                if (m >= 0 && (fallback || isnan(liquid) || liquid >= FAN_MANUAL_LIMIT)) { InterlockedExchange(&g_fanMan, -1); m = -1; }
+                if (m > tf) tf = (int)m;
+            }
+
+            /* safety: hot liquid (with hysteresis) or no liquid reading */
+            if (!isnan(liquid)) {
+                if (liquid >= CRIT_LIQ) crit = 1;
+                else if (liquid < (float)LK_CRIT_CLR) crit = 0;
+            }
+            if (crit) { tf = 100; tp = 100; }
+            if (isnan(liquid)) {
+                tp = 100;
+                if (liqMissingSince && tick - liqMissingSince > 5000) tf = 100;
+            }
+
+            /* ramp: up fast, down gently, so fans don't hunt */
+            if (isnan(curFan) || crit) curFan = (float)tf;
+            else if (tf > curFan) curFan = fminf((float)tf, curFan + 10);
+            else curFan = fmaxf((float)tf, curFan - 3);
+            if (isnan(curPump) || crit) curPump = (float)tp;
+            else if (tp > curPump) curPump = fminf((float)tp, curPump + 10);
+            else curPump = fmaxf((float)tp, curPump - 3);
+
+            for (int i = 0; i < g_ndev; i++)
+                g_dev[i].pct = g_dev[i].isPump ? (int)(curPump + 0.5f) : (int)(curFan + 0.5f);
+            if (!writeSpeeds()) { sendModeSoftware(); openColor(); InterlockedExchange(&g_setDirty, 1); }   /* hub dropped back to hardware mode */
+
+            EnterCriticalSection(&g_cs);
+            g_st.liquid = liquid;
+            g_st.fanPct = (int)(curFan + 0.5f);
+            g_st.pumpPct = (int)(curPump + 0.5f);
+            g_st.sensorUsed = isnan(smooth) ? src : smooth;
+            g_st.sensorFallback = fallback;
+            g_st.fanManual = (int)g_fanMan;
+            g_st.fanCurvePct = curveFan;
+            LeaveCriticalSection(&g_cs);
+            publish(LK_OK);
+        }
+        if (g_ioErr > 3) {                            /* unplugged or not answering */
+            releaseHub();
+            open = 0;
+            nextRetry = tick + 2000;
+            publish(LK_SEARCHING);
+        }
+    }
+    if (open) releaseHub();                           /* straight back to the hub's own settings: no 100% spike */
+    return 0;
+}
+
+/* ------------------------------------------------------------------ API */
+void lkStart(HWND notify, UINT msg)
+{
+    InitializeCriticalSection(&g_cs);
+    g_notify = notify;
+    g_msg = msg;
+    g_st.liquid = g_st.cpu = g_st.sensorUsed = NAN;
+    g_st.fanManual = -1;
+    g_stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+    g_pausedAck = CreateEventW(NULL, TRUE, FALSE, NULL);
+    SetUnhandledExceptionFilter(crashFilter);
+    g_thread = CreateThread(NULL, 0, worker, NULL, 0, NULL);
+    g_cpuThread = CreateThread(NULL, 0, cpuWorker, NULL, 0, NULL);
+}
+
+void lkSetSettings(const Settings *s)
+{
+    if (!g_stop) { g_set = *s; return; }
+    EnterCriticalSection(&g_cs);
+    /* only a curve change restarts the speed ramp, not a colour change */
+    int curves = s->active != g_set.active || s->nprof != g_set.nprof ||
+                 (s->active < LK_MAXPROF && memcmp(&s->prof[s->active], &g_set.prof[s->active], sizeof(Profile)));
+    g_set = *s;
+    LeaveCriticalSection(&g_cs);
+    InterlockedExchange(&g_setDirty, 1);
+    if (curves) InterlockedExchange(&g_speedDirty, 1);
+}
+
+void lkSuspend(void)
+{
+    if (!g_stop) return;
+    ResetEvent(g_pausedAck);
+    InterlockedExchange(&g_paused, 1);
+    WaitForSingleObject(g_pausedAck, 3000);
+}
+
+void lkResume(void)
+{
+    if (!g_stop) return;
+    g_resumeAt = GetTickCount64() + 3000;
+    InterlockedExchange(&g_paused, 0);
+}
+
+void lkGetStatus(LkStatus *st)
+{
+    EnterCriticalSection(&g_cs);
+    *st = g_st;
+    LeaveCriticalSection(&g_cs);
+}
+
+void lkStop(void)
+{
+    if (!g_stop) return;
+    SetEvent(g_stop);
+    if (g_thread) { WaitForSingleObject(g_thread, 5000); CloseHandle(g_thread); g_thread = NULL; }
+    if (g_cpuThread) { WaitForSingleObject(g_cpuThread, 2500); CloseHandle(g_cpuThread); g_cpuThread = NULL; }
+}
