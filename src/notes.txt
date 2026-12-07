@@ -234,3 +234,5 @@ v2.9.38: GPU card RGB removed from Panel entirely (no LED writes to the card at 
 v2.9.39: GPU card RGB back as in 2.9.37 (the card itself had hung: Gigabyte Control Center did not work either until a restart).
   Nothing is sent to the card until a choice is made in Card LEDs. Close GCC first, two programs on the same controller fight.
 v2.9.40: GPU card RGB removed again for good (it did not work after the restart either). Tuning at the top of the GPU tab.
+v2.9.41: GPU RGB is back on the GPU tab (Leave / Off / Color), usable before the card answers. A colour is static
+  mode 0x01 on register 0x12 to zones 0..5; off is mode 0x00. Long writes use only the large-payload call at 0xEA.

@@ -1,5 +1,5 @@
 Build (from Linux or Windows, with Zig 0.11+ as the C compiler; mingw-w64 gcc works the same way):
-  zig cc -target x86_64-windows-gnu -Os -s -municode -Ishim -Wl,--subsystem,windows main.c link.c tunecheck.c tunecpu.c tunegpu.c adlod8.c gputune.c fans.c osd.c update.c adlx/ADLXHelper/Windows/C/ADLXHelper.c adlx/Platform/Windows/WinAPIs.c app.rc -o Panel.exe \
+  zig cc -target x86_64-windows-gnu -Os -s -municode -Ishim -Wl,--subsystem,windows main.c link.c tunecheck.c tunecpu.c tunegpu.c adlod8.c gputune.c fans.c osd.c update.c gpurgb.c adlx/ADLXHelper/Windows/C/ADLXHelper.c adlx/Platform/Windows/WinAPIs.c app.rc -o Panel.exe \
       -lgdiplus -ldwmapi -lwinhttp -lsetupapi -lhid -luser32 -lgdi32 -lshell32 -ladvapi32 -lcomdlg32 -lole32
 art/app.ico is the window/tray/exe icon and art/panel_wordmark.png (resource 4) is the header wordmark; both come from
 /workspace/aiocontrol-icon/. art/fonts/Manrope-{Regular,Medium,SemiBold,Bold}.ttf are resources 5-8 (SIL OFL, from /workspace/aiocontrol-icon/fonts/;
