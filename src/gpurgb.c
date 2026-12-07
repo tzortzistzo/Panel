@@ -1,18 +1,19 @@
 /* gpurgb.c - the LEDs of Gigabyte Radeon RX 9070 / 9060 cards.
  *
- * Protocol from OpenRGB (Controllers/GigabyteRGBFusion2BlackwellGPUController, GPL-2.0-or-later; protocol facts only):
- *   controller at I2C address 0x75, AMD's OEM I2C line 1, 64-byte block writes through ADL2_Display_WriteAndReadI2C.
- *   probe:  write 10 01 00..00, read 4 bytes: 01 0x 01 xx (RX 9070 XT GAMING OC answers 01 02 01 00)
- *   mode:   12 01 MODE SPEED BRIGHT R G B 00 ZONE N 00 [R G B]xN   (MODE 01 static; BRIGHT 1..10; SPEED 1..6)
- *   On the RX 9070 XT GAMING OC mode 00 shows a light yellow, and static without a colour list shows black, so Panel
- *   sends static with the colour both at byte 5 and as a one-colour list; Off = static black.
- *   save:   13 01 00..00 (stores the current lighting in the card, so it starts that way)
- * The "gaming" cards take zones 0..5 (OpenRGB sends all six, as Gigabyte Control Center does); the RX 9070 XT
- * GAMING OC only reacts to zone 2 for effects, so zone 2 is written first. Register 0x12 takes at most ~9 writes a
- * second, so the writes are spaced 120 ms apart.
+ * Protocol facts from OpenRGB (Controllers/GigabyteRGBFusion2BlackwellGPUController, GPL-2.0-or-later):
+ *   controller at I2C 0x75, AMD OEM line 1. The RX 9070 XT GAMING OC answers the probe
+ *   (write 10 01 .., read 4) with 01 02 01 00.
+ *   A colour is static: register 0x12, mode 0x01, speed 0x03, brightness 0x0A, RGB at bytes 5-7,
+ *   zone at byte 9, sent to hardware zones 0..5 (gaming layout: the fans and the side).
+ *   Off is mode 0x00 on that same register. A black colour is not off, and direct mode (register 0x16,
+ *   zone 2 only) lights one region and leaves the other on the stored colour.
+ *   Save is one packet 13 01 .. after that static write has settled.
+ *   Register 0x12 accepts about 9 writes a second, so the zone writes are 150 ms apart.
  *
- * Earlier versions of Panel talked to 0x71/0x73 with the older RGB Fusion 2 protocol and the colour never changed;
- * this is the controller the RX 9070 family actually has. */
+ * ADL2_Display_WriteAndReadI2C carries at most 12 bytes. Every 64-byte packet goes through
+ * ADL2_Display_WriteAndReadI2CLargePayload with the address shifted to 0xEA. A failed long write is not
+ * handed to the 12-byte call: that call delivered a cut packet (yellow, green, or a washed-out colour).
+ * Address 0x73 is not this card's controller and is not written. */
 #include "gpurgb.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -48,10 +49,11 @@ static void *__stdcall adlAlloc(int n) { return malloc((size_t)n); }
 static CRITICAL_SECTION g_cs;
 static HANDLE g_ev, g_thread;
 static GrView g_v;
-static int g_on = -1, g_toCard, g_order, g_inv, g_proto;   /* proto: 0 Blackwell 64-byte (12 01..), 1 RGB Fusion 2 8-byte (88/40/B0/B1) */      /* order: 0 RGB 1 RBG 2 GRB 3 GBR 4 BRG 5 BGR; inv: 255 - value */                     /* what is asked for; -1 = nothing yet */
+static int g_on = -1, g_toCard;                      /* g_on: -1 = nothing asked yet (Leave), 0 = off, 1 = colour */
 static unsigned g_rgb;
 static LONG g_gen;
-static volatile LONG g_saveReq;                       /* "Save to card": store the current lighting in the card */
+static volatile LONG g_saveReq;                       /* "Save to card": store the current lighting after it has settled */
+static volatile LONG g_saveCancel;                    /* Leave: drop a save that has not been sent yet */
 static void *g_ctx;
 static FnI2C pI2C;
 static FnI2CLarge pI2CLarge;                         /* writes over 12 bytes (ADL_DL_I2C_MAXWRITEDATASIZE) */
@@ -66,26 +68,23 @@ static wchar_t g_pnp[96];
 
 static int i2c(int action, unsigned char *buf, int n)
 {
-    /* ADL_Display_WriteAndReadI2C carries at most 12 bytes per write (ADL_DL_I2C_MAXWRITEDATASIZE): a 64-byte packet
-     * arrived cut short, which is why the card showed yellow / green instead of the colour. Longer writes go through
-     * ADL2_Display_WriteAndReadI2CLargePayload when the driver has it. */
-    if (action == 2 && n > 12 && pI2CLarge) {
+    /* ADL_Display_WriteAndReadI2C carries at most 12 bytes (ADL_DL_I2C_MAXWRITEDATASIZE). A 64-byte packet
+     * sent through it arrived cut short, and the card showed yellow, green, or a washed-out colour. Long
+     * writes go only through ADL2_Display_WriteAndReadI2CLargePayload. A failure stays a failure. */
+    if (n > 12) {
+        if (action != 2 || !pI2CLarge) { g_large = 0; return g_lastRc = -1; }
         AdlI2CLarge L;
         memset(&L, 0, sizeof L);
         L.iSize = sizeof L;
         L.iLine = GR_LINE;
-        L.iAddress = GR_ADDR << 1;                 /* shifted, like ADLI2C: measured in 2.9.31, 0x75 returns -1 and 0xEA
-                                                     * reads back 01 02 01 00 (the SDK comment saying "7-bit" is wrong);
-                                                     * was: ADLI2CLargePayload takes "the 7-bit address", ADLI2C
-                                                     * takes it "shifted one bit to the left" (adl_structures.h). Up to
-                                                     * 2.9.25 this sent 0xEA, i.e. to no device, and still returned 0 */
+        L.iAddress = GR_ADDR << 1;                 /* shifted: measured, 0x75 returns -1 and 0xEA reads 01 02 01 00.
+                                                     * The SDK comment that this field is the 7-bit address is wrong. */
         L.iAction = action;
         L.iSpeed = 100;
         L.iDataSize = n;
         L.pcData = (char *)buf;
-        g_lastRc = pI2CLarge(g_ctx, g_idx, &L);
         g_large = 1;
-        if (g_lastRc == 0) return 0;
+        return g_lastRc = pI2CLarge(g_ctx, g_idx, &L);
     }
     g_large = 0;
     AdlI2C q;
@@ -139,7 +138,6 @@ static int read4at(int addr, unsigned char *p)
     q.iDataSize = 4; q.pcData = (char *)p;
     return pI2C(g_ctx, g_idx, &q);
 }
-static int short8(unsigned char *p);
 /* 0: not this time (retry), 1: found, -1: not here (stop) */
 static int find(void)
 {
@@ -223,79 +221,35 @@ static int find(void)
     return 0;
 }
 
-static int writeMode(int on, unsigned rgb, int order, int inv)
+/* One colour, or off, on every hardware zone. 150 ms apart stays under the ~9 writes/second this register accepts.
+ * A newer choice waits until these six packets have finished; the caller then sends only that latest choice.
+ * Returns 1 when all six were accepted. Stops at the first failure so a cut packet is never substituted. */
+static int writeLighting(int on, unsigned rgb)
 {
-    /* live colour as Ken Sanislo found on this card (OpenRGB MR !3011): direct mode (register 0x16, mode 00) to zone 2
-     * only shows the colour cleanly; writing six zones flickers. 64 bytes through the large-payload call (0xEA). */
-    unsigned c[3] = { on ? (rgb >> 16) & 0xFF : 0, on ? (rgb >> 8) & 0xFF : 0, on ? rgb & 0xFF : 0 };
-    static const unsigned char perm[6][3] = { { 0, 1, 2 }, { 0, 2, 1 }, { 1, 0, 2 }, { 1, 2, 0 }, { 2, 0, 1 }, { 2, 1, 0 } };
-    unsigned char o3[3];
-    for (int i = 0; i < 3; i++) { unsigned v = c[perm[order][i]]; o3[i] = (unsigned char)(inv ? 255 - v : v); }
-    unsigned char p[64] = { 0 };
-    p[0] = 0x16; p[1] = 0x01; p[2] = 0x00; p[3] = 0x03; p[4] = 0x0A;
-    p[5] = o3[0]; p[6] = o3[1]; p[7] = o3[2];
-    p[9] = 0x02;
-    return i2c(2, p, 64) == 0;
-}
-
-/* before "Save": the same colour as static (0x12, mode 01) to every zone 0..5, so all stored zones hold it */
-static void writeStaticAll(int on, unsigned rgb)
-{
+    unsigned char r = 0, g = 0, b = 0, mode = 0x00;
+    if (on) {
+        mode = 0x01;
+        r = (unsigned char)((rgb >> 16) & 0xFF);
+        g = (unsigned char)((rgb >> 8) & 0xFF);
+        b = (unsigned char)(rgb & 0xFF);
+    }
     for (int z = 0; z < 6; z++) {
         unsigned char p[64] = { 0 };
-        p[0] = 0x12; p[1] = 0x01; p[2] = 0x01; p[3] = 0x03; p[4] = 0x0A;
-        p[5] = on ? (unsigned char)(rgb >> 16) : 0; p[6] = on ? (unsigned char)(rgb >> 8) : 0; p[7] = on ? (unsigned char)rgb : 0;
-        p[9] = (unsigned char)z;
-        i2c(2, p, 64);
-        Sleep(120);
+        p[0] = 0x12; p[1] = 0x01; p[2] = mode; p[3] = 0x03; p[4] = 0x0A;
+        p[5] = r; p[6] = g; p[7] = b; p[9] = (unsigned char)z;
+        if (i2c(2, p, 64) != 0) return 0;
+        Sleep(150);
     }
+    return 1;
 }
 
-/* Calibration: one raw colour (no order / inversion), written to all zones and then stored with 13 01 straight away,
- * because the card seems to show a new colour only when it is stored. Five steps; the user reports what each looks like. */
-static const unsigned kCal[GR_NCAL] = { 0xFF0000, 0x00FF00, 0x0000FF, 0x000000, 0xFFFFFF };
-static volatile LONG g_cal = -1;
-unsigned grCalColor(int i) { return i >= 0 && i < GR_NCAL ? kCal[i] : 0; }
-void grZoneTest(int zone)
+static void fail(const wchar_t *what)
 {
-    if (!g_ev || zone < 0 || zone > 5) return;
-    InterlockedExchange(&g_cal, 100 + zone);
-    SetEvent(g_ev);
-}
-void grCalibrate(int i)
-{
-    if (!g_ev || i < 0 || i >= GR_NCAL) return;
-    InterlockedExchange(&g_cal, i);
-    SetEvent(g_ev);
-}
-static void writeZoneTest(int zone)
-{
-    /* one direct (0x16) pure red packet to a single zone, nothing stored: which part of the card turns red */
-    unsigned char p[64] = { 0 };
-    p[0] = 0x16; p[1] = 0x01; p[2] = 0x00; p[3] = 0x03; p[4] = 0x0A; p[5] = 0xFF; p[9] = (unsigned char)zone;
-    i2c(2, p, 64);
-}
-static void writeCal(unsigned rgb)
-{
-    unsigned char w[64] = { 0x10, 0x01 }, rd[4];
-    i2c(2, w, 64); Sleep(20); i2c(1, rd, 4); Sleep(20);
-    static const unsigned char zones[6] = { 2, 0, 1, 3, 4, 5 };
-    for (int k = 0; k < 6; k++) {
-        unsigned char p[64] = { 0 };
-        p[0] = 0x12; p[1] = 0x01; p[2] = 0x01; p[3] = 0x03; p[4] = 0x0A;
-        p[5] = (unsigned char)(rgb >> 16); p[6] = (unsigned char)(rgb >> 8); p[7] = (unsigned char)rgb;
-        p[9] = zones[k];
-        i2c(2, p, 64);
-        Sleep(120);
-    }
-    Sleep(300);
-    unsigned char sv[64] = { 0x13, 0x01 };
-    i2c(2, sv, 64);
+    wchar_t why[120];
+    swprintf(why, 120, L"%ls (rc %d)", what, g_lastRc);
+    setView(GR_ERROR, why);
 }
 
-static int short8(unsigned char *p);
-static int writeOld(int on, unsigned char r, unsigned char g, unsigned char b);
-static void writeStaticAll(int on, unsigned rgb);
 static DWORD WINAPI worker(LPVOID unused)
 {
     (void)unused;
@@ -304,45 +258,42 @@ static DWORD WINAPI worker(LPVOID unused)
     if (f != 1) return 0;
     LONG done = 0;
     ULONGLONG wroteAt = 0;
-    int saveDue = 0;
+    int saveDue = 0, retry = 0;
     for (;;) {
-        DWORD wait = saveDue ? 500 : INFINITE;
-        WaitForSingleObject(g_ev, wait);
+        WaitForSingleObject(g_ev, (saveDue || retry) ? 500 : INFINITE);
+        if (InterlockedExchange(&g_saveReq, 0)) saveDue = 1;
+        if (InterlockedExchange(&g_saveCancel, 0)) saveDue = 0;   /* Leave wins over a save not sent yet */
         EnterCriticalSection(&g_cs);
         LONG gen = g_gen;
-        int on = g_on, toCard = g_toCard, order = g_order, inv = g_inv, proto = g_proto;
+        int on = g_on;
         unsigned rgb = g_rgb;
+        (void)g_toCard;                              /* stored only by grSaveToCard, after the colour has settled */
         LeaveCriticalSection(&g_cs);
-        LONG cal = InterlockedExchange(&g_cal, -1);
-        if (cal >= 100) { writeZoneTest((int)cal - 100); continue; }
-        if (cal >= 0) { writeCal(kCal[cal]); continue; }
+        retry = 0;
         if (gen != done && on >= 0) {
-            int okw;
-            if (proto == 2) { writeStaticAll(on, rgb); okw = 1; }
-            else if (proto) {
-                unsigned v = on ? rgb : 0;
-                unsigned char r = (unsigned char)(v >> 16), g = (unsigned char)(v >> 8), b = (unsigned char)v;
-                if (inv) { r = 255 - r; g = 255 - g; b = 255 - b; }
-                okw = writeOld(on, r, g, b);
-            } else okw = writeMode(on, rgb, order, inv);
-            if (okw) setView(GR_OK, NULL);
-            else { wchar_t why[120]; swprintf(why, 120, L"writing to the card failed (rc %d)", g_lastRc); setView(GR_ERROR, why); }
-            done = gen;
-            wroteAt = GetTickCount64();
-            saveDue = 0;
-            (void)toCard;                            /* never stored by itself: only "Save to card" does (see grSaveToCard) */
+            if (writeLighting(on, rgb)) {
+                setView(GR_OK, NULL);
+                done = gen;
+                wroteAt = GetTickCount64();
+            } else {
+                fail(L"writing to the card failed");
+                retry = 1;                           /* same choice again; a newer one is picked up because done stays behind */
+            }
         }
-        if (InterlockedExchange(&g_saveReq, 0)) { saveDue = 1; wroteAt = 0; }   /* only when asked for */
-        if (saveDue && GetTickCount64() - wroteAt >= 3000) {
-            if (g_proto == 1) { unsigned char a[8] = { 0xAA }; short8(a); saveDue = 0; continue; }
-            EnterCriticalSection(&g_cs);
-            int son = g_on; unsigned srgb = g_rgb;
-            LeaveCriticalSection(&g_cs);
-            writeStaticAll(son, srgb);
-            Sleep(200);
-            unsigned char p[64] = { 0x13, 0x01 };
-            i2c(2, p, 64);
+        if (retry || !saveDue || done != gen || on < 0 || !wroteAt || GetTickCount64() - wroteAt < 3000)
+            continue;
+        EnterCriticalSection(&g_cs);
+        int same = g_gen == gen && g_on == on && g_rgb == rgb;
+        LeaveCriticalSection(&g_cs);
+        if (!same) continue;                         /* a newer colour is waiting; store only after that one has settled */
+        if (InterlockedExchange(&g_saveCancel, 0)) { saveDue = 0; continue; }
+        unsigned char sv[64] = { 0x13, 0x01 };
+        if (i2c(2, sv, 64) != 0) {
+            fail(L"saving to the card failed");
+            wroteAt = GetTickCount64();             /* the colour is already on the card; try storing it again in 3 s */
+        } else {
             saveDue = 0;
+            setView(GR_OK, NULL);
         }
     }
 }
@@ -354,52 +305,6 @@ void grStart(void)
     g_v.state = GR_SEARCHING;
     g_thread = CreateThread(NULL, 0, worker, NULL, 0, NULL);
     if (g_thread) SetThreadPriority(g_thread, THREAD_PRIORITY_BELOW_NORMAL);
-}
-
-void grSetProto(int p)
-{
-    if (!g_ev) return;
-    EnterCriticalSection(&g_cs);
-    g_proto = p >= 0 && p <= 2 ? p : 0;
-    g_gen++;
-    LeaveCriticalSection(&g_cs);
-    SetEvent(g_ev);
-}
-
-/* the older RGB Fusion 2 GPU protocol (OpenRGB GigabyteRGBFusion2GPUController): 8-byte writes, which fit ADL's
- * 12-byte write limit through the plain call. Per zone 0..3: 88 MODE SPEED BRIGHT FLAG ZONE+1 00 00, then the colour:
- * zones 0/1 "B0 MODE R G B R G B", zone 2 "B1 MODE R G B", zone 3 "40 R G B ZONE+1". Store: AA 00.. */
-static int short8(unsigned char *p) { return short8at(GR_ADDR_OLD, p); }
-static int writeOld(int on, unsigned char r, unsigned char g, unsigned char b)
-{
-    /* OpenRGB's RGB Fusion 2 GPU controller, as MR !2918 used it for this card at 0x73 (Windows, ADL): per zone
-     * "88 MODE SPEED BRIGHT 00 ZONE+1 00 00", then the colour: zones 0/1 "B0 MODE R G B R G B", zone 2
-     * "B1 MODE R G B 00 00 00", zone 3 "40 R G B ZONE+1 00 00 00" (silverspy18's captures: 40 CC 00 00 = red) */
-    (void)on;                                       /* off = colour 00 00 00 */
-    int bad = 0;
-    for (int z = 0; z < 4; z++) {
-        unsigned char m[8] = { 0x88, 0x01, 0x02, 0x63, 0x00, (unsigned char)(z + 1), 0, 0 };
-        if (short8(m)) bad++;
-        Sleep(40);
-        unsigned char c[8] = { 0 };
-        if (z < 2) { c[0] = 0xB0; c[1] = 0x01; c[2] = r; c[3] = g; c[4] = b; c[5] = r; c[6] = g; c[7] = b; }
-        else if (z == 2) { c[0] = 0xB1; c[1] = 0x01; c[2] = r; c[3] = g; c[4] = b; }
-        else { c[0] = 0x40; c[1] = r; c[2] = g; c[3] = b; c[4] = (unsigned char)(z + 1); }
-        if (short8(c)) bad++;
-        Sleep(40);
-    }
-    return bad < 8;
-}
-
-void grSetFormat(int order, int inv)
-{
-    if (!g_ev) return;
-    EnterCriticalSection(&g_cs);
-    g_order = order >= 0 && order < 6 ? order : 0;
-    g_inv = !!inv;
-    g_gen++;
-    LeaveCriticalSection(&g_cs);
-    SetEvent(g_ev);
 }
 
 void grSet(int on, unsigned rgb, int toCard)
@@ -417,7 +322,19 @@ void grSet(int on, unsigned rgb, int toCard)
 void grSaveToCard(void)
 {
     if (!g_ev) return;
+    InterlockedExchange(&g_saveCancel, 0);
     InterlockedExchange(&g_saveReq, 1);
+    SetEvent(g_ev);
+}
+
+void grCancelSave(void)
+{
+    if (!g_ev) return;
+    EnterCriticalSection(&g_cs);
+    g_on = -1;                                       /* drop a choice that has not been written yet */
+    LeaveCriticalSection(&g_cs);
+    InterlockedExchange(&g_saveReq, 0);
+    InterlockedExchange(&g_saveCancel, 1);
     SetEvent(g_ev);
 }
 
@@ -440,7 +357,7 @@ void grDiag(wchar_t *out, int cap)
              g_lpRcW[1], g_lpRcR[1], g_lp[1][0], g_lp[1][1], g_lp[1][2], g_lp[1][3],
              g_lpRcW[2], g_lpRcR[2], g_lp[2][0], g_lp[2][1], g_lp[2][2], g_lp[2][3],
              g_lpRcW[3], g_lpRcR[3], g_lp[3][0], g_lp[3][1], g_lp[3][2], g_lp[3][3], g_ab[0], g_ab[1], g_ab[2], g_ab[3],
-             g_ab73rc, g_ab73[0], g_ab73[1], g_ab73[2], g_ab73[3], g_proto == 1 ? L"8-byte" : g_proto == 2 ? L"static" : L"direct", g_lastRc,
+             g_ab73rc, g_ab73[0], g_ab73[1], g_ab73[2], g_ab73[3], L"static", g_lastRc,
              pI2CLarge ? L"available" : L"missing", g_large ? L"large" : L"12-byte");
 
 }

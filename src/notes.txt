@@ -1,9 +1,10 @@
 Panel - combined source (Titan AIO + Tune Checker + Fans; Manrope UI font, PANEL wordmark)
 
-The 9070XT RGB tab was removed after every colour candidate stayed yellow and a
-read-only I2C scan found only 0x75 (acks, reads 00) with 0x73 absent. Panel no
-longer talks to the GPU over I2C. A stale HKCU\Software\TitanControl\GpuRgb
-value, if present, is left alone and ignored.
+GPU lighting (gpurgb.c): static colour on register 0x12, mode 0x01, to hardware zones 0..5,
+or off as mode 0x00 on that register. 64-byte writes use only the large-payload ADL call at
+0xEA. A failed long write is not cut down to 12 bytes. Leave sends nothing. Save is 13 01
+after the colour has been on the card for 3 s. Direct, 8-byte, channel order and zone test
+are gone; GpuLedProto3 / GpuLedOrder3 / GpuLedInv3 are left in the registry and ignored.
 
 Tune Checker graphics rows: not-stock -> green check; stock -> plain "STOCK" (no badge).
 The registry key stays HKCU\Software\TitanControl so existing settings survive the rename.
@@ -230,3 +231,6 @@ v2.9.36: Static: blue -> blue, then whitish blue; off -> stayed; red -> nothing.
   0..5 each sends one direct pure-red packet to that zone only (not stored), to map zones to the card's two parts.
 v2.9.37: "Couldn't check (no connection)" was GitHub's API limit (60 unauthenticated requests an hour). Updates fall
   back to raw.githubusercontent.com when the API refuses.
+v2.9.38: GPU lighting is only static mode 0x01 on register 0x12 to zones 0..5, and off is mode 0x00.
+  Direct mode on zone 2 lit one region and left the other, black was not off, and a failed 64-byte write
+  fell through to the 12-byte ADL call, which cut the packet.
