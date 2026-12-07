@@ -32,7 +32,6 @@
 #include "fans.h"
 #include "osd.h"
 #include "update.h"
-#include "gpurgb.h"
 
 /* ------------------------------------------------------------------ themes */
 #define ARGBC(rgb) ((ARGB)(0xFF000000u | (rgb)))
@@ -100,7 +99,7 @@ static unsigned accentRgb(void) { return T.dark ? ACCENT_DARK : ACCENT_LIGHT; }
 enum { H_NONE, H_TAB, H_EXITINFO, H_PUMPMODE, H_THEME, H_TARGET, H_FX, H_FX2, H_FX3, H_FX4, H_GROUP, H_SLOT, H_SWATCH, H_PALETTE, H_BRIGHT, H_SPEED, H_SYNC, H_PROFILE, H_COPY,
        H_SENSOR, H_VIEW, H_CURVE, H_POINT, H_GRAPH, H_ADDPT, H_DELPT, H_AUTOSTART, H_QUITICUE, H_CPUINFO, H_TCSAVE, H_TCCHECK, H_TCINFO, H_FCOPY,
        H_FMASTER, H_FEN, H_FCURVE, H_FSENSOR, H_FSTEP, H_FSLIDER, H_FAUTO,
-       H_GTSTEP, H_GTSLIDER, H_GTAPPLY, H_GTRESET, H_GTCUR, H_GTSTART, H_GTCOPY, H_GTSLOT, H_GTSAVE, H_GTCLEAR, H_OSDON, H_OSDITEM, H_GTAUTO, H_RTSSSTART, H_GTLOCK, H_STATUS, H_LOGS, H_CVEDIT, H_CVREVERT, H_CVDONE, H_UPDATE, H_UPDCHECK, H_GRMODE, H_GRCOLOR, H_GRORDER, H_GRINV, H_GRSAVE, H_GRCAL, H_GRPROTO };
+       H_GTSTEP, H_GTSLIDER, H_GTAPPLY, H_GTRESET, H_GTCUR, H_GTSTART, H_GTCOPY, H_GTSLOT, H_GTSAVE, H_GTCLEAR, H_OSDON, H_OSDITEM, H_GTAUTO, H_RTSSSTART, H_GTLOCK, H_STATUS, H_LOGS, H_CVEDIT, H_CVREVERT, H_CVDONE, H_UPDATE, H_UPDCHECK };
 
 #define WM_X_STATUS (WM_APP + 1)
 #define WM_X_EDIT   (WM_APP + 2)
@@ -583,11 +582,8 @@ static void redraw(void);
 
 /* push to the hub now, write to the registry a moment later */
 static void titanChanged(void);
-static void grPickerChanged(void);
-static int pkIsGr(void);
 static void changed(void)
 {
-    if (pkIsGr()) { grPickerChanged(); return; }    /* the picker is editing the card's LED colour */
     if (g_tab == 2) {                                  /* the Fans tab's curves use the same editor */
         fanSetCfg(&g_fcfg);
         SetTimer(g_hwnd, TIMER_FSAVE, 700, NULL);
@@ -2323,10 +2319,9 @@ static const wchar_t *const kGtName[GK_N] = { L"Core voltage offset", L"Power li
 static const wchar_t *const kGtUnit[GK_N] = { L"mV", L"%", L"MHz", L"MHz", L"MHz", L"%" };
 static const int kGtStep[GK_N] = { 5, 1, 10, 10, 10, 1 };       /* stepper; the slider snaps to the same step */
 
-#define GR_LED_H (28 + 3 * ROW + 16)               /* the Lighting block above Tuning: title, three rows, gap */
 static float gpuBottomReserved(void)
 {
-    float gpu = SEC_Y + GR_LED_H + 28 + GK_N * (GT_CH + 8) + 52 + 20;   /* Lighting, controls, the lock row, the ADLX note */
+    float gpu = SEC_Y + 28 + GK_N * (GT_CH + 8) + 52 + 20;   /* controls, the lock row, the ADLX note */
     float osd = G_Y + 3 * ROW + 12 + 68 + 6 * 44.0f + 14;     /* Game Overlay: status, RTSS banner, six rows */
     return gpu > osd ? gpu : osd;
 }
@@ -2460,89 +2455,12 @@ static void gtSummary(const GtValues *g, wchar_t *out, int n)
     if (!out[0]) lstrcpynW(out, L"Stock", n);
 }
 
-/* ---- the card's LEDs (gpurgb.c): Off or one colour, kept in the registry and stored on the card ---- */
-static int g_grOn = 0, g_grSet;                 /* g_grSet: the user has chosen something (until then the card is left alone) */
-static unsigned g_grColor = 0xFFFFFF;
-static int g_grOrder, g_grInv, g_grProto;
-static DWORD g_grSavedAt;
-static int g_grCal = -1;                        /* calibration step shown (-1 none) */                       /* "Saved" on the button for a moment */                 /* the card's colour byte order (0 RGB .. 5 BGR) and inversion */
-
-static void grLoad(void)
-{
-    g_grSet = regGet(L"GpuLedSet", 0) != 0;
-    g_grOn = regGet(L"GpuLedOn", 0) != 0;
-    g_grColor = regGet(L"GpuLedColor", 0xFFFFFF) & 0xFFFFFF;
-    g_grOrder = (int)regGet(L"GpuLedOrder3", 0);
-    if (g_grOrder < 0 || g_grOrder > 5) g_grOrder = 0;
-    g_grProto = (int)regGet(L"GpuLedProto3", 0); if (g_grProto < 0 || g_grProto > 2) g_grProto = 0;              /* 8-byte RGB Fusion 2 first: the 64-byte packets never arrived whole */
-    g_grInv = regGet(L"GpuLedInv3", 0) != 0;                 /* RGB, not inverted (OpenRGB); earlier "inverted" came from writes that never arrived */
-}
-
-static void grApplyUi(void)                      /* a user change: to the card now, stored on it once it settles */
-{
-    g_grSet = 1;
-    regSet(L"GpuLedSet", 1);
-    regSet(L"GpuLedOn", (DWORD)g_grOn);
-    regSet(L"GpuLedColor", g_grColor);
-    grSet(g_grOn, g_grColor, 0);
-    redraw();
-}
-
-static void grPickerChanged(void) { grApplyUi(); }
-static float paintGpuLeds(float x, float y)
-{
-    float R = x + COLW - 16;
-    GrView gv;
-    grView(&gv);
-    sectionTitle(L"Lighting", x, y);
-    y += 28;
-    group(x, y, 3 * ROW);
-    wchar_t sub[140];
-    ARGB sc = T.sub;
-    switch (gv.state) {
-    case GR_OK:       lstrcpynW(sub, gv.name, 140); break;
-    case GR_ERROR:    swprintf(sub, 140, L"%ls", gv.why); sc = C_AMBER; break;
-    case GR_NOTFOUND: swprintf(sub, 140, L"Not available: %ls", gv.why); sc = C_AMBER; break;
-    default:          swprintf(sub, 140, L"Looking for the card's LEDs\x2026%ls%ls", gv.why[0] ? L" " : L"", gv.why); break;
-    }
-    text(L"Card LEDs", x + 16, y + ROW / 2.0f - 19, 200, 20, 13.5f, 0, T.text, 0);
-    text(sub, x + 16, y + ROW / 2.0f + 1, COLW - 32 - 270, 18, 11.5f, 0, sc, 0);
-    int ok = gv.state == GR_OK;
-    /* Leave: Panel sends nothing to the card's LEDs (they stay as the card or Gigabyte Control Center left them) */
-    static const wchar_t *lab[3] = { L"Leave", L"Off", L"Color" };
-    int act = !g_grSet ? 0 : g_grOn ? 2 : 1;
-    seg(H_GRMODE, R, y + ROW / 2.0f, 52, lab, 3, act, ok ? 7u : 1u);
-    float sx = R - 156 - 20;                         /* the colour, left of the switch: click to pick */
-    circle(sx, y + ROW / 2.0f, 11, ok && g_grOn ? T.text : T.track);
-    circle(sx, y + ROW / 2.0f, 9, ARGBC(g_grColor));
-    if (ok) zone(H_GRCOLOR, sx - 13, y + ROW / 2.0f - 13, 26, 26, 0, 0);
-    if (ok && g_grSet) {                              /* store it in the card, so it starts this way before Panel runs */
-        int saved = g_grSavedAt && GetTickCount() - g_grSavedAt < 4000;
-        button(H_GRSAVE, sx - 20 - 60, y + 10, 60, 28, saved ? L"Saved \x2713" : L"Save");
-    }
-    /* colour format: the order of the three colour bytes and whether the card wants them inverted; set once, until red
-     * shows red */
-    sep(x, y + ROW);
-    text(L"Mode", x + 16, y + ROW, 80, ROW, 13.5f, 0, T.text, 0);
-    static const wchar_t *pro[3] = { L"Direct", L"8-byte", L"Static" };
-    static const wchar_t *inv[2] = { L"Normal", L"Invert" };
-    seg(H_GRINV, R, y + ROW + ROW / 2.0f, 52, inv, 2, g_grInv, ok ? 3u : 0u);
-    seg(H_GRPROTO, R - 104 - 8, y + ROW + ROW / 2.0f, 60, pro, 3, g_grProto, ok ? 7u : 0u);
-    /* zone test: pure red to one zone (direct, not stored); which part of the card turns red */
-    sep(x, y + 2 * ROW);
-    text(L"Zone test", x + 16, y + 2 * ROW + ROW / 2.0f - 19, 120, 20, 13.5f, 0, T.text, 0);
-    text(L"Red to one zone", x + 16, y + 2 * ROW + ROW / 2.0f + 1, 120, 18, 11.5f, 0, T.sub, 0);
-    static const wchar_t *zl[6] = { L"0", L"1", L"2", L"3", L"4", L"5" };
-    seg(H_GRCAL, R, y + 2 * ROW + ROW / 2.0f, 40, zl, 6, g_grCal, ok ? 0x3Fu : 0u);
-    return y + 3 * ROW;
-}
-
 static void paintGpuTune(void)
 {
     const GtView *v = gtView();
     gtEditSync();
     float x = LCOL;
-    float ty = paintGpuLeds(x, SEC_Y) + 16;          /* Lighting first, Tuning under it */
+    float ty = SEC_Y;
     sectionTitle(L"Tuning", x, ty);
     float y = ty + 28;
     int shown = 0;
@@ -3386,7 +3304,6 @@ static void profileMenu(HWND hwnd)
 static HWND g_pk, g_pkHex;
 static float g_pkH, g_pkS, g_pkV;
 static unsigned g_pkOrig, *g_pkDst;
-static int pkIsGr(void) { return g_pkDst == &g_grColor; }
 static int g_pkDrag, g_pkHexBusy;
 
 static unsigned hsv2rgb(float h, float s, float v)
@@ -4176,53 +4093,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             copyWide(hwnd, dg);
             break;
         }
-        case H_GRMODE:
-            if (val == 0) {                               /* Leave: stop sending anything to the card's LEDs */
-                g_grSet = 0;
-                regSet(L"GpuLedSet", 0);
-                logAdd(LG_INFO, L"GPU LEDs: left to the card (Panel sends nothing)");
-                redraw();
-            } else if (val == 1 || val == 2) { g_grOn = val == 2; grApplyUi(); }
-            break;
-        case H_GRCAL:
-            if (val >= 0 && val < 6) {
-                g_grCal = val;
-                grZoneTest(val);
-                logAdd(LG_INFO, L"GPU LED zone test: red to zone %d", val);
-                redraw();
-            }
-            break;
-        case H_GRSAVE:
-            grSaveToCard();
-            g_grSavedAt = GetTickCount();
-            logAdd(LG_INFO, L"GPU LEDs: stored on the card");
-            redraw();
-            break;
-        case H_GRPROTO:
-            if (val >= 0 && val <= 2) {
-                g_grProto = val; regSet(L"GpuLedProto3", (DWORD)val); grSetProto(val);
-                logAdd(LG_INFO, L"GPU LEDs: protocol %ls", val == 1 ? L"8-byte (RGB Fusion 2)" : val == 2 ? L"static, zones 0-5" : L"direct, zone 2");
-                if (g_grSet) grSet(g_grOn, g_grColor, 0);
-                redraw();
-            }
-            break;
-        case H_GRORDER:
-            if (val >= 0 && val < 6) { g_grOrder = val; regSet(L"GpuLedOrder3", (DWORD)val); grSetFormat(g_grOrder, g_grInv); if (g_grSet) grSet(g_grOn, g_grColor, 0); redraw(); }
-            break;
-        case H_GRINV:
-            if (val == 0 || val == 1) { g_grInv = val; regSet(L"GpuLedInv3", (DWORD)val); grSetFormat(g_grOrder, g_grInv); if (g_grSet) grSet(g_grOn, g_grColor, 0); redraw(); }
-            break;
-        case H_GRCOLOR:
-            if (!g_grOn || !g_grSet) { g_grOn = 1; grApplyUi(); }
-            openPicker(hwnd, &g_grColor);
-            break;
         case H_GTCOPY: {
             static wchar_t dg[2560];
             gpuTuneDiag(dg, 2048);
-            {
-                size_t l = wcslen(dg);
-                if (l < 2300) { lstrcpyW(dg + l, L"\r\n"); grDiag(dg + l + 2, (int)(2560 - l - 2)); }
-            }
             copyWide(hwnd, dg);
             break;
         }
@@ -4567,11 +4440,6 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
     fanSetCfg(&g_fcfg);
     fanStart(g_hwnd, WM_X_FANS, startDelay);           /* started with Windows: wait the start delay first */
     gtStart(g_hwnd, WM_X_GT, startDelay, g_fcfg.delay);   /* 9070XT profile: the same start delay */
-    grLoad();
-    grStart();
-    grSetFormat(g_grOrder, g_grInv);
-    grSetProto(g_grProto);
-    if (g_grSet) grSet(g_grOn, g_grColor, 0);            /* at every start: the card keeps only what "Save" stored */
     loadOsd();
     osdStart(g_hwnd, WM_X_OSD);
     /* the status dot: red until the start delay (started with Windows) or a few seconds of readings have passed */

@@ -233,3 +233,4 @@ v2.9.37: "Couldn't check (no connection)" was GitHub's API limit (60 unauthentic
 v2.9.38: GPU card RGB removed from Panel entirely (no LED writes to the card at all). Tuning is back at the top of the GPU tab.
 v2.9.39: GPU card RGB back as in 2.9.37 (the card itself had hung: Gigabyte Control Center did not work either until a restart).
   Nothing is sent to the card until a choice is made in Card LEDs. Close GCC first, two programs on the same controller fight.
+v2.9.40: GPU card RGB removed again for good (it did not work after the restart either). Tuning at the top of the GPU tab.
