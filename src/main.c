@@ -2490,7 +2490,7 @@ static float paintGpuLeds(float x, float y)
     float R = x + COLW - 16;
     GrView gv;
     grView(&gv);
-    sectionTitle(L"Lighting", x, y);
+    sectionTitle(L"RGB", x, y);
     y += 28;
     group(x, y, ROW);
     wchar_t sub[140];
@@ -2501,18 +2501,17 @@ static float paintGpuLeds(float x, float y)
     case GR_NOTFOUND: swprintf(sub, 140, L"Not available: %ls", gv.why); sc = C_AMBER; break;
     default:          swprintf(sub, 140, L"Looking for the card's LEDs\x2026%ls%ls", gv.why[0] ? L" " : L"", gv.why); break;
     }
-    text(L"Card LEDs", x + 16, y + ROW / 2.0f - 19, 200, 20, 13.5f, 0, T.text, 0);
+    text(L"GPU RGB", x + 16, y + ROW / 2.0f - 19, 120, 20, 13.5f, 0, T.text, 0);
     text(sub, x + 16, y + ROW / 2.0f + 1, COLW - 32 - 270, 18, 11.5f, 0, sc, 0);
-    int ok = gv.state == GR_OK || gv.state == GR_ERROR;   /* a failed write still leaves the card there, so the choice can be changed */
-    /* Leave: Panel sends nothing to the card's LEDs (they stay as the card or Gigabyte Control Center left them) */
+    /* Leave: Panel sends nothing. Off and Color stay usable before the card has answered. */
     static const wchar_t *lab[3] = { L"Leave", L"Off", L"Color" };
     int act = !g_grSet ? 0 : g_grOn ? 2 : 1;
-    seg(H_GRMODE, R, y + ROW / 2.0f, 52, lab, 3, act, ok ? 7u : 1u);
+    seg(H_GRMODE, R, y + ROW / 2.0f, 52, lab, 3, act, 7u);
     float sx = R - 156 - 20;                         /* the colour, left of the switch: click to pick */
-    circle(sx, y + ROW / 2.0f, 11, ok && g_grOn ? T.text : T.track);
+    circle(sx, y + ROW / 2.0f, 11, g_grOn ? T.text : T.track);
     circle(sx, y + ROW / 2.0f, 9, ARGBC(g_grColor));
-    if (ok) zone(H_GRCOLOR, sx - 13, y + ROW / 2.0f - 13, 26, 26, 0, 0);
-    if (ok && g_grSet) {                              /* store it in the card, so it starts this way before Panel runs */
+    zone(H_GRCOLOR, sx - 13, y + ROW / 2.0f - 13, 26, 26, 0, 0);
+    if (g_grSet) {                                    /* store it in the card, so it starts this way before Panel runs */
         int saved = g_grSavedAt && GetTickCount() - g_grSavedAt < 4000;
         button(H_GRSAVE, sx - 20 - 60, y + 10, 60, 28, saved ? L"Saved \x2713" : L"Save");
     }

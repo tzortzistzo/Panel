@@ -253,9 +253,12 @@ static void fail(const wchar_t *what)
 static DWORD WINAPI worker(LPVOID unused)
 {
     (void)unused;
-    int tries = 0, f;
-    while ((f = find()) == 0 && ++tries < 12) Sleep(10000);   /* the driver can be late at sign-in */
-    if (f != 1) return 0;
+    for (;;) {
+        int f = find();
+        if (f == 1) break;
+        if (f < 0) return 0;                         /* not a Gigabyte Radeon: nothing to drive */
+        WaitForSingleObject(g_ev, 10000);           /* the driver can be late; a colour choice wakes this */
+    }
     LONG done = 0;
     ULONGLONG wroteAt = 0;
     int saveDue = 0, retry = 0;

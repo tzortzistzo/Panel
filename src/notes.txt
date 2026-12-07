@@ -234,3 +234,4 @@ v2.9.37: "Couldn't check (no connection)" was GitHub's API limit (60 unauthentic
 v2.9.38: GPU lighting is only static mode 0x01 on register 0x12 to zones 0..5, and off is mode 0x00.
   Direct mode on zone 2 lit one region and left the other, black was not off, and a failed 64-byte write
   fell through to the 12-byte ADL call, which cut the packet.
+v2.9.39: the GPU tab shows "RGB" with Leave / Off / Color even while the card is still being found.
