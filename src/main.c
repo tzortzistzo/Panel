@@ -2549,7 +2549,7 @@ static void paintGpuTune(void)
     if (canWrite) button(H_GTRESET, x + 290, by + 4, COLW - 290, 28, L"Reset to stock");
     else { fillRR(x + 290, by + 4, COLW - 290, 28, 8, T.track); text(L"Reset to stock", x + 290, by + 4, COLW - 290, 28, 12.5f, 0, T.faint, 1); }
 
-    if (gtLocked()) fillRR(x, G_Y, COLW, by + 36 - G_Y, 12, alpha(T.bg, 0x8C));
+    if (gtLocked()) fillRR(x - 2, G_Y, COLW + 4, by + 36 + 12 - G_Y, 12, alpha(T.bg, 0x8C));   /* past the buttons: its rounded corner left Apply's corner undimmed */
     float ny = by + 50;
     {
         const OsdView *ov = osdView();
