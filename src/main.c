@@ -99,7 +99,7 @@ static unsigned accentRgb(void) { return T.dark ? ACCENT_DARK : ACCENT_LIGHT; }
 enum { H_NONE, H_TAB, H_EXITINFO, H_PUMPMODE, H_THEME, H_TARGET, H_FX, H_FX2, H_FX3, H_FX4, H_GROUP, H_SLOT, H_SWATCH, H_PALETTE, H_BRIGHT, H_SPEED, H_SYNC, H_PROFILE, H_COPY,
        H_SENSOR, H_VIEW, H_CURVE, H_POINT, H_GRAPH, H_ADDPT, H_DELPT, H_AUTOSTART, H_QUITICUE, H_CPUINFO, H_TCSAVE, H_TCCHECK, H_TCINFO, H_FCOPY,
        H_FMASTER, H_FEN, H_FCURVE, H_FSENSOR, H_FSTEP, H_FSLIDER, H_FAUTO,
-       H_GTSTEP, H_GTSLIDER, H_GTAPPLY, H_GTRESET, H_GTCUR, H_GTSTART, H_GTCOPY, H_GTSLOT, H_GTSAVE, H_GTCLEAR, H_OSDON, H_OSDITEM, H_GTAUTO, H_RTSSSTART, H_GTLOCK, H_STATUS, H_LOGS, H_CVEDIT, H_CVREVERT, H_CVDONE, H_UPDATE, H_UPDCHECK };
+       H_GTSTEP, H_GTSLIDER, H_GTAPPLY, H_GTRESET, H_GTCUR, H_GTSTART, H_GTCOPY, H_GTSLOT, H_GTSAVE, H_GTCLEAR, H_OSDON, H_OSDITEM, H_GTAUTO, H_RTSSSTART, H_GTLOCK, H_STATUS, H_LOGS, H_CVEDIT, H_CVREVERT, H_CVDONE, H_UPDATE, H_UPDCHECK, H_UPDLOCK, H_UPDVERS };
 
 #define WM_X_STATUS (WM_APP + 1)
 #define WM_X_EDIT   (WM_APP + 2)
@@ -1595,6 +1595,10 @@ static int g_stLast = -1;
 static wchar_t g_stMsg[80];
 static int g_stTab = -1;                         /* the tab the current warning is about */
 
+static int g_verListBusy;                        /* "Versions": the list is loading; the menu opens when it arrives */
+static float g_verMenuX, g_verMenuY;
+
+static void padlock(float cx, float cy, int closed, ARGB c);
 static void paintFooter(void)
 {
     float fy = g_winH - 46;
@@ -1605,7 +1609,11 @@ static void paintFooter(void)
         /* version + updates: "Check for updates", or an "Update to x" button; nothing installs until it is clicked */
         wchar_t uv[24], uw[96], ut[140];
         int us = updState(uv, 24, uw, 96);
-        float ux = x + 250, uy = fy + 6;
+        int locked = updLocked();
+        /* the padlock: "Lock this version" (no update checks); then the version text; then "Versions" (the last releases) */
+        padlock(x + 250 + 8, fy + 20, locked, locked ? C_ACCENT() : g_hot == H_UPDLOCK ? T.text : T.faint);
+        zone(H_UPDLOCK, x + 250 - 6, fy + 7, 28, 26, 0, 0);
+        float ux = x + 250 + 28, uy = fy + 6, uend;
         if (us == UPD_AVAILABLE) {
             swprintf(ut, 140, L"Update to %ls", uv);
             float bw = textW(ut, 12, 1) + 28;
@@ -1614,6 +1622,7 @@ static void paintFooter(void)
             zone(H_UPDATE, ux, fy + 7, bw, 26, 0, 0);
             swprintf(ut, 140, L"you have %ls", PANEL_VERSION);
             text(ut, ux + bw + 10, uy, 160, 28, 11.5f, 0, T.faint, 0);
+            uend = ux + bw + 10 + textW(ut, 11.5f, 0);
         } else {
             int id = 0;
             ARGB uc = T.sub;
@@ -1627,6 +1636,9 @@ static void paintFooter(void)
             case UPD_FAILED:   swprintf(ut, 140, L"Update failed: %ls \x00B7 retry", uw); uc = C_AMBER; id = H_UPDATE; break;
             default:           lstrcpyW(ut, L"Check for updates"); id = H_UPDCHECK; break;
             }
+            if (locked && (us == UPD_NONE || us == UPD_LATEST || us == UPD_CHECKFAIL)) {
+                lstrcpyW(ut, g_verListBusy ? L"Locked \x00B7 loading the list\x2026" : L"Locked, no updates"); uc = T.sub; id = 0; us = UPD_NONE;
+            } else if (g_verListBusy && (us == UPD_NONE || us == UPD_LATEST)) lstrcpyW(ut, L"Loading the version list\x2026");
             if (us == UPD_NONE || us == UPD_LATEST || us == UPD_CHECKING) lead = PANEL_VERSION;
             float lx = ux;
             if (lead) {
@@ -1636,9 +1648,18 @@ static void paintFooter(void)
                 lx += textW(lv, 11.5f, 0) + 6;
             }
             float tw = textW(ut, 11.5f, 0) + 4;
-            if (tw > 330) tw = 330;
+            if (tw > 230) tw = 230;
             text(ut, lx, uy, tw, 28, 11.5f, 0, id && g_hot == id ? T.text : uc, 0);
             if (id) zone(id, lx - 4, fy + 8, tw + 8, 24, 0, 0);
+            uend = lx + tw;
+        }
+        if (us != UPD_BUSY && us != UPD_READY) {
+            const wchar_t *vl = L"Versions \x25BE";
+            float vw = textW(vl, 11.5f, 0) + 4, vx = uend + 14;
+            text(L"\x00B7", vx - 12, uy, 10, 28, 11.5f, 0, T.faint, 1);
+            text(vl, vx, uy, vw, 28, 11.5f, 0, g_hot == H_UPDVERS ? T.text : T.sub, 0);
+            zone(H_UPDVERS, vx - 4, fy + 8, vw + 8, 24, 0, 0);
+            g_verMenuX = vx; g_verMenuY = fy + 6;
         }
     }
     {
@@ -3856,6 +3877,34 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (g_tab == 1 && IsWindowVisible(hwnd)) redraw();
         return 0;
     case WM_X_UPD: {
+        if (wp == 1) {                                   /* the version list arrived: the menu at "Versions" */
+            if (!g_verListBusy) return 0;
+            g_verListBusy = 0;
+            redraw();
+            UpdItem it[UPD_LISTMAX];
+            int n = updList(it, UPD_LISTMAX);
+            if (n <= 0) { logAdd(LG_WARN, L"Couldn't load the version list"); MessageBeep(MB_ICONWARNING); return 0; }
+            HMENU m = CreatePopupMenu();
+            AppendMenuW(m, MF_STRING | MF_GRAYED, 0, L"Install a version (the last releases):");
+            AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+            for (int i = 0; i < n; i++) {
+                wchar_t lb[64];
+                int cur = !lstrcmpW(it[i].ver, PANEL_VERSION);
+                swprintf(lb, 64, L"%ls%ls%ls", it[i].ver, i == 0 ? L"  (latest)" : L"", cur ? L"  \x2014 installed" : L"");
+                AppendMenuW(m, MF_STRING | (cur ? MF_CHECKED | MF_GRAYED : 0), 100 + i, lb);
+            }
+            POINT pt = { (LONG)(g_verMenuX * S), (LONG)(g_verMenuY * S) };   /* opens upwards, above "Versions" */
+            ClientToScreen(hwnd, &pt);
+            SetForegroundWindow(hwnd);
+            int c = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_LEFTALIGN | TPM_BOTTOMALIGN, pt.x, pt.y, 0, hwnd, NULL);
+            DestroyMenu(m);
+            if (c >= 100 && c < 100 + n) {
+                logAdd(LG_INFO, L"Installing %ls by hand (now %ls)", it[c - 100].ver, PANEL_VERSION);
+                updInstallItem(&it[c - 100]);
+                redraw();
+            }
+            return 0;
+        }
         static int lastSt = UPD_NONE;
         wchar_t uv[24], uw[96];
         int us = updState(uv, 24, uw, 96);
@@ -4063,6 +4112,20 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case H_RTSSSTART: osdStartRtss(); break;
         case H_LOGS: logShow(); break;
         case H_UPDCHECK: updCheckNow(); redraw(); break;
+        case H_UPDLOCK: {
+            int on = !updLocked();
+            updSetLocked(on);
+            regSet(L"UpdLocked", (DWORD)on);
+            logAdd(LG_INFO, on ? L"Updates locked to %ls (no checks)" : L"Updates unlocked (checks every 6 hours)", PANEL_VERSION);
+            if (!on) updCheckNow();
+            redraw();
+            break;
+        }
+        case H_UPDVERS:
+            g_verListBusy = 1;
+            updLoadList();
+            redraw();
+            break;
         case H_UPDATE: {
             wchar_t uv[24];
             updState(uv, 24, NULL, 0);
@@ -4447,6 +4510,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
     if (updated) logAdd(LG_INFO, L"Panel %ls started after an update", PANEL_VERSION);
     else logAdd(LG_INFO, L"Panel %ls started%ls", PANEL_VERSION, startHidden ? L" with Windows" : L"");
     updStart(g_hwnd, WM_X_UPD);
+    updSetLocked(regGet(L"UpdLocked", 0) != 0);
     SetTimer(g_hwnd, TIMER_STATUS, 1000, NULL);
     osdSetCfg(&g_osd);
     if (startDelay) SetTimer(g_hwnd, TIMER_TCSIGNIN, 60000, NULL);   /* Tune Check's "one minute after sign-in" check */

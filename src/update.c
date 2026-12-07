@@ -15,12 +15,14 @@
 #include <strsafe.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <string.h>
 
 /* GitHub's API (not raw.githubusercontent.com: that one serves a new file only minutes after a push, so a check right
  * after a release still saw the old version). "Accept: application/vnd.github.raw" returns the file itself. */
 #define UPD_HOST  L"api.github.com"
 #define UPD_VER   L"/repos/tzortzistzo/panel/contents/version.txt?ref=main"
 #define UPD_EXE   L"/repos/tzortzistzo/panel/contents/Panel.exe?ref=main"
+#define UPD_LIST  L"/repos/tzortzistzo/panel/contents/versions.txt?ref=main"
 #define UPD_MAX   (16u << 20)                     /* the exe is about 0.5 MB; anything over 16 MB is refused */
 
 static CRITICAL_SECTION g_cs;
@@ -31,6 +33,9 @@ static wchar_t g_ver[24], g_why[96];
 static char g_sha[65];
 static DWORD g_size;
 static HANDLE g_wake;                             /* set: check now */
+static wchar_t g_exePath[160] = UPD_EXE;          /* what the installer downloads: Panel.exe, or releases/Panel-x.exe */
+static UpdItem g_list[UPD_LISTMAX];               /* versions.txt: the last releases, newest first */
+static volatile LONG g_listN = -1, g_listBusy;    /* -1: not loaded / failed */
 static ULONGLONG g_noteAt;                        /* when "Up to date" / "Couldn't check" was set: shown for 2 s */
 
 static void setState(int st, const wchar_t *why)
@@ -172,6 +177,7 @@ static int sha256Hex(const BYTE *p, DWORD n, char *hex)
     return 1;
 }
 
+static volatile LONG g_locked;                   /* "Lock this version": no checks, nothing offered */
 static volatile LONG g_manual;                   /* the running check was asked for: report "up to date" / failure */
 
 static void check(void)
@@ -189,6 +195,7 @@ static void check(void)
         int st = g_state, busy = st == UPD_BUSY || st == UPD_READY;
         int newer = verNum(ver) > verNum(PANEL_VERSION);
         if (!busy) {
+            lstrcpyW(g_exePath, UPD_EXE);
             lstrcpyW(g_ver, ver);
             lstrcpyA(g_sha, sha);
             g_size = size;
@@ -207,7 +214,7 @@ void updCheckNow(void)
     EnterCriticalSection(&g_cs);
     int st = g_state, can = st != UPD_BUSY && st != UPD_READY && st != UPD_CHECKING;
     LeaveCriticalSection(&g_cs);
-    if (!can) return;
+    if (!can || g_locked) return;
     InterlockedExchange(&g_manual, 1);
     setState(UPD_CHECKING, NULL);
     SetEvent(g_wake);
@@ -223,10 +230,22 @@ static DWORD WINAPI checker(LPVOID unused)
     for (;;) {
         WaitForSingleObject(g_wake, wait);
         DeleteFileW(old);                        /* left over from the last update (it was still running then) */
-        check();
+        if (!g_locked) check();
         wait = 6 * 3600 * 1000;
     }
 }
+
+void updSetLocked(int on)
+{
+    InterlockedExchange(&g_locked, on ? 1 : 0);
+    if (!g_hwnd) return;
+    EnterCriticalSection(&g_cs);
+    int st = g_state;
+    LeaveCriticalSection(&g_cs);
+    if (on && st != UPD_BUSY && st != UPD_READY && st != UPD_NONE) setState(UPD_NONE, NULL);   /* hide an offer / result */
+}
+
+int updLocked(void) { return g_locked != 0; }
 
 void updStart(HWND hwnd, UINT msg)
 {
@@ -257,10 +276,12 @@ static DWORD WINAPI installer(LPVOID unused)
     EnterCriticalSection(&g_cs);
     lstrcpyA(sha, g_sha);
     size = g_size;
+    wchar_t src[160];
+    lstrcpyW(src, g_exePath);
     LeaveCriticalSection(&g_cs);
 
     char *exe = NULL;
-    int n = httpGet(UPD_EXE, &exe, UPD_MAX);
+    int n = httpGet(src, &exe, UPD_MAX);
     if (n < 0) { setState(UPD_FAILED, L"download failed"); return 0; }
     if ((DWORD)n != size || n < 2 || exe[0] != 'M' || exe[1] != 'Z') {
         free(exe);
@@ -307,6 +328,76 @@ void updInstall(void)
     EnterCriticalSection(&g_cs);
     int can = (g_state == UPD_AVAILABLE || g_state == UPD_FAILED) && g_size;
     if (can) g_state = UPD_BUSY;
+    LeaveCriticalSection(&g_cs);
+    if (!can) return;
+    PostMessageW(g_hwnd, g_msg, 0, 0);
+    HANDLE t = CreateThread(NULL, 0, installer, NULL, 0, NULL);
+    if (t) CloseHandle(t);
+    else setState(UPD_FAILED, L"couldn't start");
+}
+
+/* ---- the version list: versions.txt holds "2.9.42 <sha256> <size>" per line, newest first; the exes are in
+ * releases/Panel-<version>.exe. Loaded on its own thread when the list is opened; posts msg with wParam 1. */
+static DWORD WINAPI lister(LPVOID unused)
+{
+    (void)unused;
+    char *txt = NULL;
+    int n = httpGet(UPD_LIST, &txt, 8192), cnt = 0;
+    if (n > 0) {
+        char *p = txt;
+        while (*p && cnt < UPD_LISTMAX) {
+            char v[24] = "", h[80] = "";
+            unsigned long sz = 0;
+            char *eol = strchr(p, '\n');
+            if (eol) *eol = 0;
+            if (sscanf(p, "%23s %79s %lu", v, h, &sz) == 3 && strlen(h) == 64 && sz > 1024 && sz < UPD_MAX) {
+                UpdItem *it = &g_list[cnt];
+                MultiByteToWideChar(CP_ACP, 0, v, -1, it->ver, 24);
+                for (int i = 0; i < 64; i++) it->sha[i] = (char)(h[i] >= 'A' && h[i] <= 'F' ? h[i] + 32 : h[i]);
+                it->sha[64] = 0;
+                it->size = (DWORD)sz;
+                if (verNum(it->ver)) cnt++;
+            }
+            if (!eol) break;
+            p = eol + 1;
+        }
+    }
+    free(txt);
+    InterlockedExchange(&g_listN, n > 0 ? cnt : -1);
+    InterlockedExchange(&g_listBusy, 0);
+    if (g_hwnd) PostMessageW(g_hwnd, g_msg, 1, 0);
+    return 0;
+}
+
+void updLoadList(void)
+{
+    if (!g_hwnd || InterlockedExchange(&g_listBusy, 1)) return;
+    HANDLE t = CreateThread(NULL, 0, lister, NULL, 0, NULL);
+    if (t) CloseHandle(t);
+    else { InterlockedExchange(&g_listBusy, 0); InterlockedExchange(&g_listN, -1); PostMessageW(g_hwnd, g_msg, 1, 0); }
+}
+
+int updList(UpdItem *out, int max)
+{
+    int n = (int)g_listN;
+    if (n < 0) return -1;
+    if (n > max) n = max;
+    for (int i = 0; i < n; i++) out[i] = g_list[i];
+    return n;
+}
+
+void updInstallItem(const UpdItem *it)
+{
+    if (!g_hwnd) return;
+    EnterCriticalSection(&g_cs);
+    int can = g_state != UPD_BUSY && g_state != UPD_READY;
+    if (can) {
+        g_state = UPD_BUSY;
+        lstrcpyW(g_ver, it->ver);
+        lstrcpyA(g_sha, it->sha);
+        g_size = it->size;
+        StringCchPrintfW(g_exePath, ARRAYSIZE(g_exePath), L"/repos/tzortzistzo/panel/contents/releases/Panel-%ls.exe?ref=main", it->ver);
+    }
     LeaveCriticalSection(&g_cs);
     if (!can) return;
     PostMessageW(g_hwnd, g_msg, 0, 0);
