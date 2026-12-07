@@ -230,3 +230,4 @@ v2.9.36: Static: blue -> blue, then whitish blue; off -> stayed; red -> nothing.
   0..5 each sends one direct pure-red packet to that zone only (not stored), to map zones to the card's two parts.
 v2.9.37: "Couldn't check (no connection)" was GitHub's API limit (60 unauthenticated requests an hour). Updates fall
   back to raw.githubusercontent.com when the API refuses.
+v2.9.38: GPU card RGB removed from Panel entirely (no LED writes to the card at all). Tuning is back at the top of the GPU tab.
