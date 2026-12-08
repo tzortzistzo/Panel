@@ -1922,7 +1922,7 @@ static DWORD g_fmanAt;
 #define FDRAG(t) ((t) == FT_GPU ? 6 : (t) == FT_AIO ? 7 : 3)   /* g_dragSlider while a fan slider is held */
 
 /* a typed RPM target (click the RPM figure): Panel moves the manual % until the fans run at it (rpmTick, every second) */
-static int g_rpmTgt[FAN_NT + 1], g_rpmCmd[FAN_NT + 1];
+static int g_rpmTgt[FAN_NT + 1], g_rpmCmd[FAN_NT + 1], g_rpmP0[FAN_NT + 1], g_rpmR0[FAN_NT + 1];   /* P0/R0: the last settled point */
 static ULONGLONG g_rpmAt[FAN_NT + 1];
 static float g_rpmBox[FAN_NT + 1][4];              /* where each card's RPM figure is, as last drawn */
 static HWND g_rpmEdit;
@@ -3718,7 +3718,10 @@ static void rpmStart(int t, int target)
     if (target < 200) target = 200;
     int r = rpmNow(t), p = pctNow(t);
     if (p < 0) p = 50;
-    int guess = r > 100 ? (int)((double)p * target / r + 0.5) : p;   /* RPM is close to proportional to the duty */
+    /* RPM is only roughly proportional to the duty, so the first move goes 70% of the way (better short than over),
+     * and later steps use the slope measured between the settled points (secant) */
+    int guess = r > 100 ? (int)(p + ((double)p * target / r - p) * 0.7 + 0.5) : p;
+    g_rpmP0[t] = p; g_rpmR0[t] = r;
     g_rpmTgt[t] = target;
     rpmCmd(t, guess);
     logAdd(LG_INFO, L"%ls: target %d RPM (now %d RPM at %d%%, starting at %d%%)",
@@ -3732,14 +3735,20 @@ static void rpmTick(void)
     ULONGLONG now = GetTickCount64();
     for (int t = 0; t <= FAN_NT; t++) {
         if (g_rpmTgt[t] <= 0) continue;
-        if (now - g_rpmAt[t] < 2500) continue;
+        if (now - g_rpmAt[t] < 3000) continue;
         if (manNow(t) < 0) { g_rpmTgt[t] = 0; redraw(); continue; }        /* ended elsewhere (Auto, heat, Panel stopped) */
         int r = rpmNow(t), tg = g_rpmTgt[t], c = g_rpmCmd[t];
         if (r <= 0) { if (c < 100) rpmCmd(t, c + 5); continue; }           /* stopped: more until it turns */
         int err = tg - r, band = tg * 3 / 100;
         if (band < 20) band = 20;
         if (err <= band && err >= -band) continue;
-        int step = (int)((double)c * err / r * 0.6 + (err > 0 ? 0.5 : -0.5));
+        double want;
+        if (g_rpmR0[t] > 0 && c != g_rpmP0[t] && abs(r - g_rpmR0[t]) >= 30) {
+            double slope = (double)(r - g_rpmR0[t]) / (c - g_rpmP0[t]);   /* RPM per % here */
+            want = slope > 1 ? err / slope * 0.85 : (double)c * err / r * 0.6;
+        } else want = (double)c * err / r * 0.6;
+        g_rpmP0[t] = c; g_rpmR0[t] = r;
+        int step = (int)(want + (err > 0 ? 0.5 : -0.5));
         if (step > 10) step = 10;
         if (step < -10) step = -10;
         if (!step) step = err > 0 ? 1 : -1;

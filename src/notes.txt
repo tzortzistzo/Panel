@@ -242,3 +242,5 @@ v2.9.44: GPU tab, locked: the dimming now reaches past the Apply button (its cor
 v2.9.45: Fans & Temps: click the RPM figure on Top Intake, GPU Fan or AIO Fans and type a speed (e.g. 800): Panel steps the
   manual duty until the fans run at it (every 2.5 s, within 3%). Over 3000 = 100%. Auto or the slider ends it; the heat limits
   that end a manual setting end it too. GPU / AIO still only go faster than their curve.
+v2.9.46: typed RPM: no overshoot (1000 went to 1150 first): the first move goes 70% of the way, then steps by the measured
+  RPM-per-% slope; 3 s to settle between steps.
