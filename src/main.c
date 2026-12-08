@@ -98,7 +98,7 @@ static unsigned accentRgb(void) { return T.dark ? ACCENT_DARK : ACCENT_LIGHT; }
 
 enum { H_NONE, H_TAB, H_EXITINFO, H_PUMPMODE, H_THEME, H_TARGET, H_FX, H_FX2, H_FX3, H_FX4, H_GROUP, H_SLOT, H_SWATCH, H_PALETTE, H_BRIGHT, H_SPEED, H_SYNC, H_PROFILE, H_COPY,
        H_SENSOR, H_VIEW, H_CURVE, H_POINT, H_GRAPH, H_ADDPT, H_DELPT, H_AUTOSTART, H_QUITICUE, H_CPUINFO, H_TCSAVE, H_TCCHECK, H_TCINFO, H_FCOPY,
-       H_FMASTER, H_FEN, H_FCURVE, H_FSENSOR, H_FSTEP, H_FSLIDER, H_FAUTO,
+       H_FMASTER, H_FEN, H_FCURVE, H_FSENSOR, H_FSTEP, H_FSLIDER, H_FAUTO, H_FRPM,
        H_GTSTEP, H_GTSLIDER, H_GTAPPLY, H_GTRESET, H_GTCUR, H_GTSTART, H_GTCOPY, H_GTSLOT, H_GTSAVE, H_GTCLEAR, H_OSDON, H_OSDITEM, H_GTAUTO, H_RTSSSTART, H_GTLOCK, H_STATUS, H_LOGS, H_CVEDIT, H_CVREVERT, H_CVDONE, H_UPDATE, H_UPDCHECK, H_UPDLOCK, H_UPDVERS };
 
 #define WM_X_STATUS (WM_APP + 1)
@@ -111,6 +111,7 @@ enum { H_NONE, H_TAB, H_EXITINFO, H_PUMPMODE, H_THEME, H_TARGET, H_FX, H_FX2, H_
 #define WM_X_GT     (WM_APP + 9)
 #define WM_X_OSD    (WM_APP + 10)
 #define WM_X_UPD    (WM_APP + 11)
+#define WM_X_RPM    (WM_APP + 12)
 #define TIMER_PULSE 1
 #define TIMER_SAVE  2
 #define TIMER_COPY  3
@@ -1920,6 +1921,15 @@ static int g_fmanDrag = -1, g_fmanT;               /* the value being dragged, a
 static DWORD g_fmanAt;
 #define FDRAG(t) ((t) == FT_GPU ? 6 : (t) == FT_AIO ? 7 : 3)   /* g_dragSlider while a fan slider is held */
 
+/* a typed RPM target (click the RPM figure): Panel moves the manual % until the fans run at it (rpmTick, every second) */
+static int g_rpmTgt[FAN_NT + 1], g_rpmCmd[FAN_NT + 1];
+static ULONGLONG g_rpmAt[FAN_NT + 1];
+static float g_rpmBox[FAN_NT + 1][4];              /* where each card's RPM figure is, as last drawn */
+static HWND g_rpmEdit;
+static int rpmNow(int t);
+static int g_rpmEditT = -1;
+static WNDPROC g_rpmEditOld;
+
 /* slider: -1 a plain bar; else the knob's %, and the card gets the manual override slider (Titan style) */
 /* titanLines: the CPU Fan card shows the Titan 280 RX's two fans as two fixed rows (no board PWM, no bar). */
 static int titanFans(int rpm[2], int pct[2])
@@ -1934,6 +1944,12 @@ static void fanCard(float x, float y, float w, const wchar_t *name, const wchar_
                     int slider, int manual, int titanLines)
 {
     fillRR(x, y, w, FC_H, 12, T.group);
+    wchar_t ttb[48];
+    if (slider >= 0 && tgt >= 0 && tgt <= FAN_NT && g_rpmTgt[tgt] > 0) {   /* a typed RPM target says so */
+        if (g_rpmCmd[tgt] >= 100 && rpmNow(tgt) >= 0 && rpmNow(tgt) < g_rpmTgt[tgt] * 97 / 100) swprintf(ttb, 48, L"Max \x00B7 the fans top out below %d RPM", g_rpmTgt[tgt]);
+        else swprintf(ttb, 48, L"Manual \x00B7 target %d RPM", g_rpmTgt[tgt]);
+        tag = ttb; tagC = C_AMBER;
+    }
     int hasToggle = 0;                                 /* no per-fan on/off: with Panel control on, Panel always runs both curves */
     text(name, x + 14, y + 9, w - 28 - (hasToggle ? 40 : 0), 20, 12.5f, 1, dim ? T.faint : T.text, 0);
     if (tag && tag[0]) text(tag, x + 14, y + 28, w - 28, 16, 10.5f, 0, tagC, 0);
@@ -1952,14 +1968,30 @@ static void fanCard(float x, float y, float w, const wchar_t *name, const wchar_
         }
     } else {
         if (pct >= 0) wsprintfW(pv, L"%d%%", pct); else lstrcpyW(pv, L"\x2013");
-        if (tgt == FT_AIO) {                            /* the Titan's two fans on one line */
+        text(pv, x + 14, y + 44, w - 28, 30, 22, 2, dim ? T.faint : T.text, 0);
+        int typable = slider >= 0 && tgt >= 0 && tgt <= FAN_NT;
+        if (typable && g_rpmTgt[tgt] > 0) {                 /* the target, then what they run at */
+            wchar_t now[40];
+            lstrcpyW(now, L"");
+            if (tgt == FT_AIO) { int tr[2] = { -1, -1 }, tp[2]; if (titanFans(tr, tp) >= 1) wsprintfW(now, L"%d", tr[0]); }
+            else if (rpm >= 0) wsprintfW(now, L"%d", rpm);
+            wsprintfW(rv, L"%ls / %d RPM", now[0] ? now : L"\x2013", g_rpmTgt[tgt]);
+        } else if (tgt == FT_AIO) {
             int tr[2] = { -1, -1 }, tp[2] = { -1, -1 };
             if (titanFans(tr, tp) == 2) wsprintfW(rv, L"%d \x00B7 %d RPM", tr[0], tr[1]);
             else if (tr[0] >= 0) fmtRpm(tr[0], rv);
             else lstrcpyW(rv, L"\x2013 RPM");
         } else if (rpm >= 0) fmtRpm(rpm, rv); else lstrcpyW(rv, L"\x2013 RPM");
-        text(pv, x + 14, y + 44, w - 28, 30, 22, 2, dim ? T.faint : T.text, 0);
-        text(rv, x + 14, y + 44, w - 28, 30, 12.5f, 0, T.sub, 2);
+        float rw = textW(rv, 12.5f, 0) + 8;
+        int hot = typable && g_hot == H_FRPM && g_hotSeg == tgt;
+        if (!(typable && g_rpmEdit && g_rpmEditT == tgt))
+            text(rv, x + 14, y + 44, w - 28, 30, 12.5f, 0, hot ? T.text : typable && g_rpmTgt[tgt] > 0 ? C_AMBER : T.sub, 2);
+        if (typable) {                                      /* click the RPM figure to type a target */
+            float bx0 = x + w - 14 - (rw < 70 ? 70 : rw);
+            if (hot) fillRR(bx0 - 2, y + 71, x + w - 14 - bx0 + 2, 1.5f, 0.75f, T.sub);
+            zone(H_FRPM, bx0 - 4, y + 46, x + w - 14 - bx0 + 8, 26, 0, tgt);
+            g_rpmBox[tgt][0] = bx0 - 4; g_rpmBox[tgt][1] = y + 47; g_rpmBox[tgt][2] = x + w - 14; g_rpmBox[tgt][3] = y + 71;
+        }
     }
     float bx = x + 14, bw = w - 28, by = y + FC_H - 14;
     if (titanLines) {                                   /* no bar: the two RPM lines use that space */
@@ -3646,6 +3678,135 @@ static void dragPoint(int i, float x, float y)
 }
 
 /* which: 1 brightness (snaps to 5%), 2 speed */
+/* ---- typed RPM targets */
+static int rpmNow(int t)
+{
+    if (t == FT_AIO) {
+        int tr[2] = { -1, -1 }, tp[2], n = titanFans(tr, tp);
+        if (n == 2 && tr[0] >= 0 && tr[1] >= 0) return (tr[0] + tr[1]) / 2;
+        return n >= 1 ? tr[0] : -1;
+    }
+    const FanView *v = fanView();
+    if (t == FT_GPU) return v->gpuOk ? v->gRpm : -1;
+    return v->nch > 0 ? v->ch[0].rpm : -1;
+}
+
+static int pctNow(int t)
+{
+    if (t == FT_AIO) return g_st.state == LK_OK ? g_st.fanPct : -1;
+    const FanView *v = fanView();
+    if (v->outPct[t] >= 0) return v->outPct[t];
+    if (t == FT_GPU) return v->gPct;
+    return v->nch > 0 && v->ch[0].pwm >= 0 ? (v->ch[0].pwm * 100 + 127) / 255 : -1;
+}
+
+static int manNow(int t) { return t == FT_AIO ? (g_st.state == LK_OK ? g_st.fanManual : -1) : fanView()->manual[t]; }
+
+static void rpmCmd(int t, int p)
+{
+    if (p < 0) p = 0;
+    if (p > 100) p = 100;
+    g_rpmCmd[t] = p;
+    g_rpmAt[t] = GetTickCount64();
+    if (t == FT_AIO) lkSetFanManual(p); else fanSetManual(t, p);
+}
+
+static void rpmStop(int t) { if (t >= 0 && t <= FAN_NT) g_rpmTgt[t] = 0; }
+
+static void rpmStart(int t, int target)
+{
+    if (target < 200) target = 200;
+    int r = rpmNow(t), p = pctNow(t);
+    if (p < 0) p = 50;
+    int guess = r > 100 ? (int)((double)p * target / r + 0.5) : p;   /* RPM is close to proportional to the duty */
+    g_rpmTgt[t] = target;
+    rpmCmd(t, guess);
+    logAdd(LG_INFO, L"%ls: target %d RPM (now %d RPM at %d%%, starting at %d%%)",
+           t == FT_AIO ? L"AIO Fans" : t == FT_GPU ? L"GPU Fan" : g_fcfg.c[FT_CHASSIS].name, target, r, p, g_rpmCmd[t]);
+}
+
+/* every second: let the fans settle 2.5 s after each change, then step the duty toward the target. The safety limits stay
+ * where they are: fans.c / link.c end a manual setting by themselves when it gets hot, and that ends the target too. */
+static void rpmTick(void)
+{
+    ULONGLONG now = GetTickCount64();
+    for (int t = 0; t <= FAN_NT; t++) {
+        if (g_rpmTgt[t] <= 0) continue;
+        if (now - g_rpmAt[t] < 2500) continue;
+        if (manNow(t) < 0) { g_rpmTgt[t] = 0; redraw(); continue; }        /* ended elsewhere (Auto, heat, Panel stopped) */
+        int r = rpmNow(t), tg = g_rpmTgt[t], c = g_rpmCmd[t];
+        if (r <= 0) { if (c < 100) rpmCmd(t, c + 5); continue; }           /* stopped: more until it turns */
+        int err = tg - r, band = tg * 3 / 100;
+        if (band < 20) band = 20;
+        if (err <= band && err >= -band) continue;
+        int step = (int)((double)c * err / r * 0.6 + (err > 0 ? 0.5 : -0.5));
+        if (step > 10) step = 10;
+        if (step < -10) step = -10;
+        if (!step) step = err > 0 ? 1 : -1;
+        if ((c == 0 && step < 0) || (c == 100 && step > 0)) continue;      /* as far as it goes (or the curve is higher) */
+        rpmCmd(t, c + step);
+        redraw();
+    }
+}
+
+static LRESULT CALLBACK RpmEditProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_KEYDOWN:
+        if (wp == VK_RETURN) { PostMessageW(g_hwnd, WM_X_RPM, 1, 0); return 0; }
+        if (wp == VK_ESCAPE) { PostMessageW(g_hwnd, WM_X_RPM, 0, 0); return 0; }
+        break;
+    case WM_CHAR:
+        if (wp == '\r' || wp == 27) return 0;
+        break;
+    case WM_KILLFOCUS:
+        PostMessageW(g_hwnd, WM_X_RPM, 1, 0);
+        break;
+    }
+    return CallWindowProcW(g_rpmEditOld, h, msg, wp, lp);
+}
+
+static void openRpmEdit(int t)
+{
+    if (g_rpmEdit || t < 0 || t > FAN_NT) return;
+    float *b = g_rpmBox[t];
+    float x0 = b[2] - 86;
+    wchar_t init[16] = L"";
+    int r = g_rpmTgt[t] > 0 ? g_rpmTgt[t] : rpmNow(t);
+    if (r > 0) wsprintfW(init, L"%d", r);
+    g_rpmEdit = CreateWindowExW(0, L"EDIT", init, WS_CHILD | WS_VISIBLE | WS_BORDER | ES_NUMBER | ES_RIGHT | ES_AUTOHSCROLL,
+                                (int)(x0 * S), (int)(b[1] * S), (int)((b[2] - x0) * S), (int)((b[3] - b[1]) * S), g_hwnd, (HMENU)101, g_inst, NULL);
+    if (!g_rpmEdit) return;
+    g_rpmEditT = t;
+    SendMessageW(g_rpmEdit, WM_SETFONT, (WPARAM)uiFont((int)(12.5f * S + 0.5f), FW_SEMIBOLD), 0);
+    SendMessageW(g_rpmEdit, EM_SETLIMITTEXT, 4, 0);
+    SendMessageW(g_rpmEdit, EM_SETSEL, 0, -1);
+    g_rpmEditOld = (WNDPROC)SetWindowLongPtrW(g_rpmEdit, GWLP_WNDPROC, (LONG_PTR)RpmEditProc);
+    SetFocus(g_rpmEdit);
+    redraw();
+}
+
+static void closeRpmEdit(int commit)
+{
+    if (!g_rpmEdit) return;
+    int t = g_rpmEditT;
+    if (commit) {
+        wchar_t b[8];
+        GetWindowTextW(g_rpmEdit, b, 8);
+        int v = _wtoi(b);
+        if (v > 3000) {                                  /* more than any of these fans can do: simply full speed */
+            g_fmanDrag = -1; rpmStop(t); rpmCmd(t, 100);
+            logAdd(LG_INFO, L"Typed %d RPM: more than the fans can do, set to 100%%", v);
+        } else if (v > 0) { g_fmanDrag = -1; rpmStart(t, v); }
+    }
+    HWND e = g_rpmEdit;
+    g_rpmEdit = NULL;
+    g_rpmEditT = -1;
+    DestroyWindow(e);
+    SetFocus(g_hwnd);
+    redraw();
+}
+
 static void setSlider(int which, float x)
 {
     if (which == 3 || which == 6 || which == 7) {      /* Fans tab: Top Intake / GPU Fan / AIO Fans manual override */
@@ -3861,6 +4022,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_X_EDIT:
         closeNameEdit((int)wp);
         return 0;
+    case WM_X_RPM:
+        closeRpmEdit((int)wp);
+        return 0;
     case WM_X_TABLE:
         tableCommit();
         if (wp == 1) {
@@ -4022,7 +4186,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }   /* fall through: a double click elsewhere acts as a click */
     /* FALLTHRU */
     case WM_LBUTTONDOWN: {
-        if (g_edit) SetFocus(hwnd);
+        if (g_edit || g_rpmEdit) SetFocus(hwnd);
         float x = GET_X_LPARAM(lp) / S, y = GET_Y_LPARAM(lp) / S;
         int val, h = hitTest(x, y, &val);
         if (h != H_NONE && GetFocus() != hwnd) SetFocus(hwnd);   /* commits a table box */
@@ -4039,7 +4203,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (val >= 0 && val < 5) val = kTabOrder[val];
             if (val >= 0 && val != g_tab) {
                 cvStop();
-                if (g_edit) closeNameEdit(1);
+                if (g_edit) closeNameEdit(1); if (g_rpmEdit) closeRpmEdit(1);
                 g_tab = val;
                 g_hot = H_NONE;
                 redraw();
@@ -4065,12 +4229,15 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                         L"Panel", MB_OK | MB_ICONINFORMATION);
             break;
         case H_FMASTER: g_fcfg.master = !g_fcfg.master; changed(); break;
+        case H_FRPM: openRpmEdit(val == FT_GPU ? FT_GPU : val == FT_AIO ? FT_AIO : FT_CHASSIS); break;
         case H_FSLIDER: {
             int t = val == FT_GPU ? FT_GPU : val == FT_AIO ? FT_AIO : FT_CHASSIS;
+            rpmStop(t);
             g_dragSlider = FDRAG(t); g_fmanDrag = -1; g_fmanT = t; SetCapture(hwnd); setSlider(g_dragSlider, x);
             break;
         }
         case H_FAUTO:
+            rpmStop(val == FT_GPU ? FT_GPU : val == FT_AIO ? FT_AIO : FT_CHASSIS);
             if (val == FT_AIO) lkSetFanManual(-1); else fanSetManual(val == FT_GPU ? FT_GPU : FT_CHASSIS, -1);
             g_fmanDrag = -1; redraw(); break;
         case H_GTLOCK: gtLocked(); g_gtLock = !g_gtLock; redraw(); break;
@@ -4139,7 +4306,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case H_CVREVERT:
             if (g_cvEdit && g_cvSnapPtr) { *g_cvSnapPtr = g_cvSnap; changed(); fillCells(); redraw(); }
             break;
-        case H_STATUS: if (val >= 0 && val <= 4 && val != g_tab) { if (g_edit) closeNameEdit(1); g_tab = val; g_hot = H_NONE; redraw(); } break;
+        case H_STATUS: if (val >= 0 && val <= 4 && val != g_tab) { if (g_edit) closeNameEdit(1); if (g_rpmEdit) closeRpmEdit(1); g_tab = val; g_hot = H_NONE; redraw(); } break;
         case H_OSDON: g_osd.on = !g_osd.on; saveOsd(); redraw(); break;
         case H_OSDITEM: if (val >= 0 && val < OI_N) { g_osd.mask ^= 1u << val; saveOsd(); redraw(); } break;
         case H_GTRESET:
@@ -4321,6 +4488,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (loading || st != g_stLast || lstrcmpW(sm, g_stMsg)) { g_stLast = st; lstrcpynW(g_stMsg, sm, 80); redraw(); }   /* the text / colour next to the dot changed */
             else { RECT pr = pulseRect(); InvalidateRect(hwnd, &pr, FALSE); }
         } else if (wp == TIMER_STATUS) {
+            rpmTick();
             statusTick();
             trayEnsure(hwnd);
             static int updLast = -1;                     /* "Up to date" goes back to "Check for updates" after 5 s */
@@ -4361,7 +4529,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 if (z < ZOOM_MIN) z = ZOOM_MIN;
                 if (z > ZOOM_MAX) z = ZOOM_MAX;
                 if (fabsf(z - g_zoom) > 0.001f) {
-                    if (g_edit) closeNameEdit(1);
+                    if (g_edit) closeNameEdit(1); if (g_rpmEdit) closeRpmEdit(1);
                     g_zoom = z;
                     S = g_dpiScale * g_zoom;
                     redraw();
@@ -4376,7 +4544,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         PostMessageW(hwnd, WM_X_STATUS, 0, 0);
         break;
     case WM_CLOSE:
-        if (g_edit) closeNameEdit(1);
+        if (g_edit) closeNameEdit(1); if (g_rpmEdit) closeRpmEdit(1);
         SetFocus(hwnd);
         ShowWindow(hwnd, SW_HIDE);
         syncTable();

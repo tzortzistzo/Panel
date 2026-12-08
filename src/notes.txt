@@ -239,3 +239,6 @@ v2.9.42: same as 2.9.40 again, no GPU card RGB (2.9.41 undone at the owner's req
 v2.9.43: footer: a padlock "Lock this version" (no update checks while locked, kept in the registry) and "Versions",
   a list of the last releases (versions.txt, exes in releases/) to install any of them by hand, older ones too.
 v2.9.44: GPU tab, locked: the dimming now reaches past the Apply button (its corner showed undimmed white).
+v2.9.45: Fans & Temps: click the RPM figure on Top Intake, GPU Fan or AIO Fans and type a speed (e.g. 800): Panel steps the
+  manual duty until the fans run at it (every 2.5 s, within 3%). Over 3000 = 100%. Auto or the slider ends it; the heat limits
+  that end a manual setting end it too. GPU / AIO still only go faster than their curve.
