@@ -2318,20 +2318,33 @@ static void paintFans(void)
     sectionTitle(L"Curves", x, SEC_Y);
     group(x, G_Y, FR_BOT - G_Y);
     y = G_Y;
-    rowLabel(x, y, ROW, L"Follow", NULL, 80);
+    /* 1: which fan's curve is shown */
+    rowLabel(x, y, ROW, L"Fan", NULL, 60);
+    if (g_cpuFansUi) {
+        static const wchar_t *c3[3] = { L"Top Intake", L"GPU Fan", L"Radiator" };
+        seg(H_FCURVE, R, y + ROW / 2.0f, 92, c3, 3, g_fcurve, 7);
+    } else {
+        static const wchar_t *c2[2] = { L"Top Intake", L"GPU Fan" };
+        seg(H_FCURVE, R, y + ROW / 2.0f, 110, c2, 2, g_fcurve, 3);
+    }
+
+    /* 2: the temperature it follows; for the GPU fan also Normal / Quiet */
+    y += ROW; sep(x, y);
+    rowLabel(x, y, ROW, L"Follow", NULL, 70);
     wchar_t sname[48];
     int synced = g_fcurve == FT_CPU && cpuSyncActive();
     if (synced) lstrcpyW(sname, L"Liquid \x00B7 AIO fan curve");
     else fanSourceText(v, f, sname);
-    float pw = textW(sname, 12.5f, 1) + 40;
-    if (pw > 220) pw = 220;
-    fillRR(R - pw, y + ROW / 2.0f - 15, pw, 30, 8, g_hot == H_FSENSOR ? T.hover : T.track);
-    text(sname, R - pw + 12, y + ROW / 2.0f - 15, pw - 34, 30, 12.5f, 1, T.text, 0);
-    chevron(R - 15, y + ROW / 2.0f, T.sub);
-    if (!synced) zone(H_FSENSOR, R - pw, y + ROW / 2.0f - 15, pw, 30, 0, 0);   /* synced: always the coolant */
-    if (g_fcurve == FT_GPU) {                            /* the GPU fan: Normal or Quiet curve */
+    float pw = textW(sname, 12.5f, 1) + 40, px = x + 16 + 76;
+    float pmax = g_fcurve == FT_GPU ? R - 2 * 72 - 12 - px : R - px;
+    if (pw > pmax) pw = pmax;
+    fillRR(px, y + ROW / 2.0f - 15, pw, 30, 8, g_hot == H_FSENSOR ? T.hover : T.track);
+    text(sname, px + 12, y + ROW / 2.0f - 15, pw - 34, 30, 12.5f, 1, T.text, 0);
+    chevron(px + pw - 15, y + ROW / 2.0f, T.sub);
+    if (!synced) zone(H_FSENSOR, px, y + ROW / 2.0f - 15, pw, 30, 0, 0);   /* synced: always the coolant */
+    if (g_fcurve == FT_GPU) {
         static const wchar_t *gq[2] = { L"Normal", L"Quiet" };
-        seg(H_FGQUIET, R - pw - 10, y + ROW / 2.0f, 68, gq, 2, g_gpuQuiet, 3);
+        seg(H_FGQUIET, R, y + ROW / 2.0f, 72, gq, 2, g_gpuQuiet, 3);
     }
 
     y += ROW; sep(x, y);
@@ -2341,15 +2354,6 @@ static void paintFans(void)
     swprintf(b2, 16, L"%d s", f->resp);
     stepper(1, R, y + ROW / 2.0f, b2);
     stepper(0, R - 104 - 8, y + ROW / 2.0f, b1);
-
-    y += ROW; sep(x, y);
-    static const wchar_t *vw[2] = { L"Graph", L"Table" };
-    const wchar_t *cn[3] = { g_fcfg.c[0].name, g_fcfg.c[1].name, g_fcfg.c[2].name };
-    seg(H_VIEW, x + 16 + 148, y + ROW / 2.0f, 74, vw, 2, g_view, 3);
-    if (g_cpuFansUi) {                                   /* three curves: shorter labels */
-        static const wchar_t *c3[3] = { L"Top", L"GPU", L"Radiator" };
-        seg(H_FCURVE, R, y + ROW / 2.0f, 76, c3, 3, g_fcurve, 7);
-    } else seg(H_FCURVE, R, y + ROW / 2.0f, 100, cn, 2, g_fcurve, 3);
 
     y += ROW; sep(x, y);
     const Curve *c = curCurve();
@@ -2373,6 +2377,11 @@ static void paintFans(void)
         else lstrcpyW(nowS, t == FT_GPU ? L"Off for the GPU \x2014 the driver keeps control" : L"Off for this fan \x2014 BIOS keeps control");
     }
     float bw = cvButtons(x, y);
+    {                                                    /* Graph / Table, next to Edit curve */
+        static const wchar_t *vw[2] = { L"Graph", L"Table" };
+        seg(H_VIEW, x + COLW - 16 - bw + 4, y + 22, 56, vw, 2, g_view, 3);
+        bw += 2 * 56 + 8;
+    }
     text(nowS, x + 16, y, COLW - 32 - bw, 44, 12.5f, 0, nc, 0);
 
     y += 44; sep(x, y);
@@ -2402,7 +2411,7 @@ static void fanSensorMenu(HWND hwnd)
 {
     const FanView *v = fanView();
     FanCurve *f = &g_fcfg.c[g_fcurve];
-    POINT pt = { (LONG)((RCOL + COLW - 16) * S), (LONG)((G_Y + ROW / 2.0f + 16) * S) };
+    POINT pt = { (LONG)((RCOL + 16 + 76) * S), (LONG)((G_Y + ROW + ROW / 2.0f + 16) * S) };   /* under the Follow box (row 2) */
     ClientToScreen(hwnd, &pt);
     HMENU m = CreatePopupMenu(), mx = CreatePopupMenu(), av = CreatePopupMenu();
     for (int i = 0; i < FSRC_N; i++) {
@@ -2417,7 +2426,7 @@ static void fanSensorMenu(HWND hwnd)
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_POPUP | (f->mix == FMIX_MAX ? MF_CHECKED : 0), (UINT_PTR)mx, L"Highest of");
     AppendMenuW(m, MF_POPUP | (f->mix == FMIX_AVG ? MF_CHECKED : 0), (UINT_PTR)av, L"Average of");
-    int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTALIGN, pt.x, pt.y, 0, hwnd, NULL);
+    int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN, pt.x, pt.y, 0, hwnd, NULL);
     DestroyMenu(m);                                     /* destroys the submenus too */
     if (cmd >= 100 && cmd < 100 + FSRC_N) { f->mix = FMIX_ONE; f->src = cmd - 100; f->mask = 1u << f->src; changed(); }
     else if (cmd >= 200 && cmd < 400) {

@@ -260,3 +260,5 @@ v2.9.52: once: Top Intake and Radiator curves one step up (32/38/48/58/78/100 at
 v2.9.53: once: Top Intake 34/42/52/62/80/100, Radiator 36/44/58/68/85/100 (about 900 RPM each in games).
 v2.9.54: GPU fan: Normal / Quiet curve (Curves -> GPU, next to Follow). Normal is the curve you had; Quiet 30/18 56/24 60/26
   65/29 71/35 76/44 81/62 86/100. Each keeps its own edits; the one not in use is kept in the registry (GpuCurveAlt).
+v2.9.55: Fans & Temps, Curves: row 1 "Fan" picks whose curve is shown (Top Intake / GPU Fan / Radiator); row 2 "Follow" box
+  right after the label, Normal / Quiet at the right (GPU Fan); Graph / Table moved next to Edit curve.
