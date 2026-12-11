@@ -119,6 +119,7 @@ typedef struct {
     /* control */
     int ctl[FAN_NT];              /* FCTL_* */
     int outPct[FAN_NT];           /* what Panel asks for */
+    int curvePct[FAN_NT];          /* what the curve alone asks for (with a manual value set) */
     int manual[FAN_NT];           /* manual override in %, -1 = following the curve */
     float inT[FAN_NT];            /* the (hysteresis-held) temperature the curve was read at */
     int waitS;                    /* seconds left of the start delay */

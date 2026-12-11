@@ -555,7 +555,8 @@ static int chOf(int t) { return t == FT_CPU ? 1 : 0; }   /* board channel of a b
 static GpuFanSave g_gsave;
 static FanMarker g_pend;                        /* left over from a run that was killed: restore it first */
 static int g_procs;
-static volatile LONG g_man[FAN_NT] = { -1, -1, -1 };   /* manual override, never saved */
+static volatile LONG g_man[FAN_NT] = { -1, -1, -1 };
+static ULONGLONG g_manAt[FAN_NT];                /* when the manual value was set */   /* manual override, never saved */
 #define MANUAL_LIMIT 80.0f                      /* above this the curve takes over again */
 
 static void hwmW(int addr, int v)
@@ -720,10 +721,13 @@ static void control(FanView *v, const GpuFanInfo *gi, ULONGLONG now)
             v->inT[t] = c->held;
             if (g_man[t] >= 0 && in > (t == FT_CPU && f->mix == FMIX_ONE && f->src == FSRC_COOL ? 50.0f : MANUAL_LIMIT))   /* coolant: as link.c */
                 InterlockedExchange(&g_man[t], -1);
+            v->curvePct[t] = pct;
+            /* the GPU fans below their curve by hand: only for a while (10 minutes) and while the GPU is under 70 C */
+            if (t == FT_GPU && g_man[t] >= 0 && g_man[t] < pct && (in > 70.0f || now - g_manAt[t] > 600000))
+                InterlockedExchange(&g_man[t], -1);
             if (g_man[t] >= 0) {
-                /* the GPU fans can only be set faster than their curve by hand, never slower */
                 int m = (int)g_man[t];
-                pct = t == FT_GPU && m < pct ? pct : m;
+                pct = m;
                 v->manual[t] = m;
             }
         }
@@ -835,6 +839,7 @@ void fanSetManual(int t, int pct)
 {
     if (t < 0 || t >= FAN_NT) return;
     if (pct > 100) pct = 100;
+    g_manAt[t] = GetTickCount64();
     InterlockedExchange(&g_man[t], pct < 0 ? -1 : pct);
 }
 

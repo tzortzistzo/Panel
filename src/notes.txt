@@ -251,3 +251,5 @@ v2.9.47: CPU_FAN control (board channel 1, 0x202 / 0x209, as channel 0). When th
 v2.9.48: Radiator Fans: Auto did nothing (it cleared the Top Intake manual setting instead).
 v2.9.49: once: curves for the Noctua G2 fans. Top Intake (GPU) 40/28 55/33 65/42 72/52 80/72 86/100; the active profile's
   AIO / Radiator fan curve (liquid) 28/28 32/33 35/42 38/52 41/72 44/100. The old points are in the log.
+v2.9.50: GPU Fan: the manual slider / typed RPM can go below the curve now, for up to 10 minutes and only while the GPU is
+  under 70 C (then the curve takes over again). The card's own minimum still holds.

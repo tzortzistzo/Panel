@@ -2234,14 +2234,15 @@ static void paintFans(void)
         const wchar_t *tag = ctl ? ctlTag(v, FT_GPU, &tc, tb) : L"Driver";
         if (!ctl) tc = T.faint;
         int sl = -1, man = 0;
-        if (ctl && v->ctl[FT_GPU] == FCTL_ON) {            /* manual slider: only faster than the curve (fans.c) */
+        if (ctl && v->ctl[FT_GPU] == FCTL_ON) {            /* manual slider: below the curve only for 10 minutes and under 70 C (fans.c) */
             man = v->manual[FT_GPU] >= 0;
             sl = man ? v->manual[FT_GPU] : v->outPct[FT_GPU] >= 0 ? v->outPct[FT_GPU] : v->gPct;
             if (g_fmanT == FT_GPU && g_fmanDrag >= 0 && (g_dragSlider == 6 || GetTickCount() - g_fmanAt < 1500)) { sl = g_fmanDrag; man = 1; }
             if (man) {
-                int m2 = sl, out = v->outPct[FT_GPU];
-                if (out > m2) swprintf(tb, 48, L"Manual %d%% \x00B7 curve is higher: %d%%", m2, out);
-                else swprintf(tb, 48, L"Manual %d%%", m2);
+                int m2 = sl;
+                swprintf(tb, 48, L"Manual %d%%", m2);
+                if (m2 < v->gMin) swprintf(tb, 48, L"Manual %d%% \x00B7 the card\x2019s minimum is %d%%", m2, v->gMin);
+                else if (v->curvePct[FT_GPU] > m2 + 1) swprintf(tb, 48, L"Manual %d%% \x00B7 below the curve, for 10 min", m2);
                 tag = tb; tc = C_AMBER;
             }
         }
