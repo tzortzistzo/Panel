@@ -253,3 +253,6 @@ v2.9.49: once: curves for the Noctua G2 fans. Top Intake (GPU) 40/28 55/33 65/42
   AIO / Radiator fan curve (liquid) 28/28 32/33 35/42 38/52 41/72 44/100. The old points are in the log.
 v2.9.50: GPU Fan: the manual slider / typed RPM can go below the curve now, for up to 10 minutes and only while the GPU is
   under 70 C (then the curve takes over again). The card's own minimum still holds.
+v2.9.51: GPU fan spin-up: one failed reading from the AMD driver (or one that briefly said manual fan tuning is missing)
+  made Panel let go of the GPU fans (driver curve, spin-up) and take them again 3 s later. Now the last good reading
+  bridges up to 10 s, and the log says so. Log: the CPU_FAN line said "(null)".

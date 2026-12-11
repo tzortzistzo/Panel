@@ -2972,7 +2972,7 @@ static void statusTick(void)
         lastHub = s;
     }
     if (fv->ok) {
-        static const wchar_t *const fn[FAN_NT] = { L"Chassis fan", L"GPU fan" };
+        static const wchar_t *const fn[FAN_NT] = { L"Chassis fan", L"GPU fan", L"Radiator fans (CPU_FAN)" };
         for (int t = 0; t < FAN_NT; t++) {
             int c = fv->ctl[t];
             if (c == lastCtl[t]) continue;
@@ -2980,6 +2980,11 @@ static void statusTick(void)
                                c == FCTL_BLOCKED ? L"blocked: Fan Control is running" : c == FCTL_ERR ? L"write failed" : c == FCTL_NA ? L"not available" : L"BIOS / driver";
             logAdd(c == FCTL_SAFE || c == FCTL_ERR ? LG_ERR : c == FCTL_BLOCKED ? LG_WARN : LG_INFO, L"%ls: %ls", fn[t], d);
             lastCtl[t] = c;
+        }
+        static int lastGl;
+        if (fv->gpuGlitch != lastGl) {
+            if (fv->gpuGlitch > lastGl) logAdd(LG_WARN, L"GPU fan: a reading from the AMD driver failed; Panel kept control with the last reading (%d so far)", fv->gpuGlitch);
+            lastGl = fv->gpuGlitch;
         }
         int stalled = GetTickCount64() - fv->at > 8000;
         if (stalled != lastLoop) { logAdd(stalled ? LG_ERR : LG_INFO, stalled ? L"Fan loop stopped answering" : L"Fan loop running again"); lastLoop = stalled; }

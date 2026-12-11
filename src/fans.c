@@ -290,6 +290,7 @@ static void adlRead(void)
 static CRITICAL_SECTION g_cs;
 static FanView g_next, g_view;
 static GpuFanInfo g_gpu;
+static volatile LONG g_gpuGlitch;               /* GPU fan readings that failed and were bridged */
 static HWND g_notify;
 static UINT g_msg;
 
@@ -1003,10 +1004,18 @@ static DWORD WINAPI worker(LPVOID unused)
         /* the first reading waits for ADLX (it is starting up then, under its lock), so Panel takes the GPU fans
          * as soon as possible instead of leaving them on the driver's own curve for the first seconds */
         int gr = lastGiAt ? gpuFanReadTry(&gi, full) : gpuFanRead(&gi, full);
-        if (gr < 0) {
-            if (lastGiAt && now - lastGiAt <= 10000) gi = lastGi;
-            else memset(&gi, 0, sizeof gi);
-        } else { lastGi = gi; lastGiAt = now; }
+        /* a failed read (the driver didn't answer for a moment), or a full read that suddenly says manual fan tuning
+         * isn't there, counts as busy too: the last good reading stands in for up to 10 s. Before 2.9.51 one such
+         * read let go of the GPU fans (the driver's own curve, a spin-up) and took them again 3 s later. */
+        static int lastMft;                                      /* the last full reading's manual fan tuning flag */
+        int bad = gr <= 0 || !gi.ok || (full && !gi.mft && lastMft);
+        if (bad && lastGiAt && now - lastGiAt <= 10000) {
+            if (gr >= 0) g_gpuGlitch++;                      /* main.c logs it */
+            gi = lastGi;
+            full = 0;                                            /* the curve / tuning fields: the last full reading's (below) */
+            nextFull = now + 1000;                               /* and try a full reading again soon */
+        } else if (gr < 0 || (bad && !lastGiAt)) memset(&gi, 0, sizeof gi);
+        else if (!bad) { lastGi = gi; lastGiAt = now; if (full) lastMft = gi.mft; }
         if (!full) {                                             /* keep the last curve read for the check */
             EnterCriticalSection(&g_cs);
             GpuFanInfo o = g_gpu;
@@ -1018,6 +1027,7 @@ static DWORD WINAPI worker(LPVOID unused)
         v.gEdge = v.gHot = v.gMem = NAN;
         v.gRpm = v.gPct = -1;
         v.gpuOk = gi.ok || g_pmOk;
+        v.gpuGlitch = (int)g_gpuGlitch;
         lstrcpynW(v.gpuName, gi.name[0] ? gi.name : L"AMD Radeon", 64);
         if (gi.has & GF_EDGE) v.gEdge = (float)gi.edge;
         if (gi.has & GF_HOT) v.gHot = (float)gi.hot;
