@@ -4788,6 +4788,21 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
         saveSettings();
         regSet(L"NoctuaCurves2", 1);
     }
+    if (!regGet(L"NoctuaCurves3", 0)) {                  /* 2.9.53, once: both around 900 RPM in games (the user asked) */
+        static const unsigned char tx[6] = { 40, 55, 65, 72, 80, 86 }, ty[6] = { 34, 42, 52, 62, 80, 100 };
+        static const unsigned char rx[6] = { 28, 32, 35, 38, 41, 44 }, ry[6] = { 36, 44, 58, 68, 85, 100 };
+        Curve *c = &g_fcfg.c[FT_CHASSIS].cv;
+        c->n = 6; memcpy(c->x, tx, 6); memcpy(c->y, ty, 6);
+        c = &curProf()->fan;
+        c->n = 6; memcpy(c->x, rx, 6); memcpy(c->y, ry, 6);
+        logAdd(LG_INFO, L"Curves for ~900 RPM in games: Top Intake 40/34 55/42 65/52 72/62 80/80 86/100, Radiator (profile %d) 28/36 32/44 35/58 38/68 41/85 44/100",
+               g_set.active + 1);
+        fanSetCfg(&g_fcfg);
+        saveFanCfg();
+        lkSetSettings(&g_set);
+        saveSettings();
+        regSet(L"NoctuaCurves3", 1);
+    }
     fanSetCpuFans(g_cpuFansUi);
     pushAioCurve();
     SetTimer(g_hwnd, TIMER_STATUS, 1000, NULL);

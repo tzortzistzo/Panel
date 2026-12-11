@@ -257,3 +257,4 @@ v2.9.51: GPU fan spin-up: one failed reading from the AMD driver (or one that br
   made Panel let go of the GPU fans (driver curve, spin-up) and take them again 3 s later. Now the last good reading
   bridges up to 10 s, and the log says so. Log: the CPU_FAN line said "(null)".
 v2.9.52: once: Top Intake and Radiator curves one step up (32/38/48/58/78/100 at the same temperatures).
+v2.9.53: once: Top Intake 34/42/52/62/80/100, Radiator 36/44/58/68/85/100 (about 900 RPM each in games).
