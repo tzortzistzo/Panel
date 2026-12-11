@@ -248,3 +248,4 @@ v2.9.47: CPU_FAN control (board channel 1, 0x202 / 0x209, as channel 0). When th
   turns, Panel takes those as "Radiator Fans": they follow the AIO tab's fan curve on the coolant (one curve, edited in
   either tab), never below 20%, manual / typed RPM as the other cards, back to BIOS on exit. The AIO's tach lead alone on
   CPU_FAN is never driven. Fan settings carried over from version 1.
+v2.9.48: Radiator Fans: Auto did nothing (it cleared the Top Intake manual setting instead).

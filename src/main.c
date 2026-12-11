@@ -4305,7 +4305,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         case H_FAUTO:
             rpmStop((val >= 0 && val <= FAN_NT ? val : FT_CHASSIS));
-            if (val == FT_AIO) lkSetFanManual(-1); else fanSetManual(val == FT_GPU ? FT_GPU : FT_CHASSIS, -1);
+            if (val == FT_AIO) lkSetFanManual(-1); else fanSetManual(val >= 0 && val < FAN_NT ? val : FT_CHASSIS, -1);
             g_fmanDrag = -1; redraw(); break;
         case H_GTLOCK: gtLocked(); g_gtLock = !g_gtLock; redraw(); break;
         case H_GTSLIDER: if (val >= 0 && val < GK_N) { gtEditSync(); g_dragSlider = GT_DRAG0 + val; SetCapture(hwnd); gtSlider(val, x); } break;
