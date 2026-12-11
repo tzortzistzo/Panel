@@ -4773,6 +4773,21 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
         saveSettings();
         regSet(L"NoctuaCurves1", 1);
     }
+    if (!regGet(L"NoctuaCurves2", 0)) {                  /* 2.9.52, once: one step more (the user asked): +4..6% in the middle */
+        static const unsigned char tx[6] = { 40, 55, 65, 72, 80, 86 }, ty[6] = { 32, 38, 48, 58, 78, 100 };
+        static const unsigned char rx[6] = { 28, 32, 35, 38, 41, 44 }, ry[6] = { 32, 38, 48, 58, 78, 100 };
+        Curve *c = &g_fcfg.c[FT_CHASSIS].cv;
+        c->n = 6; memcpy(c->x, tx, 6); memcpy(c->y, ty, 6);
+        c = &curProf()->fan;
+        c->n = 6; memcpy(c->x, rx, 6); memcpy(c->y, ry, 6);
+        logAdd(LG_INFO, L"Curves one step up: Top Intake 40/32 55/38 65/48 72/58 80/78 86/100, Radiator (profile %d) 28/32 32/38 35/48 38/58 41/78 44/100",
+               g_set.active + 1);
+        fanSetCfg(&g_fcfg);
+        saveFanCfg();
+        lkSetSettings(&g_set);
+        saveSettings();
+        regSet(L"NoctuaCurves2", 1);
+    }
     fanSetCpuFans(g_cpuFansUi);
     pushAioCurve();
     SetTimer(g_hwnd, TIMER_STATUS, 1000, NULL);

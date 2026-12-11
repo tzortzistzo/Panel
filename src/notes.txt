@@ -256,3 +256,4 @@ v2.9.50: GPU Fan: the manual slider / typed RPM can go below the curve now, for 
 v2.9.51: GPU fan spin-up: one failed reading from the AMD driver (or one that briefly said manual fan tuning is missing)
   made Panel let go of the GPU fans (driver curve, spin-up) and take them again 3 s later. Now the last good reading
   bridges up to 10 s, and the log says so. Log: the CPU_FAN line said "(null)".
+v2.9.52: once: Top Intake and Radiator curves one step up (32/38/48/58/78/100 at the same temperatures).
