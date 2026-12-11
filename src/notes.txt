@@ -244,3 +244,7 @@ v2.9.45: Fans & Temps: click the RPM figure on Top Intake, GPU Fan or AIO Fans a
   that end a manual setting end it too. GPU / AIO still only go faster than their curve.
 v2.9.46: typed RPM: no overshoot (1000 went to 1150 first): the first move goes 70% of the way, then steps by the measured
   RPM-per-% slope; 3 s to settle between steps.
+v2.9.47: CPU_FAN control (board channel 1, 0x202 / 0x209, as channel 0). When the AIO hub reports no fans of its own and CPU_FAN
+  turns, Panel takes those as "Radiator Fans": they follow the AIO tab's fan curve on the coolant (one curve, edited in
+  either tab), never below 20%, manual / typed RPM as the other cards, back to BIOS on exit. The AIO's tach lead alone on
+  CPU_FAN is never driven. Fan settings carried over from version 1.

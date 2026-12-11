@@ -51,8 +51,8 @@ int gpuFanSaveTry(GpuFanSave *s);              /* the same, but -1 instead of wa
 int gpuFanApplyTry(const GpuFanSave *s, int pct);        /* points and zero-RPM state back as saved */
 
 /* ---- control (phase 2) */
-#define FAN_NT 2                  /* controllable outputs */
-enum { FT_CHASSIS, FT_GPU };
+#define FAN_NT 3                  /* controllable outputs */
+enum { FT_CHASSIS, FT_GPU, FT_CPU };   /* FT_CPU: the board's CPU_FAN header, when fans (not the AIO's tach lead) are on it */
 #define FAN_MAXSSD 4
 enum { FSRC_CPU, FSRC_GEDGE, FSRC_GHOT, FSRC_GMEM, FSRC_COOL, FSRC_MB, FSRC_SSD0, FSRC_N = FSRC_SSD0 + FAN_MAXSSD };
 enum { FMIX_ONE, FMIX_MAX, FMIX_AVG };
@@ -71,17 +71,26 @@ typedef struct {
     int master;                   /* "Panel controls fans" */
     int delay;                    /* seconds before taking control when started with --tray (and after resume) */
     int en[FAN_NT];
-    FanCurve c[FAN_NT];           /* c[FT_CHASSIS] "Top Exhaust", c[FT_GPU] "GPU Fans" */
+    FanCurve c[FAN_NT];           /* c[FT_CHASSIS] "Top Intake", c[FT_GPU] "GPU Fans", c[FT_CPU] "Radiator Fans" */
+    int cpuSync;                  /* FT_CPU follows the AIO tab's fan curve (on the coolant), as the AIO's own fans did */
 } FanCfg;
-#define FANCFG_VERSION 1
+#define FANCFG_VERSION 2
+typedef struct {                  /* version 1 (before 2.9.47), read once to carry the settings over */
+    unsigned version, size;
+    int master, delay, en[2];
+    FanCurve c[2];
+} FanCfgV1;
 enum { FCTL_OFF, FCTL_WAIT, FCTL_ON, FCTL_SAFE, FCTL_BLOCKED, FCTL_NA, FCTL_ERR };
 
 void fanDefaults(FanCfg *c);
+void fanDefaultCpu(FanCurve *f);
 void fanSetCfg(const FanCfg *c);
 void fanSetExternal(float cpu, float coolant);    /* CPU Tctl/Tdie and the Titan's coolant, from the UI thread */
 void fanRestoreAll(int halt);                     /* back to BIOS / driver now (exit, sleep, crash); halt: stay off until fanResumed */
 void fanNudgeGpu(void);                           /* write the GPU curve again on the next tick (after a 9070XT tab write) */
 void fanResumed(void);                            /* after resume: take control again after the delay */
+void fanSetCpuFans(int on);                       /* the UI's verdict: real fans on CPU_FAN (the AIO hub has none of its own) */
+void fanSetAioCurve(const Curve *cv, int onCoolant); /* the AIO tab's fan curve, for cpuSync */
 void fanSetManual(int t, int pct);                /* testing override, not saved: pct -1 = back to the curve; also back to
                                                      the curve by itself when the curve's sensor goes above 80 C */
 

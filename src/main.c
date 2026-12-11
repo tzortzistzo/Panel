@@ -144,6 +144,7 @@ static UINT g_msgShow;
 static Settings g_set;
 static int g_tab;                              /* 0 Titan, 1 Tune Checker, 2 Fans */
 static FanCfg g_fcfg;                          /* Fans tab: the two curves and the switches */
+static int g_cpuFansUi;                        /* fans on the board's CPU_FAN (the AIO hub has none): "Radiator Fans" */
 static int g_fcurve;                           /* curve shown in the Fans tab editor: FT_CHASSIS or FT_GPU */
 static DWORD g_tcSavedAt;                      /* Tune Checker: "Saved" shown on the button */
 static int g_tcSignIn;                         /* started at sign-in: show the window if the tuning changed */
@@ -548,9 +549,21 @@ static void loadFanCfg(void)
     if (RegOpenKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, KEY_READ, &k) == ERROR_SUCCESS) {
         ok = RegQueryValueExW(k, L"FanCfg", NULL, &type, (BYTE *)&g_fcfg, &sz) == ERROR_SUCCESS && type == REG_BINARY &&
              sz == sizeof g_fcfg && g_fcfg.version == FANCFG_VERSION && g_fcfg.size == sizeof g_fcfg;
+        if (!ok) {                                       /* before 2.9.47: two outputs; carry them over, CPU_FAN gets its default */
+            FanCfgV1 o;
+            DWORD s1 = sizeof o;
+            if (RegQueryValueExW(k, L"FanCfg", NULL, &type, (BYTE *)&o, &s1) == ERROR_SUCCESS && type == REG_BINARY &&
+                s1 == sizeof o && o.version == 1 && o.size == sizeof o) {
+                fanDefaults(&g_fcfg);
+                g_fcfg.master = o.master; g_fcfg.delay = o.delay;
+                g_fcfg.c[FT_CHASSIS] = o.c[0]; g_fcfg.c[FT_GPU] = o.c[1];
+                ok = 1;
+            }
+        }
         RegCloseKey(k);
     }
     if (!ok) fanDefaults(&g_fcfg);
+    g_fcfg.cpuSync = 1;                                  /* always for now: the board's radiator fans follow the AIO curve */
     g_fcfg.master = !!g_fcfg.master;
     if (g_fcfg.delay < 0 || g_fcfg.delay > 300) g_fcfg.delay = 30;
     for (int t = 0; t < FAN_NT; t++) {
@@ -583,8 +596,17 @@ static void redraw(void);
 
 /* push to the hub now, write to the registry a moment later */
 static void titanChanged(void);
+static Profile *curProf(void);
+static int cpuSyncActive(void) { return g_fcfg.cpuSync && curProf()->sensor == SENS_LIQUID; }
+static void pushAioCurve(void) { fanSetAioCurve(&curProf()->fan, curProf()->sensor == SENS_LIQUID); }
+
 static void changed(void)
 {
+    if (g_tab == 2 && g_fcurve == FT_CPU && cpuSyncActive()) {   /* that curve is the AIO tab's fan curve */
+        pushAioCurve();
+        titanChanged();
+        return;
+    }
     if (g_tab == 2) {                                  /* the Fans tab's curves use the same editor */
         fanSetCfg(&g_fcfg);
         SetTimer(g_hwnd, TIMER_FSAVE, 700, NULL);
@@ -597,6 +619,7 @@ static void changed(void)
 static void titanChanged(void)
 {
     lkSetSettings(&g_set);
+    pushAioCurve();
     SetTimer(g_hwnd, TIMER_SAVE, 700, NULL);
     redraw();
 }
@@ -777,15 +800,20 @@ static Light *curLight(void)
 static int devIsFan(const LkDev *d) { return !d->isPump && d->type != 0x06 && d->hasSpeed; }
 static Profile *curProf(void) { return &g_set.prof[g_set.active]; }
 /* the curve editor serves the Titan tab and the Fans tab (g_tab == 2: the curve picked there) */
-static Curve *curCurve(void) { return g_tab == 2 ? &g_fcfg.c[g_fcurve].cv : g_curveTab ? &curProf()->pump : &curProf()->fan; }
+static int cpuSyncActive(void);
+static Curve *curCurve(void) { if (g_tab == 2 && g_fcurve == FT_CPU && cpuSyncActive()) return &curProf()->fan;
+                               return g_tab == 2 ? &g_fcfg.c[g_fcurve].cv : g_curveTab ? &curProf()->pump : &curProf()->fan; }
 static int curMin(void)
 {
+    if (g_tab == 2 && g_fcurve == FT_CPU) return 20;   /* the radiator fans never stop */
     if (g_tab == 2) { const FanView *v = fanView(); return g_fcurve == FT_GPU && v->gMax > v->gMin && v->gMin > 0 ? v->gMin : 0; }
     return g_curveTab ? LK_PUMP_MIN : LK_FAN_MIN;
 }
 static int pumpFixedShown(void) { return g_tab != 2 && g_curveTab == 1 && curProf()->pumpMode != PUMP_CURVE; }
-static int rangeLo(void) { return g_tab == 2 ? g_fcfg.c[g_fcurve].tMin : LK_RANGE[curProf()->sensor][0]; }
-static int rangeHi(void) { return g_tab == 2 ? g_fcfg.c[g_fcurve].tMax : LK_RANGE[curProf()->sensor][1]; }
+static int rangeLo(void) { if (g_tab == 2 && g_fcurve == FT_CPU && cpuSyncActive()) return LK_RANGE[SENS_LIQUID][0];
+                           return g_tab == 2 ? g_fcfg.c[g_fcurve].tMin : LK_RANGE[curProf()->sensor][0]; }
+static int rangeHi(void) { if (g_tab == 2 && g_fcurve == FT_CPU && cpuSyncActive()) return LK_RANGE[SENS_LIQUID][1];
+                           return g_tab == 2 ? g_fcfg.c[g_fcurve].tMax : LK_RANGE[curProf()->sensor][1]; }
 
 static void buildTargets(void)
 {
@@ -1843,6 +1871,8 @@ static void fanLive(float *t, int *pct, int *live, int *man)
 {
     const FanView *v = fanView();
     const FanCurve *f = &g_fcfg.c[g_fcurve];
+    FanCurve tmp;
+    if (g_fcurve == FT_CPU && cpuSyncActive()) { tmp = *f; tmp.cv = curProf()->fan; tmp.src = FSRC_COOL; tmp.mix = FMIX_ONE; f = &tmp; }
     *t = v->inT[g_fcurve];
     if (isnan(*t) && f->mix == FMIX_ONE) *t = v->src[f->src];
     *live = v->ok && !isnan(*t);
@@ -1919,7 +1949,7 @@ static void ftoggle(int id, int val, float right, float cy, int on)
 static float g_fsx0[FAN_NT + 1], g_fsx1[FAN_NT + 1]; /* the manual sliders (Top Intake, GPU Fan, AIO Fans), as last drawn */
 static int g_fmanDrag = -1, g_fmanT;               /* the value being dragged, and which output */
 static DWORD g_fmanAt;
-#define FDRAG(t) ((t) == FT_GPU ? 6 : (t) == FT_AIO ? 7 : 3)   /* g_dragSlider while a fan slider is held */
+#define FDRAG(t) ((t) == FT_GPU ? 6 : (t) == FT_AIO ? 7 : (t) == FT_CPU ? 8 : 3)   /* g_dragSlider while a fan slider is held */
 
 /* a typed RPM target (click the RPM figure): Panel moves the manual % until the fans run at it (rpmTick, every second) */
 static int g_rpmTgt[FAN_NT + 1], g_rpmCmd[FAN_NT + 1], g_rpmP0[FAN_NT + 1], g_rpmR0[FAN_NT + 1];   /* P0/R0: the last settled point */
@@ -1940,6 +1970,26 @@ static int titanFans(int rpm[2], int pct[2])
         if (devIsFan(&g_st.dev[i])) { rpm[n] = g_st.dev[i].rpm; pct[n] = g_st.dev[i].pct; n++; }
     return n;
 }
+/* fans on the board's CPU_FAN instead of the AIO hub: the hub reports no fans of its own and CPU_FAN turns.
+ * Decided only when both are readable; otherwise the last verdict (registry) stands. */
+static void cpuFansCheck(void)
+{
+    const FanView *v = fanView();
+    if (g_st.state != LK_OK || !v->ok || v->sio != SIO_OK || v->nch < 2) return;
+    int tr[2] = { -1, -1 }, tp[2], hubFans = titanFans(tr, tp), on;
+    if (hubFans > 0) on = 0;
+    else if (v->ch[1].rpm > 0) on = 1;
+    else return;
+    if (on == g_cpuFansUi) return;
+    g_cpuFansUi = on;
+    fanSetCpuFans(on);
+    regSet(L"CpuFansOnBoard", (DWORD)on);
+    logAdd(LG_INFO, on ? L"Fans found on the board's CPU_FAN and none on the AIO hub: Panel controls them as Radiator Fans (AIO fan curve)"
+                       : L"The AIO hub has its own fans again: CPU_FAN goes back to BIOS");
+    if (!on && g_fcurve == FT_CPU) g_fcurve = FT_CHASSIS;
+    redraw();
+}
+
 static void fanCard(float x, float y, float w, const wchar_t *name, const wchar_t *tag, ARGB tagC, int pct, int rpm, int dim, int tgt, int en,
                     int slider, int manual, int titanLines)
 {
@@ -2150,24 +2200,25 @@ static void paintFans(void)
             if (!c->shown) continue;
             float cx = x + (k % 2) * (cw + FC_GAP), cy = G_Y + (k / 2) * (FC_H + FC_GAP);
             int pct = c->pwm >= 0 ? (c->pwm * 100 + 127) / 255 : -1;
-            int ctl = i == 0 && v->canCtl[FT_CHASSIS];
-            int titan = i == 1 && !lstrcmpW(c->name, L"CPU Fan"); /* CPU_FAN header: Titan 280 RX; the board PWM is kept, the tach is the AIO pump and is not shown */
+            int ft = i == 1 ? FT_CPU : FT_CHASSIS;
+            int ctl = (i == 0 || i == 1) && v->canCtl[ft];
+            int titan = i == 1 && !lstrcmpW(c->name, L"CPU Fan") && !g_cpuFansUi; /* CPU_FAN with the Titan's tach lead only: the AIO card */
             if (titan) {                                  /* the Titan's radiator fans: curve in the AIO tab, override here */
                 aioCard(cx, cy, cw);
                 k++;
                 continue;
             }
-            const wchar_t *tag = ctl ? ctlTag(v, FT_CHASSIS, &tc, tb) : L"BIOS";
+            const wchar_t *tag = ctl ? ctlTag(v, ft, &tc, tb) : L"BIOS";
             if (!ctl) tc = T.faint;
             int sl = -1, man = 0;
-            if (ctl && v->ctl[FT_CHASSIS] == FCTL_ON) {          /* manual override slider while Panel controls it */
-                man = v->manual[FT_CHASSIS] >= 0;
-                sl = v->outPct[FT_CHASSIS] >= 0 ? v->outPct[FT_CHASSIS] : pct;
-                if (g_fmanT == FT_CHASSIS && g_fmanDrag >= 0 && (g_dragSlider == 3 || GetTickCount() - g_fmanAt < 1500)) { sl = g_fmanDrag; man = 1; }
-                if (man && g_fmanT == FT_CHASSIS && g_fmanDrag >= 0 && g_dragSlider == 3) { swprintf(tb, 48, L"Manual %d%%", g_fmanDrag); tag = tb; tc = C_AMBER; }
+            if (ctl && v->ctl[ft] == FCTL_ON) {                  /* manual override slider while Panel controls it */
+                man = v->manual[ft] >= 0;
+                sl = v->outPct[ft] >= 0 ? v->outPct[ft] : pct;
+                if (g_fmanT == ft && g_fmanDrag >= 0 && (g_dragSlider == FDRAG(ft) || GetTickCount() - g_fmanAt < 1500)) { sl = g_fmanDrag; man = 1; }
+                if (man && g_fmanT == ft && g_fmanDrag >= 0 && g_dragSlider == FDRAG(ft)) { swprintf(tb, 48, L"Manual %d%%", g_fmanDrag); tag = tb; tc = C_AMBER; }
             }
-            fanCard(cx, cy, cw, ctl ? g_fcfg.c[FT_CHASSIS].name : c->name, tag, tc, pct, c->rpm, 0, ctl ? FT_CHASSIS : -1,
-                    g_fcfg.en[FT_CHASSIS], sl, man, 0);
+            fanCard(cx, cy, cw, ctl ? g_fcfg.c[ft].name : c->name, tag, tc, pct, c->rpm, 0, ctl ? ft : -1,
+                    g_fcfg.en[ft], sl, man, 0);
             k++;
         }
     } else if (v->ok) {
@@ -2231,13 +2282,15 @@ static void paintFans(void)
     y = G_Y;
     rowLabel(x, y, ROW, L"Follow", NULL, 80);
     wchar_t sname[48];
-    fanSourceText(v, f, sname);
+    int synced = g_fcurve == FT_CPU && cpuSyncActive();
+    if (synced) lstrcpyW(sname, L"Liquid \x00B7 AIO fan curve");
+    else fanSourceText(v, f, sname);
     float pw = textW(sname, 12.5f, 1) + 40;
     if (pw > 220) pw = 220;
     fillRR(R - pw, y + ROW / 2.0f - 15, pw, 30, 8, g_hot == H_FSENSOR ? T.hover : T.track);
     text(sname, R - pw + 12, y + ROW / 2.0f - 15, pw - 34, 30, 12.5f, 1, T.text, 0);
     chevron(R - 15, y + ROW / 2.0f, T.sub);
-    zone(H_FSENSOR, R - pw, y + ROW / 2.0f - 15, pw, 30, 0, 0);
+    if (!synced) zone(H_FSENSOR, R - pw, y + ROW / 2.0f - 15, pw, 30, 0, 0);   /* synced: always the coolant */
 
     y += ROW; sep(x, y);
     wchar_t b1[16], b2[16];
@@ -2249,9 +2302,12 @@ static void paintFans(void)
 
     y += ROW; sep(x, y);
     static const wchar_t *vw[2] = { L"Graph", L"Table" };
-    const wchar_t *cn[2] = { g_fcfg.c[0].name, g_fcfg.c[1].name };
+    const wchar_t *cn[3] = { g_fcfg.c[0].name, g_fcfg.c[1].name, g_fcfg.c[2].name };
     seg(H_VIEW, x + 16 + 148, y + ROW / 2.0f, 74, vw, 2, g_view, 3);
-    seg(H_FCURVE, R, y + ROW / 2.0f, 100, cn, 2, g_fcurve, 3);
+    if (g_cpuFansUi) {                                   /* three curves: shorter labels */
+        static const wchar_t *c3[3] = { L"Top", L"GPU", L"Radiator" };
+        seg(H_FCURVE, R, y + ROW / 2.0f, 76, c3, 3, g_fcurve, 7);
+    } else seg(H_FCURVE, R, y + ROW / 2.0f, 100, cn, 2, g_fcurve, 3);
 
     y += ROW; sep(x, y);
     const Curve *c = curCurve();
@@ -3688,6 +3744,7 @@ static int rpmNow(int t)
     }
     const FanView *v = fanView();
     if (t == FT_GPU) return v->gpuOk ? v->gRpm : -1;
+    if (t == FT_CPU) return v->nch > 1 ? v->ch[1].rpm : -1;
     return v->nch > 0 ? v->ch[0].rpm : -1;
 }
 
@@ -3697,7 +3754,8 @@ static int pctNow(int t)
     const FanView *v = fanView();
     if (v->outPct[t] >= 0) return v->outPct[t];
     if (t == FT_GPU) return v->gPct;
-    return v->nch > 0 && v->ch[0].pwm >= 0 ? (v->ch[0].pwm * 100 + 127) / 255 : -1;
+    int ch = t == FT_CPU ? 1 : 0;
+    return v->nch > ch && v->ch[ch].pwm >= 0 ? (v->ch[ch].pwm * 100 + 127) / 255 : -1;
 }
 
 static int manNow(int t) { return t == FT_AIO ? (g_st.state == LK_OK ? g_st.fanManual : -1) : fanView()->manual[t]; }
@@ -3725,7 +3783,7 @@ static void rpmStart(int t, int target)
     g_rpmTgt[t] = target;
     rpmCmd(t, guess);
     logAdd(LG_INFO, L"%ls: target %d RPM (now %d RPM at %d%%, starting at %d%%)",
-           t == FT_AIO ? L"AIO Fans" : t == FT_GPU ? L"GPU Fan" : g_fcfg.c[FT_CHASSIS].name, target, r, p, g_rpmCmd[t]);
+           t == FT_AIO ? L"AIO Fans" : t == FT_GPU ? L"GPU Fan" : g_fcfg.c[t].name, target, r, p, g_rpmCmd[t]);
 }
 
 /* every second: let the fans settle 2.5 s after each change, then step the duty toward the target. The safety limits stay
@@ -3818,8 +3876,8 @@ static void closeRpmEdit(int commit)
 
 static void setSlider(int which, float x)
 {
-    if (which == 3 || which == 6 || which == 7) {      /* Fans tab: Top Intake / GPU Fan / AIO Fans manual override */
-        int t = which == 6 ? FT_GPU : which == 7 ? FT_AIO : FT_CHASSIS;
+    if (which == 3 || which == 6 || which == 7 || which == 8) {   /* Fans tab: Top Intake / GPU Fan / AIO Fans / Radiator Fans */
+        int t = which == 6 ? FT_GPU : which == 7 ? FT_AIO : which == 8 ? FT_CPU : FT_CHASSIS;
         int p = g_fsx1[t] > g_fsx0[t] ? (int)((x - g_fsx0[t]) / (g_fsx1[t] - g_fsx0[t]) * 100 + 0.5f) : 0;
         if (p < 0) p = 0;
         if (p > 100) p = 100;
@@ -4238,15 +4296,15 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                         L"Panel", MB_OK | MB_ICONINFORMATION);
             break;
         case H_FMASTER: g_fcfg.master = !g_fcfg.master; changed(); break;
-        case H_FRPM: openRpmEdit(val == FT_GPU ? FT_GPU : val == FT_AIO ? FT_AIO : FT_CHASSIS); break;
+        case H_FRPM: openRpmEdit((val >= 0 && val <= FAN_NT ? val : FT_CHASSIS)); break;
         case H_FSLIDER: {
-            int t = val == FT_GPU ? FT_GPU : val == FT_AIO ? FT_AIO : FT_CHASSIS;
+            int t = (val >= 0 && val <= FAN_NT ? val : FT_CHASSIS);
             rpmStop(t);
             g_dragSlider = FDRAG(t); g_fmanDrag = -1; g_fmanT = t; SetCapture(hwnd); setSlider(g_dragSlider, x);
             break;
         }
         case H_FAUTO:
-            rpmStop(val == FT_GPU ? FT_GPU : val == FT_AIO ? FT_AIO : FT_CHASSIS);
+            rpmStop((val >= 0 && val <= FAN_NT ? val : FT_CHASSIS));
             if (val == FT_AIO) lkSetFanManual(-1); else fanSetManual(val == FT_GPU ? FT_GPU : FT_CHASSIS, -1);
             g_fmanDrag = -1; redraw(); break;
         case H_GTLOCK: gtLocked(); g_gtLock = !g_gtLock; redraw(); break;
@@ -4498,6 +4556,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             else { RECT pr = pulseRect(); InvalidateRect(hwnd, &pr, FALSE); }
         } else if (wp == TIMER_STATUS) {
             rpmTick();
+            cpuFansCheck();
             statusTick();
             trayEnsure(hwnd);
             static int updLast = -1;                     /* "Up to date" goes back to "Check for updates" after 5 s */
@@ -4688,6 +4747,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
     else logAdd(LG_INFO, L"Panel %ls started%ls", PANEL_VERSION, startHidden ? L" with Windows" : L"");
     updStart(g_hwnd, WM_X_UPD);
     updSetLocked(regGet(L"UpdLocked", 0) != 0);
+    g_cpuFansUi = regGet(L"CpuFansOnBoard", 0) != 0;
+    fanSetCpuFans(g_cpuFansUi);
+    pushAioCurve();
     SetTimer(g_hwnd, TIMER_STATUS, 1000, NULL);
     osdSetCfg(&g_osd);
     if (startDelay) SetTimer(g_hwnd, TIMER_TCSIGNIN, 60000, NULL);   /* Tune Check's "one minute after sign-in" check */
