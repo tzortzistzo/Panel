@@ -4856,6 +4856,16 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
         saveSettings();
         regSet(L"NoctuaCurves3", 1);
     }
+    if (!regGet(L"NoctuaCurves4", 0)) {                  /* 2.9.56, once: the coolant reads ~35 C at idle (the Titan's LED heat), so the
+                                                          * radiator curve starts low there: ~580 RPM idle, ~670 in games */
+        static const unsigned char rx[6] = { 30, 34, 36, 38, 41, 44 }, ry[6] = { 30, 35, 45, 58, 80, 100 };
+        Curve *c = &curProf()->fan;
+        c->n = 6; memcpy(c->x, rx, 6); memcpy(c->y, ry, 6);
+        logAdd(LG_INFO, L"Radiator curve (profile %d) for a quiet idle: 30/30 34/35 36/45 38/58 41/80 44/100", g_set.active + 1);
+        lkSetSettings(&g_set);
+        saveSettings();
+        regSet(L"NoctuaCurves4", 1);
+    }
     g_gpuQuiet = regGet(L"GpuQuiet", 0) != 0;
     {
         FanCurve alt;
