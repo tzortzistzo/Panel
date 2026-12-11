@@ -258,3 +258,5 @@ v2.9.51: GPU fan spin-up: one failed reading from the AMD driver (or one that br
   bridges up to 10 s, and the log says so. Log: the CPU_FAN line said "(null)".
 v2.9.52: once: Top Intake and Radiator curves one step up (32/38/48/58/78/100 at the same temperatures).
 v2.9.53: once: Top Intake 34/42/52/62/80/100, Radiator 36/44/58/68/85/100 (about 900 RPM each in games).
+v2.9.54: GPU fan: Normal / Quiet curve (Curves -> GPU, next to Follow). Normal is the curve you had; Quiet 30/18 56/24 60/26
+  65/29 71/35 76/44 81/62 86/100. Each keeps its own edits; the one not in use is kept in the registry (GpuCurveAlt).

@@ -3,7 +3,7 @@
 
 /* Panel's own version: the update check compares it with version.txt in github.com/tzortzistzo/panel.
  * Keep it equal to FILEVERSION in app.rc and the version in app.manifest. */
-#define PANEL_VERSION L"2.9.53"
+#define PANEL_VERSION L"2.9.54"
 
 enum { UPD_NONE, UPD_AVAILABLE, UPD_BUSY, UPD_FAILED, UPD_READY,
        UPD_CHECKING, UPD_LATEST, UPD_CHECKFAIL };   /* the last three only after "Check for updates" */

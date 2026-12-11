@@ -98,7 +98,7 @@ static unsigned accentRgb(void) { return T.dark ? ACCENT_DARK : ACCENT_LIGHT; }
 
 enum { H_NONE, H_TAB, H_EXITINFO, H_PUMPMODE, H_THEME, H_TARGET, H_FX, H_FX2, H_FX3, H_FX4, H_GROUP, H_SLOT, H_SWATCH, H_PALETTE, H_BRIGHT, H_SPEED, H_SYNC, H_PROFILE, H_COPY,
        H_SENSOR, H_VIEW, H_CURVE, H_POINT, H_GRAPH, H_ADDPT, H_DELPT, H_AUTOSTART, H_QUITICUE, H_CPUINFO, H_TCSAVE, H_TCCHECK, H_TCINFO, H_FCOPY,
-       H_FMASTER, H_FEN, H_FCURVE, H_FSENSOR, H_FSTEP, H_FSLIDER, H_FAUTO, H_FRPM,
+       H_FMASTER, H_FEN, H_FCURVE, H_FSENSOR, H_FSTEP, H_FSLIDER, H_FAUTO, H_FRPM, H_FGQUIET,
        H_GTSTEP, H_GTSLIDER, H_GTAPPLY, H_GTRESET, H_GTCUR, H_GTSTART, H_GTCOPY, H_GTSLOT, H_GTSAVE, H_GTCLEAR, H_OSDON, H_OSDITEM, H_GTAUTO, H_RTSSSTART, H_GTLOCK, H_STATUS, H_LOGS, H_CVEDIT, H_CVREVERT, H_CVDONE, H_UPDATE, H_UPDCHECK, H_UPDLOCK, H_UPDVERS };
 
 #define WM_X_STATUS (WM_APP + 1)
@@ -144,6 +144,7 @@ static UINT g_msgShow;
 static Settings g_set;
 static int g_tab;                              /* 0 Titan, 1 Tune Checker, 2 Fans */
 static FanCfg g_fcfg;                          /* Fans tab: the two curves and the switches */
+static int g_gpuQuiet;                          /* the GPU fan curve in use is the Quiet one; the other is kept in GpuCurveAlt */
 static int g_cpuFansUi;                        /* fans on the board's CPU_FAN (the AIO hub has none): "Radiator Fans" */
 static int g_fcurve;                           /* curve shown in the Fans tab editor: FT_CHASSIS or FT_GPU */
 static DWORD g_tcSavedAt;                      /* Tune Checker: "Saved" shown on the button */
@@ -596,6 +597,42 @@ static void redraw(void);
 
 /* push to the hub now, write to the registry a moment later */
 static void titanChanged(void);
+/* GPU fan: Normal / Quiet. The curve in use lives in g_fcfg.c[FT_GPU]; the other one in the registry (GpuCurveAlt). */
+static void gpuAltSave(const FanCurve *alt)
+{
+    HKEY k;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) != ERROR_SUCCESS) return;
+    RegSetValueExW(k, L"GpuCurveAlt", 0, REG_BINARY, (const BYTE *)alt, sizeof *alt);
+    RegCloseKey(k);
+}
+
+static int gpuAltLoad(FanCurve *alt)
+{
+    HKEY k;
+    DWORD type, sz = sizeof *alt;
+    int ok = 0;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, KEY_QUERY_VALUE, &k) != ERROR_SUCCESS) return 0;
+    ok = RegQueryValueExW(k, L"GpuCurveAlt", NULL, &type, (BYTE *)alt, &sz) == ERROR_SUCCESS && type == REG_BINARY && sz == sizeof *alt &&
+         alt->cv.n >= 2 && alt->cv.n <= LK_MAXPTS;
+    RegCloseKey(k);
+    return ok;
+}
+
+static void saveFanCfg(void);
+static void gpuQuietSet(int on)
+{
+    if (on == g_gpuQuiet) return;
+    FanCurve alt;
+    if (!gpuAltLoad(&alt)) return;
+    FanCurve cur = g_fcfg.c[FT_GPU];
+    g_fcfg.c[FT_GPU] = alt;
+    gpuAltSave(&cur);
+    g_gpuQuiet = on;
+    regSet(L"GpuQuiet", (DWORD)on);
+    fanSetCfg(&g_fcfg);
+    saveFanCfg();
+}
+
 static Profile *curProf(void);
 static int cpuSyncActive(void) { return g_fcfg.cpuSync && curProf()->sensor == SENS_LIQUID; }
 static void pushAioCurve(void) { fanSetAioCurve(&curProf()->fan, curProf()->sensor == SENS_LIQUID); }
@@ -2292,6 +2329,10 @@ static void paintFans(void)
     text(sname, R - pw + 12, y + ROW / 2.0f - 15, pw - 34, 30, 12.5f, 1, T.text, 0);
     chevron(R - 15, y + ROW / 2.0f, T.sub);
     if (!synced) zone(H_FSENSOR, R - pw, y + ROW / 2.0f - 15, pw, 30, 0, 0);   /* synced: always the coolant */
+    if (g_fcurve == FT_GPU) {                            /* the GPU fan: Normal or Quiet curve */
+        static const wchar_t *gq[2] = { L"Normal", L"Quiet" };
+        seg(H_FGQUIET, R - pw - 10, y + ROW / 2.0f, 68, gq, 2, g_gpuQuiet, 3);
+    }
 
     y += ROW; sep(x, y);
     wchar_t b1[16], b2[16];
@@ -4302,6 +4343,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                         L"Panel", MB_OK | MB_ICONINFORMATION);
             break;
         case H_FMASTER: g_fcfg.master = !g_fcfg.master; changed(); break;
+        case H_FGQUIET:
+            if ((val == 0 || val == 1) && val != g_gpuQuiet) { gpuQuietSet(val); logAdd(LG_INFO, L"GPU fan curve: %ls", g_gpuQuiet ? L"Quiet" : L"Normal"); redraw(); }
+            break;
         case H_FRPM: openRpmEdit((val >= 0 && val <= FAN_NT ? val : FT_CHASSIS)); break;
         case H_FSLIDER: {
             int t = (val >= 0 && val <= FAN_NT ? val : FT_CHASSIS);
@@ -4802,6 +4846,19 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
         lkSetSettings(&g_set);
         saveSettings();
         regSet(L"NoctuaCurves3", 1);
+    }
+    g_gpuQuiet = regGet(L"GpuQuiet", 0) != 0;
+    {
+        FanCurve alt;
+        if (!gpuAltLoad(&alt)) {                         /* 2.9.54: the Quiet GPU curve, made once from the one in use (kept as Normal) */
+            static const unsigned char qx[8] = { 30, 56, 60, 65, 71, 76, 81, 86 }, qy[8] = { 18, 24, 26, 29, 35, 44, 62, 100 };
+            alt = g_fcfg.c[FT_GPU];
+            if (g_gpuQuiet) { g_gpuQuiet = 0; regSet(L"GpuQuiet", 0); }
+            lstrcpyW(alt.name, g_fcfg.c[FT_GPU].name);
+            alt.cv.n = 8; memcpy(alt.cv.x, qx, 8); memcpy(alt.cv.y, qy, 8);
+            gpuAltSave(&alt);
+            logAdd(LG_INFO, L"GPU fan: Quiet curve added (30/18 56/24 60/26 65/29 71/35 76/44 81/62 86/100); Normal is the one you had");
+        }
     }
     fanSetCpuFans(g_cpuFansUi);
     pushAioCurve();
