@@ -4748,6 +4748,25 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
     updStart(g_hwnd, WM_X_UPD);
     updSetLocked(regGet(L"UpdLocked", 0) != 0);
     g_cpuFansUi = regGet(L"CpuFansOnBoard", 0) != 0;
+    if (!regGet(L"NoctuaCurves1", 0)) {                  /* 2.9.49, once: curves for the Noctua G2 fans (asked for by the user) */
+        static const unsigned char tx[6] = { 40, 55, 65, 72, 80, 86 }, ty[6] = { 28, 33, 42, 52, 72, 100 };
+        static const unsigned char rx[6] = { 28, 32, 35, 38, 41, 44 }, ry[6] = { 28, 33, 42, 52, 72, 100 };
+        wchar_t was[120] = L"", p[16];
+        Curve *c = &g_fcfg.c[FT_CHASSIS].cv;
+        for (int i = 0; i < c->n; i++) { swprintf(p, 16, L"%d/%d ", c->x[i], c->y[i]); lstrcatW(was, p); }
+        logAdd(LG_INFO, L"Noctua curves: Top Intake was %ls", was);
+        c->n = 6; memcpy(c->x, tx, 6); memcpy(c->y, ty, 6);
+        c = &curProf()->fan;
+        was[0] = 0;
+        for (int i = 0; i < c->n; i++) { swprintf(p, 16, L"%d/%d ", c->x[i], c->y[i]); lstrcatW(was, p); }
+        logAdd(LG_INFO, L"Noctua curves: AIO / Radiator fan curve of profile %d was %ls", g_set.active + 1, was);
+        c->n = 6; memcpy(c->x, rx, 6); memcpy(c->y, ry, 6);
+        fanSetCfg(&g_fcfg);
+        saveFanCfg();
+        lkSetSettings(&g_set);
+        saveSettings();
+        regSet(L"NoctuaCurves1", 1);
+    }
     fanSetCpuFans(g_cpuFansUi);
     pushAioCurve();
     SetTimer(g_hwnd, TIMER_STATUS, 1000, NULL);
