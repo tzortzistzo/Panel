@@ -3289,9 +3289,35 @@ static void delPoint(int i)
 }
 
 /* ------------------------------------------------------------------ window */
+/* popup menus follow the theme: uxtheme's SetPreferredAppMode (ordinal 135) and FlushMenuThemes (136), the
+ * calls Windows' own apps use for dark menus (Windows 10 1903 and later; elsewhere they're missing and nothing
+ * happens). AllowDarkModeForWindow (133) lets this window's menus pick it up. */
+static void darkMenus(HWND hwnd, int dark)
+{
+    static HMODULE ux;
+    static int (WINAPI *setMode)(int);
+    static void (WINAPI *flush)(void);
+    static BOOL (WINAPI *allowWnd)(HWND, BOOL);
+    if (!ux) {
+        ux = LoadLibraryExW(L"uxtheme.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (!ux) return;
+        OSVERSIONINFOW vi = { sizeof vi };
+        typedef LONG (WINAPI *RtlGV)(OSVERSIONINFOW *);
+        RtlGV gv = (RtlGV)(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion");
+        if (!gv || gv(&vi) != 0 || vi.dwBuildNumber < 18362) return;   /* the ordinals are only these calls from 1903 */
+        setMode = (int (WINAPI *)(int))(void *)GetProcAddress(ux, MAKEINTRESOURCEA(135));
+        flush = (void (WINAPI *)(void))(void *)GetProcAddress(ux, MAKEINTRESOURCEA(136));
+        allowWnd = (BOOL (WINAPI *)(HWND, BOOL))(void *)GetProcAddress(ux, MAKEINTRESOURCEA(133));
+    }
+    if (setMode) setMode(dark ? 2 : 3);                 /* 2 = force dark, 3 = force light */
+    if (allowWnd && hwnd) allowWnd(hwnd, dark);
+    if (flush) flush();
+}
+
 static void applyTheme(int dark)
 {
     T = dark ? DARK : LIGHT;
+    darkMenus(g_hwnd, dark);
     if (g_editBrush) DeleteObject(g_editBrush);
     if (g_cellBrush) DeleteObject(g_cellBrush);
     g_editBrush = CreateSolidBrush(T.bgRGB);
