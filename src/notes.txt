@@ -289,3 +289,6 @@ v2.9.65: a more modern dark look: deep blue-grey page with soft colour light beh
 v2.9.66: fan cards show a ring gauge for the % (how fast, at a glance). New Settings page (bottom of the navigation):
   Start with Windows, Theme (Dark / Light), Updates (version and status, Lock this version, Check / Update) and Versions
   (the last releases, Install on any). The footer keeps the version and an Update button when one is out.
+v2.9.67: futuristic dark look: near-black navy page with cyan / violet / magenta light behind, cards and the header with
+  a cyan-to-violet rim, neon (gradient + glow) switches, selected pills, the active page in the navigation and the fan
+  gauges; cyan accent.

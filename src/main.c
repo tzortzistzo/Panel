@@ -53,9 +53,9 @@ static const Theme LIGHT = { 0,
 /* dark (2.9.65): a deep blue-grey page with soft colour light behind (paintMesh), glass cards (white at a few
  * percent, so the light shows through), cool off-white text and a light blue accent */
 static const Theme DARK = { 1,
-    ARGBC(0x0C1216), 0x10FFFFFF, 0x17FFFFFF, ARGBC(0xE8EEF1), ARGBC(0xA7B3BB), ARGBC(0x6F7C85),
+    ARGBC(0x080B14), 0x10FFFFFF, 0x17FFFFFF, ARGBC(0xE8EEF1), ARGBC(0xA7B3BB), ARGBC(0x6F7C85),
     0x17FFFFFF, ARGBC(0xE8EEF1), ARGBC(0x0F171C), 0x26FFFFFF, 0x24FFFFFF, 0x12FFFFFF, ARGBC(0xE8EEF1),
-    RGB(0x0C, 0x12, 0x16), RGB(0x17, 0x1F, 0x25), RGB(0xE8, 0xEE, 0xF1), RGB(0xA7, 0xB3, 0xBB), RGB(0x24, 0x2D, 0x33),
+    RGB(0x08, 0x0B, 0x14), RGB(0x15, 0x19, 0x24), RGB(0xE8, 0xEE, 0xF1), RGB(0xA7, 0xB3, 0xBB), RGB(0x24, 0x2D, 0x33),
     RGB(0x1E, 0x27, 0x2D) };
 
 static Theme T;
@@ -63,8 +63,9 @@ static Theme T;
 #define C_AMBER ARGBC(0xFF9F0A)
 #define C_RED   ARGBC(0xFF3B30)
 #define ACCENT_LIGHT 0x2563EB      /* a deeper blue on cream */
-#define ACCENT_DARK  0x79B6E3      /* a soft light blue on the blue-grey dark */
-#define GROUP_SOLID() (T.dark ? ARGBC(0x161E24) : T.group)   /* where the card colour must cover what is under it */
+#define ACCENT_DARK  0x22D3EE      /* neon cyan (2.9.67); its partner is NEON_2 */
+#define NEON_2       0xA78BFA      /* violet: the other end of the dark theme's gradients */
+#define GROUP_SOLID() (T.dark ? ARGBC(0x131722) : T.group)   /* where the card colour must cover what is under it */
 static ARGB  C_ACCENT(void) { return ARGBC(T.dark ? ACCENT_DARK : ACCENT_LIGHT); }
 static unsigned accentRgb(void) { return T.dark ? ACCENT_DARK : ACCENT_LIGHT; }
 
@@ -211,6 +212,45 @@ static void fillRR(float x, float y, float w, float h, float r, ARGB c)
     GdipFillPath(G, (GpBrush *)b, p);
     GdipDeleteBrush((GpBrush *)b);
     GdipDeletePath(p);
+}
+
+/* the dark theme's neon: cyan to violet, left to right across the shape */
+static GpLineGradient *neonBrush(float x, float y, float w, unsigned a1, unsigned a2)
+{
+    GpPointF p1 = { x * S, y * S }, p2 = { (x + w) * S, y * S };
+    GpLineGradient *lb = NULL;
+    GdipCreateLineBrush(&p1, &p2, ((ARGB)a1 << 24) | ACCENT_DARK, ((ARGB)a2 << 24) | NEON_2, WrapModeTileFlipX, &lb);
+    return lb;
+}
+
+static void fillRRNeon(float x, float y, float w, float h, float r, unsigned a)
+{
+    GpPath *p = rrPath(x, y, w, h, r);
+    GpLineGradient *b = neonBrush(x, y, w, a, a);
+    GdipFillPath(G, (GpBrush *)b, p);
+    GdipDeleteBrush((GpBrush *)b);
+    GdipDeletePath(p);
+}
+
+static void strokeRRNeon(float x, float y, float w, float h, float r, float pw, unsigned a1, unsigned a2)
+{
+    GpPath *p = rrPath(x, y, w, h, r);
+    GpLineGradient *b = neonBrush(x, y, w, a1, a2);
+    GpPen *pen = NULL;
+    GdipCreatePen2((GpBrush *)b, pw * S, UnitPixel, &pen);
+    GdipDrawPath(G, pen, p);
+    GdipDeletePen(pen);
+    GdipDeleteBrush((GpBrush *)b);
+    GdipDeletePath(p);
+}
+
+/* a soft glow: a few widening, fading rounded rectangles around a shape */
+static void glowRR(float x, float y, float w, float h, float r, ARGB c)
+{
+    for (int i = 3; i >= 1; i--) {
+        float g = i * 2.5f;
+        fillRR(x - g, y - g, w + 2 * g, h + 2 * g, r + g, (c & 0x00FFFFFFu) | ((ARGB)(0x10 + (3 - i) * 0x08) << 24));
+    }
 }
 
 static void circle(float cx, float cy, float r, ARGB c)
@@ -898,7 +938,7 @@ static void buildTargets(void)
 }
 
 /* ------------------------------------------------------------------ widgets */
-static void group(float x, float y, float h) { fillRR(x, y, COLW, h, 18, T.group); if (T.dark) strokeRR(x + 0.5f, y + 0.5f, COLW - 1, h - 1, 18, 1, 0x14FFFFFF); }
+static void group(float x, float y, float h) { fillRR(x, y, COLW, h, 18, T.group); if (T.dark) strokeRRNeon(x + 0.5f, y + 0.5f, COLW - 1, h - 1, 18, 1, 0x40, 0x30); }
 static void sep(float x, float y) { line(x + 16, y, x + COLW - 16, y, 1, T.line); }
 static void sectionTitle(const wchar_t *s, float x, float y) { text(s, x + 16, y, 240, 22, 14, 1, T.text, 0); }
 /* a title with what it's about, in grey after it */
@@ -922,8 +962,9 @@ static void rowLabel(float x, float y, float h, const wchar_t *label, const wcha
 /* the selected segment: a lighter fill with a hairline edge, so it looks raised (no colour) */
 static void segRaised(float x, float y, float w, float h)
 {
-    fillRR(x, y, w, h, h / 2, T.dark ? 0x2EFFFFFF : T.knob);
-    strokeRR(x + 0.25f, y + 0.25f, w - 0.5f, h - 0.5f, h / 2, 0.6f, T.dark ? 0x26FFFFFF : T.line);
+    if (T.dark) { fillRRNeon(x, y, w, h, h / 2, 0x3A); strokeRRNeon(x + 0.3f, y + 0.3f, w - 0.6f, h - 0.6f, h / 2, 0.9f, 0x90, 0x70); return; }
+    fillRR(x, y, w, h, h / 2, T.knob);
+    strokeRR(x + 0.25f, y + 0.25f, w - 0.5f, h - 0.5f, h / 2, 0.6f, T.line);
 }
 
 /* segmented control, right-aligned at `right`, centred on `cy` */
@@ -969,7 +1010,8 @@ static void segW(int id, float right, float cy, const float *sw, const wchar_t *
 static void toggle(int id, float right, float cy, int on)
 {
     float w = 42, h = 25, x = right - w, y = cy - h / 2;
-    fillRR(x, y, w, h, h / 2, on ? C_ACCENT() : (g_hot == id ? T.hover : T.track));
+    if (on && T.dark) { glowRR(x, y, w, h, h / 2, ACCENT_DARK); fillRRNeon(x, y, w, h, h / 2, 0xFF); }
+    else fillRR(x, y, w, h, h / 2, on ? C_ACCENT() : (g_hot == id ? T.hover : T.track));
     float kx = on ? x + w - h / 2 : x + h / 2;
     circle(kx, cy + 0.6f, h / 2 - 2.2f, 0x22000000);
     circle(kx, cy, h / 2 - 2.5f, KNOB_C());
@@ -1022,10 +1064,24 @@ static void gauge(float cx, float cy, float r, float pw, int pct, ARGB c)
     GdipDeletePen(pen);
     if (pct <= 0) return;
     if (pct > 100) pct = 100;
+    float sweep = 270.0f * pct / 100;
+    if (T.dark && c == C_ACCENT()) {                     /* neon: a faint wide glow, then the cyan-violet arc */
+        GpLineGradient *b = neonBrush(cx - r, cy - r, 2 * r, 0x30, 0x30);
+        GdipCreatePen2((GpBrush *)b, pw * 2.6f * S, UnitPixel, &pen);
+        GdipSetPenStartCap(pen, LineCapRound); GdipSetPenEndCap(pen, LineCapRound);
+        GdipDrawArc(G, pen, (cx - r) * S, (cy - r) * S, 2 * r * S, 2 * r * S, 135, sweep);
+        GdipDeletePen(pen); GdipDeleteBrush((GpBrush *)b);
+        b = neonBrush(cx - r, cy - r, 2 * r, 0xFF, 0xFF);
+        GdipCreatePen2((GpBrush *)b, pw * S, UnitPixel, &pen);
+        GdipSetPenStartCap(pen, LineCapRound); GdipSetPenEndCap(pen, LineCapRound);
+        GdipDrawArc(G, pen, (cx - r) * S, (cy - r) * S, 2 * r * S, 2 * r * S, 135, sweep);
+        GdipDeletePen(pen); GdipDeleteBrush((GpBrush *)b);
+        return;
+    }
     GdipCreatePen1(c, pw * S, UnitPixel, &pen);
     GdipSetPenStartCap(pen, LineCapRound);
     GdipSetPenEndCap(pen, LineCapRound);
-    GdipDrawArc(G, pen, (cx - r) * S, (cy - r) * S, 2 * r * S, 2 * r * S, 135, 270.0f * pct / 100);
+    GdipDrawArc(G, pen, (cx - r) * S, (cy - r) * S, 2 * r * S, 2 * r * S, 135, sweep);
     GdipDeletePen(pen);
 }
 
@@ -1142,7 +1198,7 @@ static void paintHeader(void)
 {
     wchar_t sub[160], v[24];
     fillRR(LCOL, HY, WIN_W - LCOL - RMARG, HH, 20, T.group);
-    if (T.dark) strokeRR(LCOL + 0.5f, HY + 0.5f, WIN_W - LCOL - RMARG - 1, HH - 1, 20, 1, 0x14FFFFFF);
+    if (T.dark) strokeRRNeon(LCOL + 0.5f, HY + 0.5f, WIN_W - LCOL - RMARG - 1, HH - 1, 20, 1, 0x55, 0x40);
     /* the page's name; the navigation is on the left now */
     static const wchar_t *titles[6] = { L"AIO", L"Volts", L"Fans & Temps", L"GPU", L"Game Overlay", L"Settings" };   /* by g_tab */
     float after = LCOL + 20;
@@ -3092,7 +3148,7 @@ static void paintSidebar(void)
 {
     float x = 18, w = SIDE_W - 18, y = HY;
     fillRR(x, y, w, g_winH - HY - 18, 20, T.group);
-    if (T.dark) strokeRR(x + 0.5f, y + 0.5f, w - 1, g_winH - HY - 19, 20, 1, 0x14FFFFFF);
+    if (T.dark) strokeRRNeon(x + 0.5f, y + 0.5f, w - 1, g_winH - HY - 19, 20, 1, 0x40, 0x30);
     float wmH = 17, wmW = wmH * wordmarkAspect();
     if (wmW > w - 32) { wmW = w - 32; wmH = wmW / wordmarkAspect(); }
     drawWordmark(x + 16, y + 26, wmW, wmH);
@@ -3104,7 +3160,8 @@ static void paintSidebar(void)
         int on = g_tab < 5 && kTabOrder[g_tab] == i, hot = g_hot == H_TAB && g_hotSeg == i;
         float ry = iy + i * 42;
         if (on) {
-            fillRR(x + 8, ry, w - 16, 36, 18, T.track);
+            if (T.dark) { fillRRNeon(x + 8, ry, w - 16, 36, 18, 0x2A); strokeRRNeon(x + 8.5f, ry + 0.5f, w - 17, 35, 18, 1, 0x70, 0x50); }
+            else fillRR(x + 8, ry, w - 16, 36, 18, T.track);
             fillRR(x + 8, ry + 9, 3, 18, 1.5f, C_ACCENT());
         } else if (hot) fillRR(x + 8, ry, w - 16, 36, 18, T.hover);
         ARGB c = on ? T.text : hot ? T.text : T.sub;
@@ -3379,9 +3436,9 @@ static void setupG(HDC dc)
 static void paintMesh(int w, int h)
 {
     static const struct { float cx, cy, r; ARGB c; } spot[3] = {
-        { 0.12f, 0.08f, 0.62f, 0x52468CC8 },              /* blue, top left */
-        { 0.92f, 0.38f, 0.55f, 0x3D2EA080 },              /* green-teal, right */
-        { 0.45f, 1.05f, 0.55f, 0x26E6785F },              /* coral, bottom */
+        { 0.10f, 0.05f, 0.60f, 0x3822D3EE },              /* cyan, top left */
+        { 0.95f, 0.40f, 0.55f, 0x408B5CF6 },              /* violet, right */
+        { 0.40f, 1.08f, 0.55f, 0x24EC4899 },              /* magenta, bottom */
     };
     for (int i = 0; i < 3; i++) {
         float r = spot[i].r * w, cx = spot[i].cx * w, cy = spot[i].cy * h;
