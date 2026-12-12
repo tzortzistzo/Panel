@@ -1755,7 +1755,7 @@ static __attribute__((unused)) void paintCooling(void)
         else paintTable(c);
         wchar_t cap[80];                                 /* what this graph is */
         swprintf(cap, 80, L"%ls speed by %ls temperature", g_curveTab ? L"Pump" : L"Radiator fan", p->sensor ? L"CPU" : L"liquid");
-        if (g_view == 0) text(cap, PX0, GR_TOP - 2, PX1 - PX0, 18, 11.5f, 1, T.sub, 1);
+        if (g_view == 0) text(cap, PX0, GR_TOP + 6, PX1 - PX0, 18, 11.5f, 1, T.sub, 1);   /* midway between the row line above and the 100% line */
     } else {
         /* a fixed pump mode is on: the pump curve is kept but not used, so it isn't shown */
         wchar_t msg[96];
@@ -2561,7 +2561,7 @@ static void paintFans(void)
         static const wchar_t *fn[4] = { L"Top fan", L"GPU fan", L"Radiator fan", L"Pump" };
         wchar_t cap[96];
         swprintf(cap, 96, L"%ls speed by %ls", g_fcurve == FT_CPU && !g_cpuFansUi ? L"AIO fan" : fn[g_fcurve], sname);
-        text(cap, PX0, GR_TOP - 2, PX1 - PX0, 18, 11.5f, 1, T.sub, 1);
+        text(cap, PX0, GR_TOP + 6, PX1 - PX0, 18, 11.5f, 1, T.sub, 1);   /* midway between the row line above and the 100% line */
     }
 
     y = GR_TOP + GR_H;
