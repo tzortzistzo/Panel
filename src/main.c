@@ -1908,7 +1908,7 @@ static __attribute__((unused)) void paintCooling(void)
         else paintTable(c);
         wchar_t cap[80];                                 /* what this graph is */
         swprintf(cap, 80, L"%ls speed by %ls temperature", g_curveTab ? L"Pump" : L"Radiator fan", p->sensor ? L"CPU" : L"liquid");
-        if (g_view == 0) text(cap, PX0, GR_TOP - 2, PX1 - PX0, 18, 11.5f, 1, T.sub, 1);
+        if (g_view == 0) { if (T.sx) caps(cap, PX0, GR_TOP - 4, PX1 - PX0, 14, 9.5f, 1, 1.4f, T.sub, 1); else text(cap, PX0, GR_TOP - 2, PX1 - PX0, 18, 11.5f, 1, T.sub, 1); }
     } else {
         /* a fixed pump mode is on: the pump curve is kept but not used, so it isn't shown */
         wchar_t msg[96];
@@ -2726,7 +2726,7 @@ static void paintFans(void)
         static const wchar_t *fn[4] = { L"Top Intake", L"GPU fan", L"Radiator fan", L"Pump" };
         wchar_t cap[96];
         swprintf(cap, 96, L"%ls speed by %ls", g_fcurve == FT_CPU && !g_cpuFansUi ? L"AIO fan" : fn[g_fcurve], sname);
-        text(cap, PX0, GR_TOP - 2, PX1 - PX0, 18, 11.5f, 1, T.sub, 1);
+        { if (T.sx) caps(cap, PX0, GR_TOP - 4, PX1 - PX0, 14, 9.5f, 1, 1.4f, T.sub, 1); else text(cap, PX0, GR_TOP - 2, PX1 - PX0, 18, 11.5f, 1, T.sub, 1); }
     }
 
     y = GR_TOP + GR_H;
@@ -3342,8 +3342,12 @@ static void paintSidebar(void)
             int on = i < 5 ? g_tab < 5 && kTabOrder[g_tab] == i : g_tab == 5, hot = g_hot == H_TAB && g_hotSeg == i;
             if (on) fillRR(0, ry + 10, 3, 20, 0, T.text);
             ARGB c = on || hot ? T.text : T.sub;
-            navIcon(i, 40, ry + 20, on ? T.text : hot ? T.text : T.faint);
-            caps(i < 5 ? nm[i] : L"Settings", 60, ry, SIDE_W - 64, 40, 12, on ? 2 : 1, 1.6f, c, 0);
+            navIcon(i, 32, ry + 20, on ? T.text : hot ? T.text : T.faint);
+            /* the name fits between the icon and the divider with a 16 px gap: tighter spacing, then smaller, if needed */
+            const wchar_t *nl = i < 5 ? nm[i] : L"Settings";
+            float room = SIDE_W - 52 - 16, ts = 12, tr = 1.6f;
+            while (capsW(nl, ts, 2, tr) > room && (tr > 0.6f || ts > 10.5f)) { if (tr > 0.6f) tr -= 0.2f; else ts -= 0.5f; }
+            caps(nl, 52, ry, room, 40, ts, on ? 2 : 1, tr, c, 0);
             zone(H_TAB, 0, ry, SIDE_W, 40, 0, i);
         }
         return;
