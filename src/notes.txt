@@ -337,3 +337,7 @@ v2.9.80
 
 v2.9.81
 - Fans & Temps: bigger rings (the % inside them bigger too), coloured again by how hard the fan runs (green, amber from 70%, red from 90%); an arrow between the name and what it follows, with more room.
+
+v2.9.82
+- Back to the 2.9.72 look (the Black / "SpaceX" style of 2.9.73-2.9.81 is removed): Dark and Light themes, cards, the Lucide icons. Keeps the 2.9.71 fixes (fan watchdog, NVMe thread, sleep order, RTSS checks).
+- Footer: more room around the dot before Check for updates.
