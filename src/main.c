@@ -100,7 +100,7 @@ static unsigned accentRgb(void) { return T.dark ? ACCENT_DARK : ACCENT_LIGHT; }
 
 enum { H_NONE, H_TAB, H_EXITINFO, H_PUMPMODE, H_THEME, H_TARGET, H_FX, H_FX2, H_FX3, H_FX4, H_GROUP, H_SLOT, H_SWATCH, H_PALETTE, H_BRIGHT, H_SPEED, H_SYNC, H_PROFILE, H_COPY,
        H_SENSOR, H_VIEW, H_CURVE, H_POINT, H_GRAPH, H_ADDPT, H_DELPT, H_AUTOSTART, H_QUITICUE, H_CPUINFO, H_TCSAVE, H_TCCHECK, H_TCINFO, H_FCOPY,
-       H_FMASTER, H_FEN, H_FCURVE, H_FSENSOR, H_FSTEP, H_FSLIDER, H_FAUTO, H_FRPM, H_FGQUIET, H_SENSORDD, H_PUMPDD, H_FADV, H_RGBON, H_GOCURVES,
+       H_FMASTER, H_FEN, H_FCURVE, H_FSENSOR, H_FSTEP, H_FSLIDER, H_FAUTO, H_FRPM, H_FGQUIET, H_SENSORDD, H_PUMPDD, H_FADV, H_RGBON, H_GOCURVES, H_RADROW,
        H_GTSTEP, H_GTSLIDER, H_GTAPPLY, H_GTRESET, H_GTCUR, H_GTSTART, H_GTCOPY, H_GTSLOT, H_GTSAVE, H_GTCLEAR, H_OSDON, H_OSDITEM, H_GTAUTO, H_RTSSSTART, H_GTLOCK, H_STATUS, H_LOGS, H_CVEDIT, H_CVREVERT, H_CVDONE, H_UPDATE, H_UPDCHECK, H_UPDLOCK, H_UPDVERS };
 
 #define WM_X_STATUS (WM_APP + 1)
@@ -380,6 +380,11 @@ static DWORD regGet(const wchar_t *name, DWORD def)
     return v;
 }
 
+static wchar_t g_radName[48];                    /* the radiator fans' name, set by the user ("" = "Radiator fans") */
+static int g_radCount = 1;                        /* how many fans on the header (a Y-splitter shows one tach) */
+static float g_radEditY;                         /* where the radiator fans' row is (the name box opens over it) */
+static int titanFans(int *rpm, int *pct);
+static int g_editMode;                            /* the inline name box: 0 the profile name, 1 the radiator fans */
 static void regSet(const wchar_t *name, DWORD v)
 {
     HKEY k;
@@ -1157,8 +1162,11 @@ static void paintHeader(void)
             const FanView *fv = fanView();
             int r = fv->nch > 1 ? fv->ch[1].rpm : -1;
             wchar_t rv[20];
-            if (r >= 0) { fmtRpm(r, rv); swprintf(fw, 64, L"radiator fans on CPU_FAN, %ls", rv); }
-            else lstrcpyW(fw, L"radiator fans on CPU_FAN");
+            wchar_t nm[56];
+            if (g_radName[0]) { if (g_radCount > 1) swprintf(nm, 56, L"%d\x00D7 %ls", g_radCount, g_radName); else lstrcpynW(nm, g_radName, 56); }
+            else lstrcpyW(nm, L"radiator fans on CPU_FAN");
+            if (r >= 0) { fmtRpm(r, rv); swprintf(fw, 64, L"%ls (%ls)", nm, rv); }
+            else lstrcpynW(fw, nm, 64);
         } else lstrcpyW(fw, L"no fans on the hub");
         StringCchPrintfW(sub, ARRAYSIZE(sub), L"%ls%ls%ls \x00B7 hub firmware %ls", g_st.aioName[0] ? g_st.aioName : L"",
                   g_st.aioName[0] ? L" \x00B7 " : L"", fw, g_st.fw);
@@ -1570,7 +1578,8 @@ static void paintPump(void)
     float x = RCOL, R = x + COLW - 16;
     Profile *p = curProf();
     sectionTitleSub(L"Pump", L"Corsair's modes", x, SEC_Y);
-    group(x, G_Y, 4 * ROW);
+    int radRow = g_cpuFansUi || hubFanCount() > 0;
+    group(x, G_Y, (4 + radRow) * ROW);
     float y = G_Y;
     static const wchar_t *pmn[4] = { L"Quiet", L"Balanced", L"Extreme", L"Curve" };
     rowLabel(x, y, ROW, L"Mode", p->pumpMode == PUMP_CURVE ? L"follows the pump curve" : L"a steady speed", 200);
@@ -1593,7 +1602,33 @@ static void paintPump(void)
     rowLabel(x, y, ROW, L"Profile", L"curves are on Fans & Temps", 220);
     dropBox(H_PROFILE, R, y + ROW / 2.0f, p->name);
 
-    button(H_GOCURVES, x + COLW - 16 - 170, G_Y + 4 * ROW + 14, 170, 32, L"Open fan & pump curves");
+    if (radRow) {                                        /* the radiator fans: on the board (CPU_FAN) or on the hub */
+        y += ROW; sep(x, y);
+        g_radEditY = y;
+        wchar_t nm[64], sb[64], val[48];
+        int rpm = -1, pct = -1;
+        if (g_cpuFansUi) {
+            const FanView *fv = fanView();
+            rpm = fv->nch > 1 ? fv->ch[1].rpm : -1;
+            pct = fv->outPct[FT_CPU];
+            swprintf(sb, 64, L"MB \x00B7 CPU_FAN \x00B7 click to name it");
+        } else {
+            int tr[2] = { -1, -1 }, tp[2] = { -1, -1 };
+            if (titanFans(tr, tp) >= 1) { rpm = tr[0]; pct = tp[0]; }
+            lstrcpyW(sb, L"iCUE LINK hub");
+        }
+        if (g_radName[0]) { if (g_radCount > 1) swprintf(nm, 64, L"%d\x00D7 %ls", g_radCount, g_radName); else lstrcpynW(nm, g_radName, 64); }
+        else if (g_radCount > 1) swprintf(nm, 64, L"Radiator fans (%d)", g_radCount);
+        else lstrcpyW(nm, L"Radiator fans");
+        if (!(g_edit && g_editMode == 1)) rowLabel(x, y, ROW, nm, sb, 260);
+        wchar_t rv[20];
+        if (rpm >= 0) { fmtRpm(rpm, rv); if (pct >= 0) swprintf(val, 48, L"%ls \x00B7 %d%%", rv, pct); else lstrcpyW(val, rv); }
+        else lstrcpyW(val, L"\x2013");
+        text(val, R - 160, y, 160, ROW, 13.5f, 1, T.text, 2);
+        if (g_cpuFansUi) zone(H_RADROW, x + 8, y + 2, COLW - 16, ROW - 4, 0, 0);
+    }
+
+    button(H_GOCURVES, x + COLW - 16 - 170, G_Y + (4 + radRow) * ROW + 14, 170, 32, L"Open fan & pump curves");
 }
 
 static __attribute__((unused)) void paintCooling(void)
@@ -2109,11 +2144,15 @@ static void cpuFansCheck(void)
 {
     const FanView *v = fanView();
     if (g_st.state != LK_OK || !v->ok || v->sio != SIO_OK || v->nch < 2) return;
-    int tr[2] = { -1, -1 }, tp[2], hubFans = titanFans(tr, tp), on;
+    int tr[2] = { -1, -1 }, tp[2], hubFans = titanFans(tr, tp), on, r = v->ch[1].rpm;
+    static int pend = -1, seen;                          /* the same verdict 3 seconds running before it changes */
     if (hubFans > 0) on = 0;
-    else if (v->ch[1].rpm > 0) on = 1;
+    else if (r >= 150 && r <= 10000) on = 1;             /* a real reading, not a Super I/O glitch */
     else return;
-    if (on == g_cpuFansUi) return;
+    if (on == g_cpuFansUi) { pend = -1; return; }
+    if (on != pend) { pend = on; seen = 1; return; }
+    if (++seen < 3) return;
+    pend = -1;
     g_cpuFansUi = on;
     fanSetCpuFans(on);
     regSet(L"CpuFansOnBoard", (DWORD)on);
@@ -3582,30 +3621,57 @@ static LRESULT CALLBACK EditProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     return CallWindowProcW(g_editOld, h, msg, wp, lp);
 }
 
-static void openNameEdit(void)
+static void regStr(const wchar_t *name, wchar_t *out, int n, const wchar_t *set)
+{
+    HKEY k;
+    if (set) {
+        if (RegCreateKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) != ERROR_SUCCESS) return;
+        RegSetValueExW(k, name, 0, REG_SZ, (const BYTE *)set, (DWORD)((wcslen(set) + 1) * sizeof(wchar_t)));
+        RegCloseKey(k);
+        return;
+    }
+    out[0] = 0;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, KEY_QUERY_VALUE, &k) != ERROR_SUCCESS) return;
+    DWORD type, sz = (DWORD)(n * sizeof(wchar_t));
+    if (RegQueryValueExW(k, name, NULL, &type, (BYTE *)out, &sz) != ERROR_SUCCESS || type != REG_SZ) out[0] = 0;
+    out[n - 1] = 0;
+    RegCloseKey(k);
+}
+
+static void openNameEditAt(int mode)
 {
     if (g_edit) return;
+    g_editMode = mode;
     float R = RCOL + COLW - 16;
     int x0 = (int)((R - 190) * S), x1 = (int)(R * S), y0 = (int)((SEC_Y - 1) * S), y1 = (int)((SEC_Y + 23) * S);
-    g_edit = CreateWindowExW(0, L"EDIT", curProf()->name, WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL,
+    if (mode == 1) { x0 = (int)((RCOL + 16) * S); x1 = (int)((RCOL + 16 + 220) * S); y0 = (int)((g_radEditY + 10) * S); y1 = (int)((g_radEditY + 36) * S); }
+    g_edit = CreateWindowExW(0, L"EDIT", mode == 1 ? g_radName : curProf()->name, WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL,
                              x0, y0, x1 - x0, y1 - y0, g_hwnd, (HMENU)100, g_inst, NULL);
     if (!g_edit) return;
     SendMessageW(g_edit, WM_SETFONT, (WPARAM)uiFont((int)(12.5f * S + 0.5f), FW_SEMIBOLD), 0);
-    SendMessageW(g_edit, EM_SETLIMITTEXT, 30, 0);
+    SendMessageW(g_edit, EM_SETLIMITTEXT, mode == 1 ? 46 : 30, 0);
     SendMessageW(g_edit, EM_SETSEL, 0, -1);
     g_editOld = (WNDPROC)SetWindowLongPtrW(g_edit, GWLP_WNDPROC, (LONG_PTR)EditProc);
     SetFocus(g_edit);
     redraw();
 }
 
+static void openNameEdit(void) { openNameEditAt(0); }
+
 static void closeNameEdit(int commit)
 {
     if (!g_edit) return;
-    if (commit) {
+    if (commit && g_editMode == 1) {                     /* the radiator fans' name: empty goes back to "Radiator fans" */
+        wchar_t b[48];
+        GetWindowTextW(g_edit, b, 48);
+        lstrcpynW(g_radName, b, 48);
+        regStr(L"RadName", NULL, 0, g_radName);
+    } else if (commit) {
         wchar_t b[32];
         GetWindowTextW(g_edit, b, 32);
         if (b[0]) { lstrcpynW(curProf()->name, b, 32); changed(); }
     }
+    g_editMode = 0;
     HWND e = g_edit;
     g_edit = NULL;
     DestroyWindow(e);
@@ -4696,6 +4762,24 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             break;
         }
         case H_TARGET: if (val >= 0 && val < g_ntgt) { g_tgtSel = val; redraw(); } break;
+        case H_RADROW: {                                 /* name / how many */
+            HMENU m = CreatePopupMenu();
+            AppendMenuW(m, MF_STRING, 1, L"Name them\x2026");
+            AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+            AppendMenuW(m, MF_STRING | (g_radCount == 1 ? MF_CHECKED : 0), 11, L"1 fan on the header");
+            AppendMenuW(m, MF_STRING | (g_radCount == 2 ? MF_CHECKED : 0), 12, L"2 fans (Y-splitter)");
+            AppendMenuW(m, MF_STRING | (g_radCount == 3 ? MF_CHECKED : 0), 13, L"3 fans");
+            if (g_radName[0]) { AppendMenuW(m, MF_SEPARATOR, 0, NULL); AppendMenuW(m, MF_STRING, 2, L"Back to \"Radiator fans\""); }
+            POINT pt;
+            GetCursorPos(&pt);
+            int c = TrackPopupMenu(m, TPM_RETURNCMD, pt.x, pt.y, 0, hwnd, NULL);
+            DestroyMenu(m);
+            if (c == 1) openNameEditAt(1);
+            else if (c == 2) { g_radName[0] = 0; regStr(L"RadName", NULL, 0, L""); }
+            else if (c >= 11 && c <= 13) { g_radCount = c - 10; regSet(L"RadCount", (DWORD)g_radCount); }
+            redraw();
+            break;
+        }
         case H_GOCURVES:
             cvStop();
             g_tab = 2;
@@ -5077,6 +5161,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
     updStart(g_hwnd, WM_X_UPD);
     updSetLocked(regGet(L"UpdLocked", 0) != 0);
     g_cpuFansUi = regGet(L"CpuFansOnBoard", 0) != 0;
+    regStr(L"RadName", g_radName, 48, NULL);
+    g_radCount = (int)regGet(L"RadCount", 1);
+    if (g_radCount < 1 || g_radCount > 3) g_radCount = 1;
     if (!regGet(L"NoctuaCurves1", 0)) {                  /* 2.9.49, once: curves for the Noctua G2 fans (asked for by the user) */
         static const unsigned char tx[6] = { 40, 55, 65, 72, 80, 86 }, ty[6] = { 28, 33, 42, 52, 72, 100 };
         static const unsigned char rx[6] = { 28, 32, 35, 38, 41, 44 }, ry[6] = { 28, 33, 42, 52, 72, 100 };

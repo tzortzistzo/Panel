@@ -279,3 +279,7 @@ v2.9.61: every curve is on Fans & Temps now: Curve = Top Intake | GPU Fan | Radi
   Corsair's modes (Quiet / Balanced / Extreme, or Curve), speed, liquid, profile, and "Open fan & pump curves".
 v2.9.62: AIO header: "radiator fans on CPU_FAN, 864 RPM" instead of "0 fans" when the fans moved to the board.
 v2.9.63: Lighting: no device picker ("Pump" button) when the pump is the only device with lights.
+v2.9.64: AIO page, Pump card: a "Radiator fans" row with live RPM and % and where they are (MB · CPU_FAN or iCUE LINK hub);
+  click to name them and set how many are on the header (1 / 2 / 3); the name shows in the header too ("2x Noctua
+  NF-A14x25 G2 (864 RPM)"). The CPU_FAN detection ignores readings under 150 or over 10000 RPM and needs 3 s of the same
+  verdict before it changes.
