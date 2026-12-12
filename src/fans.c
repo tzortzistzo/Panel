@@ -320,8 +320,11 @@ static int procScan(void)
  * IOCTL_STORAGE_QUERY_PROPERTY: StorageDeviceTemperatureProperty (Windows 10+), else the NVMe SMART / health
  * log page 02h through StorageDeviceProtocolSpecificProperty (what LibreHardwareMonitor's WindowsNVMeSmart does). */
 typedef struct { int disk; wchar_t letter; wchar_t model[48]; HANDLE h; float t; ULONGLONG at; } Ssd;
-static Ssd g_ssd[FAN_MAXSSD];
+static Ssd g_ssd[FAN_MAXSSD];                   /* the SSD thread's own (ssdThread) */
 static int g_nssd;
+static Ssd g_ssdPub[FAN_MAXSSD];                /* what it last published, under g_ssdCs */
+static int g_nssdPub;
+static CRITICAL_SECTION g_ssdCs;
 
 static int ssdScan(void)                        /* returns 1 if a drive is new (no reading yet) */
 {
@@ -536,6 +539,8 @@ static int readBoard(FanView *v)
 typedef struct { unsigned magic; int ch0, mode, cmd, gpu; GpuFanSave g; int ch1, mode1, cmd1; } FanMarker;
 
 static CRITICAL_SECTION g_ctlCs;
+static volatile LONG64 g_beat;                  /* the worker's last loop (GetTickCount64) */
+static volatile LONG g_wdTrips;                 /* times the watchdog gave the board fans back to the BIOS */
 static FanCfg g_cfg;
 static volatile LONG g_halt;
 static ULONGLONG g_delayUntil;
@@ -713,7 +718,10 @@ static void control(FanView *v, const GpuFanInfo *gi, ULONGLONG now)
         } else {
             c->failSince = 0;
             if (!c->heldOk) { c->held = in; c->heldOk = 1; c->pendSince = 0; }
-            else if (fabsf(in - c->held) >= (float)f->hyst && fabsf(in - c->held) > 0.05f) {
+            /* rising by the hysteresis or more: at once (more cooling never waits). Falling by it: after the response
+             * time, so the fans don't hunt. Smaller changes either way: ignored, as before. Before 2.9.71 a rise waited too. */
+            else if (in - c->held >= (float)f->hyst && in - c->held > 0.05f) { c->held = in; c->pendSince = 0; }
+            else if (c->held - in >= (float)f->hyst && c->held - in > 0.05f) {
                 if (!c->pendSince) c->pendSince = now;
                 if (now - c->pendSince >= (ULONGLONG)f->resp * 1000) { c->held = in; c->pendSince = 0; }
             } else c->pendSince = 0;
@@ -821,7 +829,9 @@ void fanRestoreAll(int halt)
     if (halt) InterlockedExchange(&g_halt, 1);
     int locked = 0;
     for (int i = 0; i < 100 && !locked; i++) { locked = TryEnterCriticalSection(&g_ctlCs); if (!locked) Sleep(20); }
-    for (int t = 0; t < FAN_NT; t++) if (g_c[t].taken || g_c[t].saved) releaseOne(t, 1000);
+    /* the board headers first (a few port writes), the GPU last (a driver call that can be slow) */
+    for (int t = 0; t < FAN_NT; t++) if (t != FT_GPU && (g_c[t].taken || g_c[t].saved)) releaseOne(t, 1000);
+    if (g_c[FT_GPU].taken || g_c[FT_GPU].saved) releaseOne(FT_GPU, 1000);
     if (locked) LeaveCriticalSection(&g_ctlCs);
 }
 
@@ -899,6 +909,7 @@ static void initOnce(void)
         InitializeCriticalSection(&g_cs);
         InitializeCriticalSection(&g_pioCs);
         InitializeCriticalSection(&g_ctlCs);
+        InitializeCriticalSection(&g_ssdCs);
     }
 }
 
@@ -919,9 +930,10 @@ static DWORD WINAPI worker(LPVOID unused)
     for (int i = 0; i < FSRC_N; i++) g_holdT[i] = NAN;
     for (int i = 0; i < FAN_MAXSEN; i++) g_senHoldT[i] = NAN;
     for (int i = 0; i < FAN_MAXCH; i++) g_holdChRpm[i] = g_holdChPwm[i] = g_holdChMode[i] = -1;
-    ULONGLONG nextDetect = 0, nextFull = 0, nextSsd = 0, nextScan = 0, nextProc = 0, lastSpin[FAN_MAXCH] = { 0 };
+    ULONGLONG nextDetect = 0, nextFull = 0, nextProc = 0, lastSpin[FAN_MAXCH] = { 0 };
     for (;;) {
         ULONGLONG now = GetTickCount64();
+        InterlockedExchange64(&g_beat, (LONG64)now);
         if (g_sio != SIO_OK && now >= nextDetect) {
             int st = SIO_WAIT;
             EnterCriticalSection(&g_pioCs);
@@ -1052,16 +1064,17 @@ static DWORD WINAPI worker(LPVOID unused)
 
         /* NVMe drives: list every minute, temperatures every 5 s (a new drive is read at once). A reading counts
          * for 15 s, so two missed reads change nothing; after that the drive's value is lost (curves: failsafe). */
-        if (now >= nextScan) { if (ssdScan()) nextSsd = now; nextScan = now + 60000; }
-        if (now >= nextSsd) {
-            for (int i = 0; i < g_nssd; i++) { float t = ssdTemp(g_ssd[i].h); if (plausible(t)) { g_ssd[i].t = t; g_ssd[i].at = now; } }
-            nextSsd = now + 5000;
-        }
-        v.nssd = g_nssd;
-        for (int i = 0; i < g_nssd; i++) {
-            swprintf(v.srcName[FSRC_SSD0 + i], 40, L"SSD %lc:", (wint_t)g_ssd[i].letter);
-            lstrcpynW(v.srcSub[FSRC_SSD0 + i], g_ssd[i].model, 48);
-            holdSrc(FSRC_SSD0 + i, g_ssd[i].at && now - g_ssd[i].at <= 15000 ? g_ssd[i].t : NAN, now, &v);
+        /* the drives are read on their own thread (ssdThread): a drive that hangs never stops the fan control */
+        Ssd sp[FAN_MAXSSD];
+        EnterCriticalSection(&g_ssdCs);
+        int nsp = g_nssdPub;
+        memcpy(sp, g_ssdPub, sizeof sp);
+        LeaveCriticalSection(&g_ssdCs);
+        v.nssd = nsp;
+        for (int i = 0; i < nsp; i++) {
+            swprintf(v.srcName[FSRC_SSD0 + i], 40, L"SSD %lc:", (wint_t)sp[i].letter);
+            lstrcpynW(v.srcSub[FSRC_SSD0 + i], sp[i].model, 48);
+            holdSrc(FSRC_SSD0 + i, sp[i].at && now - sp[i].at <= 15000 ? sp[i].t : NAN, now, &v);
         }
 
         float cpuLive = NAN, coolLive = NAN;
@@ -1102,6 +1115,51 @@ static DWORD WINAPI worker(LPVOID unused)
     return 0;
 }
 
+/* NVMe temperatures on their own thread: list every minute, temperatures every 5 s (a new drive at once).
+ * A drive that hangs in DeviceIoControl only stops this thread; the worker reads what was last published. */
+static DWORD WINAPI ssdThread(LPVOID unused)
+{
+    (void)unused;
+    ULONGLONG nextScan = 0, nextSsd = 0;
+    for (;;) {
+        ULONGLONG now = GetTickCount64();
+        if (now >= nextScan) { if (ssdScan()) nextSsd = now; nextScan = now + 60000; }
+        if (now >= nextSsd) {
+            for (int i = 0; i < g_nssd; i++) { float t = ssdTemp(g_ssd[i].h); if (plausible(t)) { g_ssd[i].t = t; g_ssd[i].at = GetTickCount64(); } }
+            nextSsd = now + 5000;
+        }
+        EnterCriticalSection(&g_ssdCs);
+        memcpy(g_ssdPub, g_ssd, sizeof g_ssdPub);
+        g_nssdPub = g_nssd;
+        LeaveCriticalSection(&g_ssdCs);
+        Sleep(1000);
+    }
+    return 0;
+}
+
+/* if the worker stops looping for 10 s (a driver call that never returns), the board fans go back to the BIOS's own
+ * control instead of staying at their last speed. Once per stall; the worker takes them again when it runs again.
+ * The GPU fans are not touched here: a stall is most likely inside the GPU driver, and the driver keeps its own limits. */
+static DWORD WINAPI watchdog(LPVOID unused)
+{
+    (void)unused;
+    int fired = 0;
+    for (;;) {
+        Sleep(1000);
+        ULONGLONG beat = (ULONGLONG)g_beat, now = GetTickCount64();
+        if (!beat || now - beat < 10000) { fired = 0; continue; }
+        if (fired || g_halt) continue;
+        fired = 1;
+        InterlockedIncrement(&g_wdTrips);
+        int locked = TryEnterCriticalSection(&g_ctlCs);
+        for (int t = 0; t < FAN_NT; t++) if (t != FT_GPU && (g_c[t].taken || g_c[t].saved)) releaseOne(t, 1000);
+        if (locked) LeaveCriticalSection(&g_ctlCs);
+    }
+    return 0;
+}
+
+int fanWatchdogTrips(void) { return (int)g_wdTrips; }
+
 void fanStart(HWND notify, UINT msg, int startDelayed)
 {
     initOnce();
@@ -1109,6 +1167,10 @@ void fanStart(HWND notify, UINT msg, int startDelayed)
     g_msg = msg;
     g_delayArm = startDelayed;
     HANDLE t = CreateThread(NULL, 0, worker, NULL, 0, NULL);
+    if (t) { SetThreadPriority(t, THREAD_PRIORITY_ABOVE_NORMAL); CloseHandle(t); }
+    t = CreateThread(NULL, 0, ssdThread, NULL, 0, NULL);
+    if (t) { SetThreadPriority(t, THREAD_PRIORITY_BELOW_NORMAL); CloseHandle(t); }
+    t = CreateThread(NULL, 0, watchdog, NULL, 0, NULL);
     if (t) { SetThreadPriority(t, THREAD_PRIORITY_ABOVE_NORMAL); CloseHandle(t); }
 }
 
@@ -1224,9 +1286,17 @@ void fanDiag(wchar_t *out, int cap)
         g_adlAdapter, g_pmOk, g_pm.sensors[PM_EDGE].value, g_pm.sensors[PM_EDGE].supported, g_pm.sensors[PM_MEM].value, g_pm.sensors[PM_MEM].supported,
         g_pm.sensors[PM_HOTSPOT].value, g_pm.sensors[PM_HOTSPOT].supported, g_pm.sensors[PM_FAN_RPM].value, g_pm.sensors[PM_FAN_RPM].supported,
         g_pm.sensors[PM_FAN_PCT].value, g_pm.sensors[PM_FAN_PCT].supported);
+    cat(out, cap, L"Watchdog: board fans given back to the BIOS %d time(s)", (int)g_wdTrips);
     cat(out, cap, L"Other software: Fan Control %d, Armoury Crate %d, GCC %d, iCUE %d", (g_procs & PR_FANCONTROL) != 0,
         (g_procs & PR_ARMOURY) != 0, (g_procs & PR_GCC) != 0, (g_procs & PR_ICUE) != 0);
-    for (int i = 0; i < g_nssd; i++) cat(out, cap, L"NVMe: PhysicalDrive%d %lc: %ls = %.0f", g_ssd[i].disk, g_ssd[i].letter, g_ssd[i].model, g_ssd[i].t);
+    {
+        Ssd sp[FAN_MAXSSD];
+        EnterCriticalSection(&g_ssdCs);
+        int nsp = g_nssdPub;
+        memcpy(sp, g_ssdPub, sizeof sp);
+        LeaveCriticalSection(&g_ssdCs);
+        for (int i = 0; i < nsp; i++) cat(out, cap, L"NVMe: PhysicalDrive%d %lc: %ls = %.0f", sp[i].disk, sp[i].letter, sp[i].model, sp[i].t);
+    }
     {
         static const wchar_t *sn[] = { L"off", L"waiting", L"Panel", L"failsafe 100%", L"blocked (Fan Control)", L"not available", L"write failed" };
         EnterCriticalSection(&g_ctlCs);

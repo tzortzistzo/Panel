@@ -5230,7 +5230,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         return 0;
     case WM_POWERBROADCAST:
-        if (wp == PBT_APMSUSPEND) { lkSuspend(); fanRestoreAll(1); }   /* else the hub's watchdog runs the fans at 100% in sleep */
+        if (wp == PBT_APMSUSPEND) { fanRestoreAll(1); lkSuspend(); }   /* board fans first (quick), then the hub (up to 3 s: else its watchdog runs the fans at 100% in sleep) */
         else if (wp == PBT_APMRESUMEAUTOMATIC || wp == PBT_APMRESUMESUSPEND) { lkResume(); fanResumed(); gtResumed(); }
         return TRUE;
     case WM_QUERYENDSESSION:

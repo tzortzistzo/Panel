@@ -297,3 +297,11 @@ v2.9.68: the dark theme is black and grey: near-black page with a faint white li
 v2.9.69: back to the 2.9.64 look (grey dark theme, blue accent, no colour light, the earlier shapes), keeping the Settings page
   and the fan gauges. "Check for updates" is always in the footer again. A proper gear icon for Settings.
 v2.9.70: fan gauges as circle-progress: a full ring from the top, green below 70%, amber to 90%, red above.
+
+v2.9.71
+- Fans: NVMe temperatures are read on their own thread; a drive that hangs no longer stops the fan control.
+- Fans: watchdog. If the fan control stalls for 10 s, the board fans (Top Intake, radiator fans) go back to the BIOS's own control instead of staying at their last speed. Counted in the diagnostics.
+- Fans: a rising temperature (by the hysteresis or more) now applies at once; only a falling one waits the response time.
+- Sleep: the board and GPU fans are given back first, then the hub is paused (Windows allows ~2 s).
+- Exit / sleep / crash: the board fans are restored before the GPU (a driver call that can be slow).
+- Overlay: every RTSS array is checked to lie inside RTSS's shared memory before Panel reads or writes it.

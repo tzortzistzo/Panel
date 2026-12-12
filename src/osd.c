@@ -34,6 +34,15 @@ typedef struct { DWORD sig, size; LONG w, h, margin; DWORD flags; float mn, mx; 
 
 #define OWNER "Panel"
 static BYTE *rtssMap(void);
+static void rtssUnmap(void);
+static SIZE_T g_memSize;             /* the mapped view's size: every array RTSS describes must fit inside it */
+/* an array of n entries of esz bytes at off, of which Panel touches the first need bytes per entry: inside the view? */
+static int rtssFits(DWORD off, DWORD esz, DWORD n, DWORD need)
+{
+    if (!g_memSize || esz < need || n == 0) return n == 0;
+    unsigned long long end = (unsigned long long)off + (unsigned long long)esz * (n - 1) + need;
+    return off >= sizeof(DWORD) * 4 && end <= g_memSize;
+}
 
 static CRITICAL_SECTION g_cs;
 static CRITICAL_SECTION g_wcs;     /* held for a whole RTSS write, so osdStop's clear comes last */
@@ -112,7 +121,8 @@ static void rtssOthers(OsdView *v)
         /* the 3D applications RTSS is drawing into: any of them means a game (or a 3D app) is running */
         const RtssHead *mh = (const RtssHead *)p;
         int apps = 0;
-        if (mh->dwSignature == RTSS_SIG && mh->dwVersion >= 0x00020000 && mh->dwAppArrSize <= 1024 && mh->dwAppEntrySize >= 4)
+        if (mh->dwSignature == RTSS_SIG && mh->dwVersion >= 0x00020000 && mh->dwAppArrSize <= 1024 && mh->dwAppEntrySize >= 4 &&
+            rtssFits(mh->dwAppArrOffset, mh->dwAppEntrySize, mh->dwAppArrSize, mh->dwAppEntrySize >= 4 + MAX_PATH + 6 * 4 ? 4 + MAX_PATH + 6 * 4 : 4))
         {
             DWORD best = 0, bestFt = 0, bestPid = 0;
             for (DWORD e = 0; e < mh->dwAppArrSize; e++) {
@@ -133,11 +143,12 @@ static void rtssOthers(OsdView *v)
         InterlockedExchange(&g_quiet, apps == 0);
         InterlockedExchange(&g_game, apps != 0);
         const RtssHead *m = (const RtssHead *)p;
-        if (m->dwSignature == RTSS_SIG && m->dwVersion >= 0x00020000 && m->dwOSDArrSize <= 64 && m->dwOSDEntrySize >= OSD_OFF_OSDEX)
+        if (m->dwSignature == RTSS_SIG && m->dwVersion >= 0x00020000 && m->dwOSDArrSize <= 64 && m->dwOSDEntrySize >= OSD_OFF_OSDEX &&
+            rtssFits(m->dwOSDArrOffset, m->dwOSDEntrySize, m->dwOSDArrSize, m->dwOSDEntrySize))
             for (DWORD e = 0; e < m->dwOSDArrSize; e++) {
                 const BYTE *en = p + m->dwOSDArrOffset + e * m->dwOSDEntrySize;
                 char owner[64];
-                lstrcpynA(owner, (const char *)en + OSD_OFF_OWNER, 64);
+                memcpy(owner, en + OSD_OFF_OWNER, 63); owner[63] = 0;   /* bounded: RTSS's string may lack its 0 */
                 if (!owner[0] || !strcmp(owner, OWNER)) continue;
                 int shows = en[OSD_OFF_OSD] != 0 || (m->dwVersion >= 0x00020007 && en[OSD_OFF_OSDEX] != 0);
                 if (!shows) continue;
@@ -260,14 +271,17 @@ static BYTE *rtssMap(void)
     g_map = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, L"RTSSSharedMemoryV2");
     if (!g_map) return NULL;
     g_mem = (BYTE *)MapViewOfFile(g_map, FILE_MAP_ALL_ACCESS, 0, 0, 0);
-    if (!g_mem) { CloseHandle(g_map); g_map = NULL; }
+    if (!g_mem) { CloseHandle(g_map); g_map = NULL; return NULL; }
+    MEMORY_BASIC_INFORMATION mi;
+    g_memSize = VirtualQuery(g_mem, &mi, sizeof mi) ? mi.RegionSize : 0;
+    if (g_memSize < sizeof(RtssHead)) { rtssUnmap(); return NULL; }
     return g_mem;
 }
 static void rtssUnmap(void)
 {
     if (g_mem) UnmapViewOfFile(g_mem);
     if (g_map) CloseHandle(g_map);
-    g_mem = NULL; g_map = NULL;
+    g_mem = NULL; g_map = NULL; g_memSize = 0;
 }
 
 /* text == NULL frees Panel's slot. Returns RT_* and the slot / version used. Called on the worker thread only
@@ -279,7 +293,8 @@ static int rtssWrite(const char *text, const void *obj, DWORD objSize, int *slot
     RtssHead *m = (RtssHead *)p;
     int r = RT_NONE;
     if (m->dwSignature == RTSS_SIG && m->dwVersion >= 0x00020000 && m->dwOSDArrSize > 1 && m->dwOSDArrSize <= 64 &&
-        m->dwOSDEntrySize >= OSD_OFF_OSDEX) {
+        m->dwOSDEntrySize >= OSD_OFF_OSDEX &&
+        rtssFits(m->dwOSDArrOffset, m->dwOSDEntrySize, m->dwOSDArrSize, m->dwOSDEntrySize)) {
         DWORD ver = m->dwVersion;
         *verOut = ver;
         int busy = ver >= 0x0002000E;
@@ -297,11 +312,11 @@ static int rtssWrite(const char *text, const void *obj, DWORD objSize, int *slot
                     BYTE *en = p + m->dwOSDArrOffset + e * m->dwOSDEntrySize;
                     char *owner = (char *)en + OSD_OFF_OWNER;
                     if (!text) {
-                        if (!strcmp(owner, OWNER)) { memset(en + OSD_OFF_OSD, 0, 256); if (ver >= 0x00020007) memset(en + OSD_OFF_OSDEX, 0, 4096); owner[0] = 0; }
+                        if (!strncmp(owner, OWNER, 256)) { memset(en + OSD_OFF_OSD, 0, 256); if (ver >= 0x00020007) memset(en + OSD_OFF_OSDEX, 0, 4096); owner[0] = 0; }
                         continue;
                     }
                     if (pass == 1 && owner[0]) continue;
-                    if (pass == 0 && strcmp(owner, OWNER)) continue;
+                    if (pass == 0 && strncmp(owner, OWNER, 256)) continue;
                     if (pass == 1) lstrcpynA(owner, OWNER, 256);
                     if (ver >= 0x0002000C && obj && objSize && m->dwOSDEntrySize >= OSD_OFF_BUFFER + objSize)
                         memcpy(en + OSD_OFF_BUFFER, obj, objSize);
