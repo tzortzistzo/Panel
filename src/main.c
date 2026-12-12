@@ -3124,39 +3124,41 @@ static void paintSettings(void)
 }
 
 /* ------------------------------------------------------------------ navigation (left) */
-static void navIcon(int i, float cx, float cy, ARGB c)
+#include "lucide_icons.inc"
+
+/* a Lucide icon (24x24 line art) centred on cx, cy at size px, stroked as Lucide draws it: 2 units, round ends */
+static void lucide(const float *d, float cx, float cy, float size, ARGB c)
 {
-    switch (i) {
-    case 0:                                              /* AIO: the pump, a ring with a drop */
-        ring(cx, cy, 7.5f, 1.6f, c);
-        circle(cx, cy + 1, 2.6f, c);
-        line(cx, cy - 3.5f, cx, cy - 1, 1.6f, c);
-        break;
-    case 1:                                              /* Volts: a bolt */
-        line(cx + 2, cy - 8, cx - 3, cy + 1, 1.7f, c);
-        line(cx - 3, cy + 1, cx + 3, cy - 1, 1.7f, c);
-        line(cx + 3, cy - 1, cx - 2, cy + 8, 1.7f, c);
-        break;
-    case 2:                                              /* GPU: a card with a fan */
-        strokeRR(cx - 9, cy - 6, 18, 12, 2.5f, 1.5f, c);
-        ring(cx - 2, cy, 3.4f, 1.4f, c);
-        line(cx + 4.5f, cy - 2.5f, cx + 4.5f, cy + 2.5f, 1.4f, c);
-        break;
-    case 3:                                              /* Fans & Temps: three blades */
-        ring(cx, cy, 8, 1.4f, c);
-        for (int k = 0; k < 3; k++) {
-            float a = k * 2.0944f;
-            line(cx, cy, cx + 6.2f * cosf(a), cy + 6.2f * sinf(a), 2.2f, c);
-        }
-        circle(cx, cy, 1.8f, c);
-        break;
-    default:                                             /* Game Overlay: a screen */
-        strokeRR(cx - 9, cy - 7, 18, 12, 2, 1.5f, c);
-        line(cx - 4, cy + 8, cx + 4, cy + 8, 1.5f, c);
-        line(cx - 5, cy - 2, cx - 1, cy - 2, 1.4f, c);
-        break;
+    float k = size / 24.0f, ox = cx - size / 2, oy = cy - size / 2;
+#define IX(v) ((ox + (v) * k) * S)
+#define IY(v) ((oy + (v) * k) * S)
+    GpPath *path = NULL;
+    if (GdipCreatePath(FillModeAlternate, &path) != Ok) return;
+    float lx = 0, ly = 0;
+    for (int i = 0; d[i] != 9;) {
+        int op = (int)d[i++];
+        if (op == 0) { GdipStartPathFigure(path); lx = d[i]; ly = d[i + 1]; i += 2; }
+        else if (op == 1) { GdipAddPathLine(path, IX(lx), IY(ly), IX(d[i]), IY(d[i + 1])); lx = d[i]; ly = d[i + 1]; i += 2; }
+        else if (op == 2) {
+            GdipAddPathBezier(path, IX(lx), IY(ly), IX(d[i]), IY(d[i + 1]), IX(d[i + 2]), IY(d[i + 3]), IX(d[i + 4]), IY(d[i + 5]));
+            lx = d[i + 4]; ly = d[i + 5]; i += 6;
+        } else GdipClosePathFigure(path);
     }
+#undef IX
+#undef IY
+    GpPen *pen = NULL;
+    GdipCreatePen1(c, 2.0f * k * S, UnitPixel, &pen);
+    GdipSetPenStartCap(pen, LineCapRound);
+    GdipSetPenEndCap(pen, LineCapRound);
+    GdipSetPenLineJoin(pen, LineJoinRound);
+    GdipDrawPath(G, pen, path);
+    GdipDeletePen(pen);
+    GdipDeletePath(path);
 }
+
+/* the sidebar's icons: AIO, Volts, GPU, Fans & Temps, Game Overlay, Settings (Lucide: droplets, zap, gpu, fan,
+ * gamepad-2, settings) */
+static void navIcon(int i, float cx, float cy, ARGB c) { if (i >= 0 && i < 6) lucide(kNavIco[i], cx, cy, 19, c); }
 
 static void paintSidebar(void)
 {
@@ -3177,7 +3179,7 @@ static void paintSidebar(void)
             fillRR(x + 8, ry + 9, 3, 18, 1.5f, C_ACCENT());
         } else if (hot) fillRR(x + 8, ry, w - 16, 36, 9, T.hover);
         ARGB c = on ? T.text : hot ? T.text : T.sub;
-        navIcon(i == 2 ? 2 : i == 3 ? 3 : i, x + 32, ry + 18, on ? C_ACCENT() : c);
+        navIcon(i, x + 32, ry + 18, on ? C_ACCENT() : c);
         text(names[i], x + 50, ry, w - 58, 36, 13, on, c, 0);
         zone(H_TAB, x + 8, ry, w - 16, 36, 0, i);
     }
@@ -3188,21 +3190,7 @@ static void paintSidebar(void)
         if (on) { fillRR(x + 8, ry, w - 16, 36, 9, T.track); fillRR(x + 8, ry + 9, 3, 18, 1.5f, C_ACCENT()); }
         else if (hot) fillRR(x + 8, ry, w - 16, 36, 9, T.hover);
         ARGB c = on || hot ? T.text : T.sub;
-        float cx = x + 32, cy = ry + 18;                 /* a gear: eight square teeth around a body, a hole in the middle */
-        ARGB ic = on ? C_ACCENT() : c;
-        GpPointF pts[32];
-        for (int k = 0; k < 8; k++) {
-            float a0 = k * 0.7854f - 0.2f, a1 = k * 0.7854f + 0.2f, b0 = a0 - 0.19f, b1 = a1 + 0.19f;
-            float ro = 8.6f, ri = 6.6f;
-            pts[k * 4 + 0].X = (cx + ri * cosf(b0)) * S; pts[k * 4 + 0].Y = (cy + ri * sinf(b0)) * S;
-            pts[k * 4 + 1].X = (cx + ro * cosf(a0)) * S; pts[k * 4 + 1].Y = (cy + ro * sinf(a0)) * S;
-            pts[k * 4 + 2].X = (cx + ro * cosf(a1)) * S; pts[k * 4 + 2].Y = (cy + ro * sinf(a1)) * S;
-            pts[k * 4 + 3].X = (cx + ri * cosf(b1)) * S; pts[k * 4 + 3].Y = (cy + ri * sinf(b1)) * S;
-        }
-        GpSolidFill *gb = brush(ic);
-        GdipFillPolygon(G, (GpBrush *)gb, pts, 32, FillModeAlternate);
-        GdipDeleteBrush((GpBrush *)gb);
-        circle(cx, cy, 3, on ? T.track : hot ? T.hover : T.group);   /* the hole, in the colour behind */
+        navIcon(5, x + 32, ry + 18, on ? C_ACCENT() : c);
         text(L"Settings", x + 50, ry, w - 58, 36, 13, on, c, 0);
         zone(H_TAB, x + 8, ry, w - 16, 36, 0, 5);
     }

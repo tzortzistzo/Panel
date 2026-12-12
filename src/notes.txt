@@ -305,3 +305,6 @@ v2.9.71
 - Sleep: the board and GPU fans are given back first, then the hub is paused (Windows allows ~2 s).
 - Exit / sleep / crash: the board fans are restored before the GPU (a driver call that can be slow).
 - Overlay: every RTSS array is checked to lie inside RTSS's shared memory before Panel reads or writes it.
+
+v2.9.72
+- Sidebar: new icons (Lucide, ISC License): droplets for AIO, a bolt for Volts, a graphics card for GPU, a fan for Fans & Temps, a gamepad for Game Overlay, a gear for Settings.
