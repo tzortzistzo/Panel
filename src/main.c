@@ -53,19 +53,19 @@ static const Theme LIGHT = { 0,
 /* dark (2.9.65): a deep blue-grey page with soft colour light behind (paintMesh), glass cards (white at a few
  * percent, so the light shows through), cool off-white text and a light blue accent */
 static const Theme DARK = { 1,
-    ARGBC(0x0B0B0B), 0x0CFFFFFF, 0x16FFFFFF, ARGBC(0xEDEDEB), ARGBC(0xA9A9A5), ARGBC(0x6A6A67),
-    0x16FFFFFF, ARGBC(0xEDEDEB), ARGBC(0x111111), 0x24FFFFFF, 0x22FFFFFF, 0x10FFFFFF, ARGBC(0xEDEDEB),
-    RGB(0x0B, 0x0B, 0x0B), RGB(0x17, 0x17, 0x17), RGB(0xED, 0xED, 0xEB), RGB(0xA9, 0xA9, 0xA5), RGB(0x26, 0x26, 0x26),
-    RGB(0x20, 0x20, 0x20) };
+    ARGBC(0x141416), ARGBC(0x222225), ARGBC(0x333337), ARGBC(0xF2F2F4), ARGBC(0x98989F), ARGBC(0x55555B),
+    ARGBC(0x333337), ARGBC(0xF2F2F4), ARGBC(0x141416), ARGBC(0x3F3F44), ARGBC(0x46464B), ARGBC(0x303034), ARGBC(0xF2F2F4),
+    RGB(0x14, 0x14, 0x16), RGB(0x22, 0x22, 0x25), RGB(0xF2, 0xF2, 0xF4), RGB(0x98, 0x98, 0x9F), RGB(0x33, 0x33, 0x37),
+    RGB(0x33, 0x33, 0x37) };
 
 static Theme T;
 #define KNOB_C() (T.dark ? ARGBC(0xFFFFFF) : T.knob)   /* switch and slider knobs: cream, not white, in the light theme */
 #define C_AMBER ARGBC(0xFF9F0A)
 #define C_RED   ARGBC(0xFF3B30)
 #define ACCENT_LIGHT 0x2563EB      /* a deeper blue on cream */
-#define ACCENT_DARK  0xEDEDEB      /* black and grey (2.9.68): the accent is an off-white */
+#define ACCENT_DARK  0x3B82F6      /* a brighter blue on dark (the 2.9.64 look, back in 2.9.69) */
 #define NEON_2       0x8E8E8A      /* the other end of the dark theme's rims: a mid grey */
-#define GROUP_SOLID() (T.dark ? ARGBC(0x161616) : T.group)   /* where the card colour must cover what is under it */
+#define GROUP_SOLID() (T.group)   /* where the card colour must cover what is under it */
 static ARGB  C_ACCENT(void) { return ARGBC(T.dark ? ACCENT_DARK : ACCENT_LIGHT); }
 static unsigned accentRgb(void) { return T.dark ? ACCENT_DARK : ACCENT_LIGHT; }
 
@@ -938,7 +938,7 @@ static void buildTargets(void)
 }
 
 /* ------------------------------------------------------------------ widgets */
-static void group(float x, float y, float h) { fillRR(x, y, COLW, h, 18, T.group); if (T.dark) strokeRRNeon(x + 0.5f, y + 0.5f, COLW - 1, h - 1, 18, 1, 0x40, 0x30); }
+static void group(float x, float y, float h) { fillRR(x, y, COLW, h, 12, T.group); }
 static void sep(float x, float y) { line(x + 16, y, x + COLW - 16, y, 1, T.line); }
 static void sectionTitle(const wchar_t *s, float x, float y) { text(s, x + 16, y, 240, 22, 14, 1, T.text, 0); }
 /* a title with what it's about, in grey after it */
@@ -962,9 +962,8 @@ static void rowLabel(float x, float y, float h, const wchar_t *label, const wcha
 /* the selected segment: a lighter fill with a hairline edge, so it looks raised (no colour) */
 static void segRaised(float x, float y, float w, float h)
 {
-    if (T.dark) { fillRRNeon(x, y, w, h, h / 2, 0x3A); strokeRRNeon(x + 0.3f, y + 0.3f, w - 0.6f, h - 0.6f, h / 2, 0.9f, 0x90, 0x70); return; }
-    fillRR(x, y, w, h, h / 2, T.knob);
-    strokeRR(x + 0.25f, y + 0.25f, w - 0.5f, h - 0.5f, h / 2, 0.6f, T.line);
+    fillRR(x, y, w, h, 6, T.dark ? ARGBC(0x55555B) : T.knob);
+    strokeRR(x + 0.25f, y + 0.25f, w - 0.5f, h - 0.5f, 6, 0.5f, T.dark ? ARGBC(0x6A6A70) : T.line);
 }
 
 /* segmented control, right-aligned at `right`, centred on `cy` */
@@ -972,11 +971,11 @@ static void seg(int id, float right, float cy, float sw, const wchar_t **lab, in
 {
     float x = right - sw * n, y = cy - SEG_H / 2.0f;
     int hot = g_hot == id ? g_hotSeg : -1;
-    fillRR(x, y, sw * n, SEG_H, SEG_H / 2.0f, T.track);
+    fillRR(x, y, sw * n, SEG_H, 8, T.track);
     for (int i = 0; i < n; i++) {
         float sx = x + i * sw;
         if (i == active) segRaised(sx + 2, y + 2, sw - 4, SEG_H - 4);   /* selected: a lighter, raised button */
-        else if (i == hot && ((mask >> i) & 1)) fillRR(sx + 2, y + 2, sw - 4, SEG_H - 4, (SEG_H - 4) / 2.0f, T.hover);
+        else if (i == hot && ((mask >> i) & 1)) fillRR(sx + 2, y + 2, sw - 4, SEG_H - 4, 6, T.hover);
     }
     for (int i = 1; i < n; i++)
         if (i - 1 != active && i != active && i - 1 != hot && i != hot)
@@ -995,11 +994,11 @@ static void segW(int id, float right, float cy, const float *sw, const wchar_t *
     for (int i = 0; i < n; i++) tw += sw[i];
     float x = right - tw, y = cy - SEG_H / 2.0f;
     int hot = g_hot == id ? g_hotSeg : -1;
-    fillRR(x, y, tw, SEG_H, SEG_H / 2.0f, T.track);
+    fillRR(x, y, tw, SEG_H, 8, T.track);
     float sx = x;
     for (int i = 0; i < n; i++) {
         if (i == active) segRaised(sx + 2, y + 2, sw[i] - 4, SEG_H - 4);
-        else if (i == hot) fillRR(sx + 2, y + 2, sw[i] - 4, SEG_H - 4, (SEG_H - 4) / 2.0f, T.hover);
+        else if (i == hot) fillRR(sx + 2, y + 2, sw[i] - 4, SEG_H - 4, 6, T.hover);
         if (i && i - 1 != active && i != active && i - 1 != hot && i != hot) line(sx, y + 9, sx, y + SEG_H - 9, 1, T.segLine);
         text(lab[i], sx, y, sw[i], SEG_H, 12.5f, 1, T.text, 1);
         zone(id, sx, y, sw[i], SEG_H, 0, i);
@@ -1010,17 +1009,16 @@ static void segW(int id, float right, float cy, const float *sw, const wchar_t *
 static void toggle(int id, float right, float cy, int on)
 {
     float w = 42, h = 25, x = right - w, y = cy - h / 2;
-    if (on && T.dark) fillRRNeon(x, y, w, h, h / 2, 0xFF);
-    else fillRR(x, y, w, h, h / 2, on ? C_ACCENT() : (g_hot == id ? T.hover : T.track));
+    fillRR(x, y, w, h, h / 2, on ? C_ACCENT() : (g_hot == id ? T.hover : T.track));
     float kx = on ? x + w - h / 2 : x + h / 2;
     circle(kx, cy + 0.6f, h / 2 - 2.2f, 0x22000000);
-    circle(kx, cy, h / 2 - 2.5f, on && T.dark ? ARGBC(0x111111) : KNOB_C());   /* black and grey: a dark knob on the light pill */
+    circle(kx, cy, h / 2 - 2.5f, KNOB_C());
     zone(id, x - 4, y - 4, w + 8, h + 8, 0, 0);
 }
 
 static void button(int id, float x, float y, float w, float h, const wchar_t *label)
 {
-    fillRR(x, y, w, h, h / 2, g_hot == id ? T.hover : T.track);
+    fillRR(x, y, w, h, 8, g_hot == id ? T.hover : T.track);
     text(label, x, y, w, h, 12.5f, 0, T.text, 1);
     zone(id, x, y, w, h, 0, 0);
 }
@@ -1065,7 +1063,7 @@ static void gauge(float cx, float cy, float r, float pw, int pct, ARGB c)
     if (pct <= 0) return;
     if (pct > 100) pct = 100;
     float sweep = 270.0f * pct / 100;
-    if (T.dark && c == C_ACCENT()) {                     /* neon: a faint wide glow, then the cyan-violet arc */
+    if (0) {                                             /* (the 2.9.67 neon arc, unused) */
         GpLineGradient *b = neonBrush(cx - r, cy - r, 2 * r, 0x30, 0x30);
         GdipCreatePen2((GpBrush *)b, pw * 2.6f * S, UnitPixel, &pen);
         GdipSetPenStartCap(pen, LineCapRound); GdipSetPenEndCap(pen, LineCapRound);
@@ -1197,8 +1195,7 @@ static void paintGpuTune(void);
 static void paintHeader(void)
 {
     wchar_t sub[160], v[24];
-    fillRR(LCOL, HY, WIN_W - LCOL - RMARG, HH, 20, T.group);
-    if (T.dark) strokeRRNeon(LCOL + 0.5f, HY + 0.5f, WIN_W - LCOL - RMARG - 1, HH - 1, 20, 1, 0x55, 0x40);
+    fillRR(LCOL, HY, WIN_W - LCOL - RMARG, HH, 14, T.group);
     /* the page's name; the navigation is on the left now */
     static const wchar_t *titles[6] = { L"AIO", L"Volts", L"Fans & Temps", L"GPU", L"Game Overlay", L"Settings" };   /* by g_tab */
     float after = LCOL + 20;
@@ -1639,7 +1636,7 @@ static float dropBox(int id, float r, float cy, const wchar_t *label)
 {
     float w = textW(label, 12.5f, 1) + 40;
     if (w < 110) w = 110;
-    fillRR(r - w, cy - 15, w, 30, 15, g_hot == id ? T.hover : T.track);
+    fillRR(r - w, cy - 15, w, 30, 8, g_hot == id ? T.hover : T.track);
     text(label, r - w + 12, cy - 15, w - 34, 30, 12.5f, 1, T.text, 0);
     chevron(r - 15, cy, T.sub);
     zone(id, r - w, cy - 15, w, 30, 0, 0);
@@ -1883,11 +1880,26 @@ static void paintFooter(void)
             swprintf(ut, 80, L"Update to %ls", uv);
             float bw = textW(ut, 12, 1) + 28;
             fillRR(ux, fy + 7, bw, 26, 13, g_hot == H_UPDATE ? alpha(C_ACCENT(), 0xD0) : C_ACCENT());
-            text(ut, ux, fy + 7, bw, 26, 12, 1, T.dark ? ARGBC(0x0F171C) : ARGBC(0xFFFFFF), 1);
+            text(ut, ux, fy + 7, bw, 26, 12, 1, ARGBC(0xFFFFFF), 1);
             zone(H_UPDATE, ux, fy + 7, bw, 26, 0, 0);
         } else if (us == UPD_BUSY || us == UPD_READY) {
             swprintf(ut, 80, us == UPD_BUSY ? L"Downloading %ls\x2026" : L"Restarting with %ls\x2026", uv);
             text(ut, ux, fy + 6, 220, 28, 11.5f, 0, C_ACCENT(), 0);
+        } else {                                         /* always here: Check for updates (or what the last check said) */
+            int id = H_UPDCHECK;
+            ARGB uc = T.sub;
+            switch (us) {
+            case UPD_CHECKING: lstrcpyW(ut, L"Checking for updates\x2026"); id = 0; break;
+            case UPD_LATEST: lstrcpyW(ut, L"Up to date \x2713"); break;
+            case UPD_CHECKFAIL: swprintf(ut, 80, L"Couldn't check (%ls) \x00B7 retry", uw); uc = C_AMBER; break;
+            case UPD_FAILED: swprintf(ut, 80, L"Update failed \x00B7 retry"); uc = C_AMBER; id = H_UPDATE; break;
+            default: lstrcpyW(ut, L"Check for updates"); break;
+            }
+            if (updLocked() && us != UPD_FAILED) { lstrcpyW(ut, L"Locked, no updates (Settings)"); id = 0; uc = T.faint; }
+            text(L"\x00B7", ux - 9, fy + 6, 10, 28, 11.5f, 0, T.faint, 1);
+            float tw = textW(ut, 11.5f, 0) + 4;
+            text(ut, ux, fy + 6, tw, 28, 11.5f, 0, id && g_hot == id ? T.text : uc, 0);
+            if (id) zone(id, ux - 4, fy + 8, tw + 8, 24, 0, 0);
         }
     }
     {
@@ -1922,7 +1934,7 @@ static void tcCheck(float x, float y, float pw, ARGB c)
 static void tcIcon(float cx, float cy, int st)
 {
     switch (st) {
-    case TS_OK: circle(cx, cy, 9, C_ACCENT()); tcCheck(cx - 4.5f, cy - 3.3f, 1.8f, T.dark ? ARGBC(0x111111) : KNOB_C()); break;
+    case TS_OK: circle(cx, cy, 9, C_ACCENT()); tcCheck(cx - 4.5f, cy - 3.3f, 1.8f, KNOB_C()); break;
     case TS_BAD:
         circle(cx, cy, 9, C_RED);
         line(cx - 3.3f, cy - 3.3f, cx + 3.3f, cy + 3.3f, 1.8f, KNOB_C());
@@ -2203,7 +2215,7 @@ static void cpuFansCheck(void)
 static void fanCard(float x, float y, float w, const wchar_t *name, const wchar_t *tag, ARGB tagC, int pct, int rpm, int dim, int tgt, int en,
                     int slider, int manual, int titanLines)
 {
-    fillRR(x, y, w, FC_H, 18, T.group);
+    fillRR(x, y, w, FC_H, 12, T.group);
     wchar_t ttb[48];
     if (slider >= 0 && tgt >= 0 && tgt <= FAN_NT && g_rpmTgt[tgt] > 0) {   /* a typed RPM target says so */
         if (g_rpmCmd[tgt] >= 100 && rpmNow(tgt) >= 0 && rpmNow(tgt) < g_rpmTgt[tgt] * 97 / 100) swprintf(ttb, 48, L"Max \x00B7 the fans top out below %d RPM", g_rpmTgt[tgt]);
@@ -2434,7 +2446,7 @@ static void paintFans(void)
         }
     } else if (v->ok) {
         float cx = x, cy = G_Y;
-        fillRR(cx, cy, cw, FC_H, 18, T.group);
+        fillRR(cx, cy, cw, FC_H, 12, T.group);
         text(L"Motherboard fans", cx + 14, cy + 9, cw - 28, 20, 12.5f, 1, T.text, 0);
         textWrap(sioHint(v->sio), cx + 14, cy + 32, cw - 28, FC_H - 40, 11, C_AMBER);
         k++;
@@ -3147,8 +3159,7 @@ static void navIcon(int i, float cx, float cy, ARGB c)
 static void paintSidebar(void)
 {
     float x = 18, w = SIDE_W - 18, y = HY;
-    fillRR(x, y, w, g_winH - HY - 18, 20, T.group);
-    if (T.dark) strokeRRNeon(x + 0.5f, y + 0.5f, w - 1, g_winH - HY - 19, 20, 1, 0x40, 0x30);
+    fillRR(x, y, w, g_winH - HY - 18, 14, T.group);
     float wmH = 17, wmW = wmH * wordmarkAspect();
     if (wmW > w - 32) { wmW = w - 32; wmH = wmW / wordmarkAspect(); }
     drawWordmark(x + 16, y + 26, wmW, wmH);
@@ -3160,10 +3171,9 @@ static void paintSidebar(void)
         int on = g_tab < 5 && kTabOrder[g_tab] == i, hot = g_hot == H_TAB && g_hotSeg == i;
         float ry = iy + i * 42;
         if (on) {
-            if (T.dark) { fillRRNeon(x + 8, ry, w - 16, 36, 18, 0x2A); strokeRRNeon(x + 8.5f, ry + 0.5f, w - 17, 35, 18, 1, 0x70, 0x50); }
-            else fillRR(x + 8, ry, w - 16, 36, 18, T.track);
+            fillRR(x + 8, ry, w - 16, 36, 9, T.track);
             fillRR(x + 8, ry + 9, 3, 18, 1.5f, C_ACCENT());
-        } else if (hot) fillRR(x + 8, ry, w - 16, 36, 18, T.hover);
+        } else if (hot) fillRR(x + 8, ry, w - 16, 36, 9, T.hover);
         ARGB c = on ? T.text : hot ? T.text : T.sub;
         navIcon(i == 2 ? 2 : i == 3 ? 3 : i, x + 32, ry + 18, on ? C_ACCENT() : c);
         text(names[i], x + 50, ry, w - 58, 36, 13, on, c, 0);
@@ -3173,16 +3183,24 @@ static void paintSidebar(void)
         float ry = g_winH - 18 - 14 - 36;
         int on = g_tab == 5, hot = g_hot == H_TAB && g_hotSeg == 5;
         line(x + 16, ry - 12, x + w - 16, ry - 12, 1, T.line);
-        if (on) { fillRR(x + 8, ry, w - 16, 36, 18, T.track); fillRR(x + 8, ry + 9, 3, 18, 1.5f, C_ACCENT()); }
-        else if (hot) fillRR(x + 8, ry, w - 16, 36, 18, T.hover);
+        if (on) { fillRR(x + 8, ry, w - 16, 36, 9, T.track); fillRR(x + 8, ry + 9, 3, 18, 1.5f, C_ACCENT()); }
+        else if (hot) fillRR(x + 8, ry, w - 16, 36, 9, T.hover);
         ARGB c = on || hot ? T.text : T.sub;
-        float cx = x + 32, cy = ry + 18;                 /* a gear: a ring with six teeth */
+        float cx = x + 32, cy = ry + 18;                 /* a gear: eight square teeth around a body, a hole in the middle */
         ARGB ic = on ? C_ACCENT() : c;
-        ring(cx, cy, 5, 1.6f, ic);
-        for (int k = 0; k < 6; k++) {
-            float a = k * 1.0472f;
-            line(cx + 6.2f * cosf(a), cy + 6.2f * sinf(a), cx + 8.6f * cosf(a), cy + 8.6f * sinf(a), 2.4f, ic);
+        GpPointF pts[32];
+        for (int k = 0; k < 8; k++) {
+            float a0 = k * 0.7854f - 0.2f, a1 = k * 0.7854f + 0.2f, b0 = a0 - 0.19f, b1 = a1 + 0.19f;
+            float ro = 8.6f, ri = 6.6f;
+            pts[k * 4 + 0].X = (cx + ri * cosf(b0)) * S; pts[k * 4 + 0].Y = (cy + ri * sinf(b0)) * S;
+            pts[k * 4 + 1].X = (cx + ro * cosf(a0)) * S; pts[k * 4 + 1].Y = (cy + ro * sinf(a0)) * S;
+            pts[k * 4 + 2].X = (cx + ro * cosf(a1)) * S; pts[k * 4 + 2].Y = (cy + ro * sinf(a1)) * S;
+            pts[k * 4 + 3].X = (cx + ri * cosf(b1)) * S; pts[k * 4 + 3].Y = (cy + ri * sinf(b1)) * S;
         }
+        GpSolidFill *gb = brush(ic);
+        GdipFillPolygon(G, (GpBrush *)gb, pts, 32, FillModeAlternate);
+        GdipDeleteBrush((GpBrush *)gb);
+        circle(cx, cy, 3, on ? T.track : hot ? T.hover : T.group);   /* the hole, in the colour behind */
         text(L"Settings", x + 50, ry, w - 58, 36, 13, on, c, 0);
         zone(H_TAB, x + 8, ry, w - 16, 36, 0, 5);
     }
@@ -3466,7 +3484,6 @@ static void paint(HDC hdc, int pulseOnly)
     if (!pulseOnly || !g_cacheOk) {
         setupG(g_cacheDC);
         GdipGraphicsClear(G, T.bg);
-        if (T.dark) paintMesh(rc.right, rc.bottom);
         g_nz = 0;
         paintAll();
         GdipDeleteGraphics(G);
