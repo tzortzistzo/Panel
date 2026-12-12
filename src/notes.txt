@@ -345,3 +345,6 @@ v2.9.82
 v2.9.83
 - Fans & Temps: "Panel control" removed from the page; the same switch is in Settings > General as "Fan control".
 - Fan cards: "Following Coolant 34.3°" instead of "Curve · Coolant 34.3°"; a little taller, so the line under the name no longer almost touches the ring, and the slider has room under the ring.
+
+v2.9.84
+- Fan cards: everything a touch bigger (name 13.5, Following line 11.5, % 22, RPM 13.5, ring 16).

@@ -2225,8 +2225,8 @@ static void fanCard(float x, float y, float w, const wchar_t *name, const wchar_
         tag = ttb; tagC = C_AMBER;
     }
     int hasToggle = 0;                                 /* no per-fan on/off: with Panel control on, Panel always runs both curves */
-    text(name, x + 14, y + 9, w - 28 - (hasToggle ? 40 : 0), 20, 12.5f, 1, dim ? T.faint : T.text, 0);
-    if (tag && tag[0]) text(tag, x + 14, y + 28, w - 28, 16, 10.5f, 0, tagC, 0);
+    text(name, x + 14, y + 8, w - 28 - (hasToggle ? 40 : 0), 22, 13.5f, 1, dim ? T.faint : T.text, 0);
+    if (tag && tag[0]) text(tag, x + 14, y + 29, w - 28, 17, 11.5f, 0, tagC, 0);
     if (hasToggle) ftoggle(H_FEN, tgt, x + w - 12, y + 19, en);
     wchar_t pv[16], rv[40];
     if (titanLines) {
@@ -2242,8 +2242,8 @@ static void fanCard(float x, float y, float w, const wchar_t *name, const wchar_
         }
     } else {
         if (pct >= 0) wsprintfW(pv, L"%d%%", pct); else lstrcpyW(pv, L"\x2013");
-        gauge(x + 30, y + 66, 14, 3.5f, pct, dim ? T.faint : C_ACCENT());   /* how fast, at a glance (coloured by level) */
-        text(pv, x + 52, y + 51, w - 66, 30, 20, 2, dim ? T.faint : T.text, 0);
+        gauge(x + 31, y + 66, 16, 3.5f, pct, dim ? T.faint : C_ACCENT());   /* how fast, at a glance (coloured by level) */
+        text(pv, x + 56, y + 51, w - 70, 30, 22, 2, dim ? T.faint : T.text, 0);
         int typable = slider >= 0 && tgt >= 0 && tgt <= FAN_NT;
         if (typable && g_rpmTgt[tgt] > 0) {                 /* the target, then what they run at */
             wchar_t now[40];
@@ -2257,10 +2257,10 @@ static void fanCard(float x, float y, float w, const wchar_t *name, const wchar_
             else if (tr[0] >= 0) fmtRpm(tr[0], rv);
             else lstrcpyW(rv, L"\x2013 RPM");
         } else if (rpm >= 0) fmtRpm(rpm, rv); else lstrcpyW(rv, L"\x2013 RPM");
-        float rw = textW(rv, 12.5f, 0) + 8;
+        float rw = textW(rv, 13.5f, 0) + 8;
         int hot = typable && g_hot == H_FRPM && g_hotSeg == tgt;
         if (!(typable && g_rpmEdit && g_rpmEditT == tgt))
-            text(rv, x + 14, y + 51, w - 28, 30, 12.5f, 0, hot ? T.text : typable && g_rpmTgt[tgt] > 0 ? C_AMBER : T.sub, 2);
+            text(rv, x + 14, y + 51, w - 28, 30, 13.5f, 0, hot ? T.text : typable && g_rpmTgt[tgt] > 0 ? C_AMBER : T.sub, 2);
         if (typable) {                                      /* click the RPM figure to type a target */
             float bx0 = x + w - 14 - (rw < 70 ? 70 : rw);
             if (hot) fillRR(bx0 - 2, y + 78, x + w - 14 - bx0 + 2, 1.5f, 0.75f, T.sub);
