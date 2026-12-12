@@ -325,3 +325,6 @@ v2.9.76
 
 v2.9.77
 - Black: one corner radius everywhere: 6 for every button, switch row, dropdown and tile, 10 for the cards (Save as my setup and Apply were round, the rest square). The selected item in a switch row is an inset rounded cell. Edit curve / Revert / Done are as tall as Graph / Table and on the same line; Revert outlined like the others.
+
+v2.9.78
+- Black theme now grey, after the dark-theme guidance (Material Design and others): page #1E1E21 instead of near-black, cards a step lighter, text at about 87% white, secondary about 60%; switches on, main buttons, slider fills and rings in a soft light grey; the selected item of a switch row a mid grey with light text instead of a white block.

@@ -63,17 +63,22 @@ static const Theme DARK = { 1,
  * cards, sharp outlined controls, white progress; pale blue only for live / OK */
 /* 2.9.75: softer for an OLED: a near-black page with slightly lighter cards again (rows grouped), off-white text
  * instead of pure white, brighter hairlines */
+/* 2.9.78: grey, after the dark-theme guidance (Material Design and others): no pure black page and no pure white text.
+ * Page #1E1E21 (greyer than Material's #121212), cards one step lighter, text at ~87% white, secondary ~60%, disabled ~38%,
+ * selected / on in soft greys instead of bright white blocks. Text on the page: about 11:1, not 21:1. */
 static const Theme BLACK = { 1,
-    ARGBC(0x0C0C0E), ARGBC(0x17171B), ARGBC(0x2B2B31), ARGBC(0xE4E4E8), ARGBC(0x9C9CA4), ARGBC(0x64646C),
-    ARGBC(0x2D2D33), ARGBC(0xE4E4E8), ARGBC(0x0C0C0E), ARGBC(0x222227), ARGBC(0x2B2B31), ARGBC(0x1B1B20), ARGBC(0xE4E4E8),
-    RGB(0x0C, 0x0C, 0x0E), RGB(0x17, 0x17, 0x1B), RGB(0xE4, 0xE4, 0xE8), RGB(0xE4, 0xE4, 0xE8), RGB(0x2B, 0x2B, 0x31),
-    RGB(0x2D, 0x2D, 0x33), 1 };
-#define SX_OUTLINE ARGBC(0x4A4A52)
+    ARGBC(0x1E1E21), ARGBC(0x28282C), ARGBC(0x3A3A3F), ARGBC(0xDCDCDF), ARGBC(0x9E9EA4), ARGBC(0x6E6E75),
+    ARGBC(0x3C3C42), ARGBC(0xDCDCDF), ARGBC(0x1E1E21), ARGBC(0x323237), ARGBC(0x3A3A3F), ARGBC(0x2C2C31), ARGBC(0xDCDCDF),
+    RGB(0x1E, 0x1E, 0x21), RGB(0x28, 0x28, 0x2C), RGB(0xDC, 0xDC, 0xDF), RGB(0xDC, 0xDC, 0xDF), RGB(0x3A, 0x3A, 0x3F),
+    RGB(0x3C, 0x3C, 0x42), 1 };
+#define SX_OUTLINE ARGBC(0x55555C)
+#define SX_ON      ARGBC(0xB6B6BC)                       /* switches on, the main buttons, slider fills, rings: a soft light grey */
+#define SX_SEG     ARGBC(0x4A4A51)                       /* the selected item of a switch row */
 #define SX_LIVE    0x8EC5FF
 
 static Theme T;
 static int themeMode(void) { return T.sx ? 2 : T.dark ? 1 : 0; }   /* the registry's Theme: 0 light, 1 dark, 2 black */
-#define KNOB_C() (T.sx ? T.text : T.dark ? ARGBC(0xFFFFFF) : T.knob)   /* switch and slider knobs: cream, not white, in the light theme */
+#define KNOB_C() (T.sx ? SX_ON : T.dark ? ARGBC(0xFFFFFF) : T.knob)   /* switch and slider knobs: cream, not white, in the light theme */
 #define C_AMBER ARGBC(0xFF9F0A)
 #define C_RED   ARGBC(0xFF3B30)
 #define ACCENT_LIGHT 0x2563EB      /* a deeper blue on cream */
@@ -82,7 +87,7 @@ static int themeMode(void) { return T.sx ? 2 : T.dark ? 1 : 0; }   /* the regist
 #define GROUP_SOLID() (T.group)   /* where the card colour must cover what is under it */
 static ARGB  C_ACCENT(void) { return ARGBC(T.sx ? SX_LIVE : T.dark ? ACCENT_DARK : ACCENT_LIGHT); }
 static unsigned accentRgb(void) { return T.sx ? SX_LIVE : T.dark ? ACCENT_DARK : ACCENT_LIGHT; }
-#define C_FILL() (T.sx ? T.text : C_ACCENT())   /* slider fills and progress: white in Black */
+#define C_FILL() (T.sx ? SX_ON : C_ACCENT())   /* slider fills and progress: white in Black */
 
 /* ------------------------------------------------------------------ layout (DIP) */
 #define SIDE_W  176                 /* the navigation on the left (2.9.59) */
@@ -987,7 +992,7 @@ static void buildTargets(void)
 static void sTrack(float x, float w, float cy, ARGB c)
 {
     if (w <= 0) return;
-    if (T.sx) { if (c == C_ACCENT() || c == T.text) c = T.text; fillRR(x, cy - 1, w, 2, 1, c); }
+    if (T.sx) { if (c == C_ACCENT() || c == T.text) c = SX_ON; fillRR(x, cy - 1, w, 2, 1, c); }
     else fillRR(x, cy - 2.5f, w, 5, 2.5f, c);
 }
 static void sKnob(float x, float cy, float r, ARGB c) { circle(x, cy, T.sx ? r - 2 : r, c); }
@@ -1038,7 +1043,7 @@ static void seg(int id, float right, float cy, float sw, const wchar_t **lab, in
         for (int i = 0; i < n; i++) {
             float sx = x + i * sw;
             int en = (mask >> i) & 1;
-            if (i == active) fillRR(sx + 2, y + 2, sw - 4, SEG_H - 4, 4, T.text);
+            if (i == active) fillRR(sx + 2, y + 2, sw - 4, SEG_H - 4, 4, SX_SEG);
             else if (i == hot && en) fillRR(sx + 2, y + 2, sw - 4, SEG_H - 4, 4, T.hover);
             if (i && i != active && i - 1 != active) line(sx, y + 7, sx, y + SEG_H - 7, 1, T.line);
             text(lab[i], sx, y, sw, SEG_H, 12.5f, i == active, i == active ? ARGBC(0) : en ? (i == hot ? T.text : T.sub) : T.faint, 1);
@@ -1073,7 +1078,7 @@ static void segW(int id, float right, float cy, const float *sw, const wchar_t *
     if (T.sx) {
         float sx = x;
         for (int i = 0; i < n; i++) {
-            if (i == active) fillRR(sx + 2, y + 2, sw[i] - 4, SEG_H - 4, 4, T.text);
+            if (i == active) fillRR(sx + 2, y + 2, sw[i] - 4, SEG_H - 4, 4, SX_SEG);
             else if (i == hot) fillRR(sx + 2, y + 2, sw[i] - 4, SEG_H - 4, 4, T.hover);
             if (i && i != active && i - 1 != active) line(sx, y + 7, sx, y + SEG_H - 7, 1, T.line);
             text(lab[i], sx, y, sw[i], SEG_H, 12.5f, i == active, i == active ? ARGBC(0) : i == hot ? T.text : T.sub, 1);
@@ -1100,7 +1105,7 @@ static void toggle(int id, float right, float cy, int on)
     float w = 42, h = 25, x = right - w, y = cy - h / 2;
     if (T.sx) {                                          /* on: white with a black knob; off: an outline, a grey knob */
         w = 40; h = 22; x = right - w; y = cy - h / 2;
-        if (on) { fillRR(x, y, w, h, h / 2, T.text); circle(x + w - h / 2, cy, 8, T.bg); }
+        if (on) { fillRR(x, y, w, h, h / 2, SX_ON); circle(x + w - h / 2, cy, 8, T.bg); }
         else { strokeRR(x + 0.5f, y + 0.5f, w - 1, h - 1, (h - 1) / 2, 1, g_hot == id ? T.text : T.faint); circle(x + h / 2, cy, 7, T.sub); }
         zone(id, x - 4, y - 4, w + 8, h + 8, 0, 0);
         return;
@@ -1176,7 +1181,7 @@ static void gauge(float cx, float cy, float r, float pw, int pct, ARGB c)
     if (pct <= 0) return;
     if (pct > 100) pct = 100;
     float sweep = 360.0f * pct / 100;
-    if (T.sx && c == C_ACCENT()) c = pct >= 95 ? C_AMBER : T.text;   /* Black: white, amber when flat out */
+    if (T.sx && c == C_ACCENT()) c = pct >= 95 ? C_AMBER : SX_ON;   /* Black: white, amber when flat out */
     else if (c == C_ACCENT())                            /* by how hard it runs: green, amber from 70%, red from 90% */
         c = ARGBC(pct < 70 ? 0x10B981 : pct < 90 ? 0xF59E0B : 0xEF4444);
     if (0) {                                             /* (the 2.9.67 neon arc, unused) */
@@ -1623,7 +1628,7 @@ static float cvButtons(float x, float y)
         return 96 + 12;
     }
     int changedNow = memcmp(&g_cvSnap, g_cvSnapPtr, sizeof g_cvSnap) != 0;
-    if (T.sx) { fillRR(R - 66, cy, 66, bh, 2, T.text); caps(L"Done", R - 66, cy, 66, bh, 11, 2, 1.3f, T.bg, 1); }
+    if (T.sx) { fillRR(R - 66, cy, 66, bh, 2, SX_ON); caps(L"Done", R - 66, cy, 66, bh, 11, 2, 1.3f, T.bg, 1); }
     else { segRaised(R - 66, cy, 66, bh); text(L"Done", R - 66, cy, 66, bh, 12.5f, 1, T.text, 1); }
     zone(H_CVDONE, R - 66, cy, 66, bh, 0, 0);
     if (T.sx) {                                          /* Black: outlined, like every other button */
@@ -1818,7 +1823,7 @@ static void paintPump(void)
     if (T.sx) {
         float cx = x + COLW / 2.0f, cy = y + HERO / 2.0f;
         int ok = prpm >= 0 && g_st.state == LK_OK;
-        gauge(cx, cy, 96, 3, ok ? g_st.pumpPct : 0, T.text);
+        gauge(cx, cy, 96, 3, ok ? g_st.pumpPct : 0, SX_ON);
         caps(L"Speed", cx - 100, cy - 60, 200, 18, 10.5f, 1, 2, T.sub, 1);
         if (ok) { if (prpm >= 1000) swprintf(v, 48, L"%d,%03d", prpm / 1000, prpm % 1000); else swprintf(v, 48, L"%d", prpm); }
         else lstrcpyW(v, L"\x2013");
@@ -2166,7 +2171,7 @@ static void paintTune(void)
     float by = G_Y + gh + 16;
     int saved = g_tcSavedAt && GetTickCount() - g_tcSavedAt < 1800;
     float sbx = T.sx ? x + 16 : x;
-    fillRR(sbx, by, 160, 36, 10, g_hot == H_TCSAVE ? alpha(T.text, 0xD0) : T.text);
+    fillRR(sbx, by, 160, 36, 10, g_hot == H_TCSAVE ? alpha(T.sx ? SX_ON : T.text, 0xD0) : (T.sx ? SX_ON : T.text));
     btnText(saved ? L"Saved \x2713" : L"Save as my setup", sbx, by, 160, 36, T.bg);
     if (v->ok) zone(H_TCSAVE, sbx, by, 160, 36, 0, 0);
     button(H_TCCHECK, sbx + 170, by + 4, 104, 28, L"Check now");
@@ -2324,7 +2329,7 @@ static void ftoggle(int id, int val, float right, float cy, int on)
     float w = 36, h = 21, x = right - w, y = cy - h / 2;
     int hot = g_hot == id && g_hotSeg == val;
     if (T.sx) {
-        if (on) { fillRR(x, y, w, h, h / 2, T.text); circle(x + w - h / 2, cy, 7.5f, T.bg); }
+        if (on) { fillRR(x, y, w, h, h / 2, SX_ON); circle(x + w - h / 2, cy, 7.5f, T.bg); }
         else { strokeRR(x + 0.5f, y + 0.5f, w - 1, h - 1, (h - 1) / 2, 1, hot ? T.text : T.faint); circle(x + h / 2, cy, 6.5f, T.sub); }
         zone(id, x - 4, y - 4, w + 8, h + 8, 0, val);
         return;
@@ -3340,7 +3345,7 @@ static void paintSidebar(void)
 {
     float x = 18, w = SIDE_W - 18, y = HY;
     if (T.sx) {                                          /* Black: no panel, a hairline on its right, uppercase spaced names */
-        fillRR(0, 0, SIDE_W, (float)g_winH, 0, ARGBC(0x111114));   /* the navigation a shade lighter than the page */
+        fillRR(0, 0, SIDE_W, (float)g_winH, 0, ARGBC(0x1A1A1D));   /* the navigation a shade darker than the page */
         line(SIDE_W + 0.5f, 0, SIDE_W + 0.5f, (float)g_winH, 1, T.line);
         float wmH = 17, wmW = wmH * wordmarkAspect();
         drawWordmark(32, 34, wmW, wmH);
