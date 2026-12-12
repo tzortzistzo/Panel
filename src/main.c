@@ -2408,7 +2408,7 @@ static void paintFans(void)
     float x = LCOL, R = x + COLW - 16;
 
     /* controls */
-    sectionTitleSub(L"Controls", L"fan speeds now", x, SEC_Y);
+    sectionTitle(L"Controls", x, SEC_Y);
     float cw = (COLW - FC_GAP) / 2.0f;
     int k = 0;
     wchar_t tb[48];
@@ -2479,7 +2479,7 @@ static void paintFans(void)
 
     /* sensors */
     float sy = fansSensTop(v);
-    sectionTitleSub(L"Sensors", L"temperatures", x, sy);
+    sectionTitle(L"Sensors", x, sy);
     int copied = g_copiedAt && GetTickCount() - g_copiedAt < 1600;
     fillRR(R - 110, sy - 3, 110, 26, 7, g_hot == H_FCOPY ? T.hover : T.track);
     text(copied ? L"Copied \x2713" : L"Copy diagnostics", R - 110, sy - 3, 110, 26, 11, 0, copied ? C_ACCENT() : T.sub, 1);
@@ -2503,7 +2503,7 @@ static void paintFans(void)
     x = RCOL; R = x + COLW - 16;
     int sel = aioSel();                                  /* 1: the AIO's fan curve, 2: the pump curve */
     FanCurve *f = &g_fcfg.c[g_fcurve < FAN_NT ? g_fcurve : FT_CPU];
-    sectionTitleSub(L"Curves", L"speed by temperature", x, SEC_Y);
+    sectionTitle(L"Curves", x, SEC_Y);
     group(x, G_Y, FR_BOT - G_Y);
     y = G_Y;
     /* 1: whose curve is shown: the two board / GPU fans, the radiator (or the hub's own) fans, the pump */
