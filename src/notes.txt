@@ -315,3 +315,7 @@ v2.9.73
 
 v2.9.74
 - Fix: the Black theme was switched back to Dark right after the window opened (2.9.73 showed the old look).
+
+v2.9.75
+- Black theme, easier on an OLED: a near-black page with slightly lighter cards again (rows grouped in blocks), off-white text instead of pure white, brighter hairlines, the navigation a shade lighter.
+- Fixes: the header labels (CPU, LIQUID, GPU) lost their last letter; the GPU buttons ran past the column and cut "Use current values"; Apply and Save as my setup now line up with the rows.
