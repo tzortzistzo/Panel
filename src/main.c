@@ -73,7 +73,9 @@ static const Theme BLACK = { 1,
     RGB(0x3C, 0x3C, 0x42), 1 };
 #define SX_OUTLINE ARGBC(0x55555C)
 #define SX_ON      ARGBC(0xB6B6BC)                       /* switches on, the main buttons, slider fills, rings: a soft light grey */
-#define SX_SEG     ARGBC(0x4A4A51)                       /* the selected item of a switch row */
+#define SX_SEG     ARGBC(0x52525A)                       /* the selected item of a switch row */
+#define SX_PRI     ARGBC(0x5E5E66)                       /* the main buttons (Apply, Save, Done): a lighter grey, light text */
+#define SX_TXT     ARGBC(0xF0F0F2)                       /* text on those: never dark text on a light fill */
 #define SX_LIVE    0x8EC5FF
 
 static Theme T;
@@ -1046,7 +1048,7 @@ static void seg(int id, float right, float cy, float sw, const wchar_t **lab, in
             if (i == active) fillRR(sx + 2, y + 2, sw - 4, SEG_H - 4, 4, SX_SEG);
             else if (i == hot && en) fillRR(sx + 2, y + 2, sw - 4, SEG_H - 4, 4, T.hover);
             if (i && i != active && i - 1 != active) line(sx, y + 7, sx, y + SEG_H - 7, 1, T.line);
-            text(lab[i], sx, y, sw, SEG_H, 12.5f, i == active, i == active ? ARGBC(0) : en ? (i == hot ? T.text : T.sub) : T.faint, 1);
+            text(lab[i], sx, y, sw, SEG_H, 12.5f, i == active, i == active ? SX_TXT : en ? (i == hot ? T.text : T.sub) : T.faint, 1);
         }
         strokeRR(x + 0.5f, y + 0.5f, sw * n - 1, SEG_H - 1, 2, 1, SX_OUTLINE);
         zone(id, x, y, sw * n, SEG_H, n, 0);
@@ -1081,7 +1083,7 @@ static void segW(int id, float right, float cy, const float *sw, const wchar_t *
             if (i == active) fillRR(sx + 2, y + 2, sw[i] - 4, SEG_H - 4, 4, SX_SEG);
             else if (i == hot) fillRR(sx + 2, y + 2, sw[i] - 4, SEG_H - 4, 4, T.hover);
             if (i && i != active && i - 1 != active) line(sx, y + 7, sx, y + SEG_H - 7, 1, T.line);
-            text(lab[i], sx, y, sw[i], SEG_H, 12.5f, i == active, i == active ? ARGBC(0) : i == hot ? T.text : T.sub, 1);
+            text(lab[i], sx, y, sw[i], SEG_H, 12.5f, i == active, i == active ? SX_TXT : i == hot ? T.text : T.sub, 1);
             zone(id, sx, y, sw[i], SEG_H, 0, i);
             sx += sw[i];
         }
@@ -1628,7 +1630,7 @@ static float cvButtons(float x, float y)
         return 96 + 12;
     }
     int changedNow = memcmp(&g_cvSnap, g_cvSnapPtr, sizeof g_cvSnap) != 0;
-    if (T.sx) { fillRR(R - 66, cy, 66, bh, 2, SX_ON); caps(L"Done", R - 66, cy, 66, bh, 11, 2, 1.3f, T.bg, 1); }
+    if (T.sx) { fillRR(R - 66, cy, 66, bh, 2, g_hot == H_CVDONE ? ARGBC(0x6A6A72) : SX_PRI); caps(L"Done", R - 66, cy, 66, bh, 11, 2, 1.3f, SX_TXT, 1); }
     else { segRaised(R - 66, cy, 66, bh); text(L"Done", R - 66, cy, 66, bh, 12.5f, 1, T.text, 1); }
     zone(H_CVDONE, R - 66, cy, 66, bh, 0, 0);
     if (T.sx) {                                          /* Black: outlined, like every other button */
@@ -1729,8 +1731,8 @@ static void paintGraph(const Curve *c)
         float lx = cx - w / 2, ly = cy - 32 < PY0 - 14 ? cy + 13 : cy - 32;
         if (lx < PX0 - 30) lx = PX0 - 30;
         if (lx + w > PX1 + 16) lx = PX1 + 16 - w;
-        fillRR(lx, ly, w, 21, 6, T.text);
-        text(l, lx, ly, w, 21, 11.5f, 1, T.bg, 1);
+        fillRR(lx, ly, w, 21, 6, T.sx ? SX_PRI : T.text);
+        text(l, lx, ly, w, 21, 11.5f, 1, T.sx ? SX_TXT : T.bg, 1);
     }
 }
 
@@ -2171,8 +2173,9 @@ static void paintTune(void)
     float by = G_Y + gh + 16;
     int saved = g_tcSavedAt && GetTickCount() - g_tcSavedAt < 1800;
     float sbx = T.sx ? x + 16 : x;
-    fillRR(sbx, by, 160, 36, 10, g_hot == H_TCSAVE ? alpha(T.sx ? SX_ON : T.text, 0xD0) : (T.sx ? SX_ON : T.text));
-    btnText(saved ? L"Saved \x2713" : L"Save as my setup", sbx, by, 160, 36, T.bg);
+    if (T.sx) fillRR(sbx, by, 160, 36, 10, g_hot == H_TCSAVE ? ARGBC(0x6A6A72) : SX_PRI);
+    else fillRR(sbx, by, 160, 36, 10, g_hot == H_TCSAVE ? alpha(T.text, 0xD0) : T.text);
+    btnText(saved ? L"Saved \x2713" : L"Save as my setup", sbx, by, 160, 36, T.sx ? SX_TXT : T.bg);
     if (v->ok) zone(H_TCSAVE, sbx, by, 160, 36, 0, 0);
     button(H_TCCHECK, sbx + 170, by + 4, 104, 28, L"Check now");
     textWrap(L"Read-only: reads the Curve Optimizer (PawnIO + RyzenSMU), the memory speed (SMBIOS) and the Radeon tuning (AMD ADLX), "
@@ -3058,12 +3061,12 @@ static void paintGpuTune(void)
     float by = G_Y + 4 * ROW + 16;
     int crash = v->state == GT_CRASH;
     int canWrite = v->ok && v->state != GT_NA && !v->afterburner;
-    ARGB pc = crash ? C_AMBER : T.text;
+    ARGB pc = crash ? C_AMBER : T.sx ? SX_PRI : T.text;
     /* Black: inside the row margins (x + 16 .. R): Apply, Use current, Reset */
     float ax = T.sx ? x + 16 : x, aw = T.sx ? 100 : 120, ux = T.sx ? ax + aw + 8 : x + 130, uw = T.sx ? 150 : 150;
     float rx = T.sx ? ux + uw + 8 : x + 290, rw = T.sx ? x + COLW - 16 - rx : COLW - 290;
     fillRR(ax, by, aw, 36, 10, canWrite ? (g_hot == H_GTAPPLY ? alpha(pc, 0xD0) : pc) : T.track);
-    btnText(crash ? L"Apply again" : L"Apply", ax, by, aw, 36, canWrite ? T.bg : T.faint);
+    btnText(crash ? L"Apply again" : L"Apply", ax, by, aw, 36, canWrite ? (T.sx && !crash ? SX_TXT : T.bg) : T.faint);
     if (canWrite) zone(H_GTAPPLY, ax, by, aw, 36, 0, 0);
     button(H_GTCUR, ux, by + 4, uw, 28, L"Use current values");
     if (canWrite) button(H_GTRESET, rx, by + 4, rw, 28, L"Reset to stock");

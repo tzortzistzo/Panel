@@ -328,3 +328,6 @@ v2.9.77
 
 v2.9.78
 - Black theme now grey, after the dark-theme guidance (Material Design and others): page #1E1E21 instead of near-black, cards a step lighter, text at about 87% white, secondary about 60%; switches on, main buttons, slider fills and rings in a soft light grey; the selected item of a switch row a mid grey with light text instead of a white block.
+
+v2.9.79
+- Black: no dark text on a light fill anywhere. The selected item of a switch row (Curve: Top Intake / GPU Fan ..., Graph / Table, slots ...) is a lighter grey cell with near-white bold text (2.9.78 still drew it black). Apply, Save as my setup, Done and the curve point label: a lighter grey with light text.
