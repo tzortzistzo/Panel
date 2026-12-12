@@ -268,3 +268,5 @@ v2.9.57: tidier: AIO tab: lighting Mode row (Separate / Link fans / All same) on
   "Radiator fans | Pump"; Graph / Table next to Edit curve; "Copy setup" moved into the Profile menu; the long hint text
   removed. Fans & Temps: Hysteresis / response / max / start delay in one "Advanced" dropdown (submenus).
 v2.9.58: menus (Follow, Advanced, Profile, tray...) follow the dark / light theme (uxtheme SetPreferredAppMode, Windows 10 1903+).
+v2.9.59: navigation on the left (icons and names: AIO, Volts, GPU, Fans & Temps, Game Overlay, with the wordmark on top);
+  the header shows the page name, its status line and the CPU / Liquid / GPU temperatures. Window 176 px wider.

@@ -66,9 +66,11 @@ static ARGB  C_ACCENT(void) { return ARGBC(T.dark ? ACCENT_DARK : ACCENT_LIGHT);
 static unsigned accentRgb(void) { return T.dark ? ACCENT_DARK : ACCENT_LIGHT; }
 
 /* ------------------------------------------------------------------ layout (DIP) */
-#define WIN_W   880
+#define SIDE_W  176                 /* the navigation on the left (2.9.59) */
+#define WIN_W   (880 + SIDE_W)
 #define COLW    413
-#define LCOL    18
+#define RMARG   18                  /* right margin */
+#define LCOL    (SIDE_W + 18)
 #define RCOL    (LCOL + COLW + 18)
 #define HY      16
 #define HH      76
@@ -1093,17 +1095,11 @@ static void paintGpuTune(void);
 static void paintHeader(void)
 {
     wchar_t sub[160], v[24];
-    fillRR(LCOL, HY, WIN_W - 2 * LCOL, HH, 14, T.group);
-    /* wordmark: ~22 px tall so the three tabs still sit left of the temperatures */
-    float wmH = 18, wmW = wmH * wordmarkAspect(), wmX = LCOL + 14, wmY = HY + (HH - wmH) / 2;
-    drawWordmark(wmX, wmY, wmW, wmH);
-    float after = wmX + wmW + 14;
-
-    /* shown in the order AIO, CPU/RAM, GPU, Fans, Game Overlay; g_tab keeps its numbers (0 AIO, 1 CPU/RAM, 2 Fans, 3 GPU, 4 Overlay) */
-    static const wchar_t *tabs[5] = { L"AIO", L"Volts", L"GPU", L"Fans & Temps", L"Game Overlay" };
-    static const float tw[5] = { 70, 92, 70, 110, 122 };          /* "Game Overlay" gets room on both sides */
-    float tabR = after + 70 + 92 + 70 + 110 + 122;
-    segW(H_TAB, tabR, HY + 27, tw, tabs, 5, kTabOrder[g_tab]);
+    fillRR(LCOL, HY, WIN_W - LCOL - RMARG, HH, 14, T.group);
+    /* the page's name; the navigation is on the left now */
+    static const wchar_t *titles[5] = { L"AIO", L"Volts", L"Fans & Temps", L"GPU", L"Game Overlay" };   /* by g_tab */
+    float after = LCOL + 20;
+    text(titles[g_tab], after, HY + 12, 300, 30, 20, 1, T.text, 0);
 
     if (g_tab == 1) {
         const TcView *tv = tcView();
@@ -1147,7 +1143,7 @@ static void paintHeader(void)
     text(sub, after, HY + 46, 440, 20, 12.5f, 0, T.sub, 0);
 
     /* CPU · Liquid · GPU, right-aligned columns 76 apart, 21 px (room for the five tabs) */
-    float r = WIN_W - LCOL - 20;
+    float r = WIN_W - RMARG - 20;
     {
         const FanView *fv = fanView();
         float g = fv->ok && fv->srcShow[FSRC_GEDGE] ? fv->srcHold[FSRC_GEDGE] : NAN;   /* the Radeon's edge temperature */
@@ -1755,7 +1751,7 @@ static void paintFooter(void)
         /* right side, quiet: [Logs] · [status] [dot] [theme] */
         wchar_t sm[80];
         int st = statusEval(sm, 80);
-        float dotX = WIN_W - LCOL - 20 - 34;
+        float dotX = WIN_W - RMARG - 20 - 34;
         float sw = 200, sx = dotX - 16 - sw;
         text(sm, sx, fy + 6, sw, 28, 11.5f, 0, st == ST_WARN ? C_AMBER : T.sub, 2);
         if (st == ST_WARN && g_stTab >= 0) zone(H_STATUS, sx, fy + 8, sw, 24, 0, g_stTab);
@@ -1768,8 +1764,8 @@ static void paintFooter(void)
         text(lb, lx, fy + 6, lw, 28, 11.5f, 0, g_logUnseen ? C_AMBER : (g_hot == H_LOGS ? T.text : T.sub), 2);
         zone(H_LOGS, lx - 4, fy + 8, lw + 8, 24, 0, 0);
     }
-    themeButton(WIN_W - LCOL - 20, fy + 20);
-    g_pulseX = WIN_W - LCOL - 20 - 34;                  /* the hub status dot, left of the theme button */
+    themeButton(WIN_W - RMARG - 20, fy + 20);
+    g_pulseX = WIN_W - RMARG - 20 - 34;                  /* the hub status dot, left of the theme button */
     g_pulseY = fy + 20;
 }
 
@@ -2867,8 +2863,69 @@ static void paintOverlay(void)
              x + 22, y, COLW - 44, 60, 11, T.faint);
 }
 
+/* ------------------------------------------------------------------ navigation (left) */
+static void navIcon(int i, float cx, float cy, ARGB c)
+{
+    switch (i) {
+    case 0:                                              /* AIO: the pump, a ring with a drop */
+        ring(cx, cy, 7.5f, 1.6f, c);
+        circle(cx, cy + 1, 2.6f, c);
+        line(cx, cy - 3.5f, cx, cy - 1, 1.6f, c);
+        break;
+    case 1:                                              /* Volts: a bolt */
+        line(cx + 2, cy - 8, cx - 3, cy + 1, 1.7f, c);
+        line(cx - 3, cy + 1, cx + 3, cy - 1, 1.7f, c);
+        line(cx + 3, cy - 1, cx - 2, cy + 8, 1.7f, c);
+        break;
+    case 2:                                              /* GPU: a card with a fan */
+        strokeRR(cx - 9, cy - 6, 18, 12, 2.5f, 1.5f, c);
+        ring(cx - 2, cy, 3.4f, 1.4f, c);
+        line(cx + 4.5f, cy - 2.5f, cx + 4.5f, cy + 2.5f, 1.4f, c);
+        break;
+    case 3:                                              /* Fans & Temps: three blades */
+        ring(cx, cy, 8, 1.4f, c);
+        for (int k = 0; k < 3; k++) {
+            float a = k * 2.0944f;
+            line(cx, cy, cx + 6.2f * cosf(a), cy + 6.2f * sinf(a), 2.2f, c);
+        }
+        circle(cx, cy, 1.8f, c);
+        break;
+    default:                                             /* Game Overlay: a screen */
+        strokeRR(cx - 9, cy - 7, 18, 12, 2, 1.5f, c);
+        line(cx - 4, cy + 8, cx + 4, cy + 8, 1.5f, c);
+        line(cx - 5, cy - 2, cx - 1, cy - 2, 1.4f, c);
+        break;
+    }
+}
+
+static void paintSidebar(void)
+{
+    float x = 18, w = SIDE_W - 18, y = HY;
+    fillRR(x, y, w, g_winH - HY - 18, 14, T.group);
+    float wmH = 17, wmW = wmH * wordmarkAspect();
+    if (wmW > w - 32) { wmW = w - 32; wmH = wmW / wordmarkAspect(); }
+    drawWordmark(x + 16, y + 26, wmW, wmH);
+    /* shown in the order AIO, Volts, GPU, Fans & Temps, Game Overlay; g_tab keeps its numbers (kTabOrder) */
+    static const wchar_t *names[5] = { L"AIO", L"Volts", L"GPU", L"Fans & Temps", L"Game Overlay" };
+    float iy = y + 78;
+    text(L"CONTROLS", x + 16, iy - 22, w - 32, 16, 10, 1, T.faint, 0);
+    for (int i = 0; i < 5; i++) {
+        int on = kTabOrder[g_tab] == i, hot = g_hot == H_TAB && g_hotSeg == i;
+        float ry = iy + i * 42;
+        if (on) {
+            fillRR(x + 8, ry, w - 16, 36, 9, T.track);
+            fillRR(x + 8, ry + 9, 3, 18, 1.5f, C_ACCENT());
+        } else if (hot) fillRR(x + 8, ry, w - 16, 36, 9, T.hover);
+        ARGB c = on ? T.text : hot ? T.text : T.sub;
+        navIcon(i == 2 ? 2 : i == 3 ? 3 : i, x + 32, ry + 18, on ? C_ACCENT() : c);
+        text(names[i], x + 50, ry, w - 58, 36, 13, on, c, 0);
+        zone(H_TAB, x + 8, ry, w - 16, 36, 0, i);
+    }
+}
+
 static void paintAll(void)
 {
+    paintSidebar();
     paintHeader();
     if (g_tab == 0) {
         paintLighting();
