@@ -103,7 +103,7 @@ static unsigned accentRgb(void) { return T.dark ? ACCENT_DARK : ACCENT_LIGHT; }
 
 enum { H_NONE, H_TAB, H_EXITINFO, H_PUMPMODE, H_THEME, H_TARGET, H_FX, H_FX2, H_FX3, H_FX4, H_GROUP, H_SLOT, H_SWATCH, H_PALETTE, H_BRIGHT, H_SPEED, H_SYNC, H_PROFILE, H_COPY,
        H_SENSOR, H_VIEW, H_CURVE, H_POINT, H_GRAPH, H_ADDPT, H_DELPT, H_AUTOSTART, H_QUITICUE, H_CPUINFO, H_TCSAVE, H_TCCHECK, H_TCINFO, H_FCOPY,
-       H_FMASTER, H_FEN, H_FCURVE, H_FSENSOR, H_FSTEP, H_FSLIDER, H_FAUTO, H_FRPM, H_FGQUIET, H_SENSORDD, H_PUMPDD, H_FADV, H_RGBON, H_GOCURVES, H_RADROW,
+       H_FMASTER, H_FEN, H_FCURVE, H_FSENSOR, H_FSTEP, H_FSLIDER, H_FAUTO, H_FRPM, H_FGQUIET, H_SENSORDD, H_PUMPDD, H_FADV, H_RGBON, H_GOCURVES, H_RADROW, H_VERINST, H_THEMESEG,
        H_GTSTEP, H_GTSLIDER, H_GTAPPLY, H_GTRESET, H_GTCUR, H_GTSTART, H_GTCOPY, H_GTSLOT, H_GTSAVE, H_GTCLEAR, H_OSDON, H_OSDITEM, H_GTAUTO, H_RTSSSTART, H_GTLOCK, H_STATUS, H_LOGS, H_CVEDIT, H_CVREVERT, H_CVDONE, H_UPDATE, H_UPDCHECK, H_UPDLOCK, H_UPDVERS };
 
 #define WM_X_STATUS (WM_APP + 1)
@@ -1011,6 +1011,24 @@ static void hueRing(float cx, float cy, float r, float pw, unsigned a)
     }
 }
 
+/* a ring gauge: a 270 degree track open at the bottom and the value along it */
+static void gauge(float cx, float cy, float r, float pw, int pct, ARGB c)
+{
+    GpPen *pen = NULL;
+    GdipCreatePen1(T.track, pw * S, UnitPixel, &pen);
+    GdipSetPenStartCap(pen, LineCapRound);
+    GdipSetPenEndCap(pen, LineCapRound);
+    GdipDrawArc(G, pen, (cx - r) * S, (cy - r) * S, 2 * r * S, 2 * r * S, 135, 270);
+    GdipDeletePen(pen);
+    if (pct <= 0) return;
+    if (pct > 100) pct = 100;
+    GdipCreatePen1(c, pw * S, UnitPixel, &pen);
+    GdipSetPenStartCap(pen, LineCapRound);
+    GdipSetPenEndCap(pen, LineCapRound);
+    GdipDrawArc(G, pen, (cx - r) * S, (cy - r) * S, 2 * r * S, 2 * r * S, 135, 270.0f * pct / 100);
+    GdipDeletePen(pen);
+}
+
 /* the white "PANEL" wordmark (resource 4), tinted to the theme's text colour */
 static GpImage *wordmarkImage(void)
 {
@@ -1126,7 +1144,7 @@ static void paintHeader(void)
     fillRR(LCOL, HY, WIN_W - LCOL - RMARG, HH, 20, T.group);
     if (T.dark) strokeRR(LCOL + 0.5f, HY + 0.5f, WIN_W - LCOL - RMARG - 1, HH - 1, 20, 1, 0x14FFFFFF);
     /* the page's name; the navigation is on the left now */
-    static const wchar_t *titles[5] = { L"AIO", L"Volts", L"Fans & Temps", L"GPU", L"Game Overlay" };   /* by g_tab */
+    static const wchar_t *titles[6] = { L"AIO", L"Volts", L"Fans & Temps", L"GPU", L"Game Overlay", L"Settings" };   /* by g_tab */
     float after = LCOL + 20;
     text(titles[g_tab], after, HY + 12, 300, 30, 20, 1, T.text, 0);
 
@@ -1143,6 +1161,8 @@ static void paintHeader(void)
         ARGB c;
         if (!gv->ok) lstrcpyW(sub, L"Reading\x2026");
         else swprintf(sub, 160, L"%ls \x00B7 %ls", gv->cur.name[0] ? gv->cur.name : L"Radeon", gtStatus(gv, &c));
+    } else if (g_tab == 5) {
+        swprintf(sub, 160, L"Panel %ls \x00B7 start-up and updates", PANEL_VERSION);
     } else if (g_tab == 4) {
         const OsdView *ov = osdView();
         lstrcpyW(sub, !ov->ok ? L"Reading\x2026" : !ov->rtssProc ? L"RTSS is not running" : ov->rtss == RT_OK ? L"Showing in games through RTSS" :
@@ -1797,63 +1817,21 @@ static void paintFooter(void)
 {
     float fy = g_winH - 46;
     float x = LCOL;
-    toggle(H_AUTOSTART, x + 16 + 42, fy + 20, g_autostart == 1);
-    text(L"Start with Windows", x + 16 + 52, fy + 6, 180, 28, 12.5f, 0, g_autostart < 0 ? T.faint : T.text, 0);
-    {
-        /* version + updates: "Check for updates", or an "Update to x" button; nothing installs until it is clicked */
-        wchar_t uv[24], uw[96], ut[140];
+    {                                                    /* the version; an update shows here too (Settings has the rest) */
+        wchar_t uv[24], uw[96], ut[80];
         int us = updState(uv, 24, uw, 96);
-        int locked = updLocked();
-        /* the padlock: "Lock this version" (no update checks); then the version text; then "Versions" (the last releases) */
-        padlock(x + 250 + 8, fy + 20, locked, locked ? C_ACCENT() : g_hot == H_UPDLOCK ? T.text : T.faint);
-        zone(H_UPDLOCK, x + 250 - 6, fy + 7, 28, 26, 0, 0);
-        float ux = x + 250 + 28, uy = fy + 6, uend;
+        swprintf(ut, 80, L"Panel %ls", PANEL_VERSION);
+        text(ut, x + 16, fy + 6, 140, 28, 11.5f, 0, T.faint, 0);
+        float ux = x + 16 + textW(ut, 11.5f, 0) + 12;
         if (us == UPD_AVAILABLE) {
-            swprintf(ut, 140, L"Update to %ls", uv);
+            swprintf(ut, 80, L"Update to %ls", uv);
             float bw = textW(ut, 12, 1) + 28;
             fillRR(ux, fy + 7, bw, 26, 13, g_hot == H_UPDATE ? alpha(C_ACCENT(), 0xD0) : C_ACCENT());
-            text(ut, ux, fy + 7, bw, 26, 12, 1, ARGBC(0xFFFFFF), 1);
+            text(ut, ux, fy + 7, bw, 26, 12, 1, T.dark ? ARGBC(0x0F171C) : ARGBC(0xFFFFFF), 1);
             zone(H_UPDATE, ux, fy + 7, bw, 26, 0, 0);
-            swprintf(ut, 140, L"you have %ls", PANEL_VERSION);
-            text(ut, ux + bw + 10, uy, 160, 28, 11.5f, 0, T.faint, 0);
-            uend = ux + bw + 10 + textW(ut, 11.5f, 0);
-        } else {
-            int id = 0;
-            ARGB uc = T.sub;
-            const wchar_t *lead = NULL;
-            switch (us) {
-            case UPD_CHECKING: lstrcpyW(ut, L"Checking for updates\x2026"); break;
-            case UPD_BUSY:     swprintf(ut, 140, L"Downloading %ls\x2026", uv); uc = C_ACCENT(); break;
-            case UPD_READY:    swprintf(ut, 140, L"Restarting with %ls\x2026", uv); uc = C_ACCENT(); break;
-            case UPD_LATEST:   lstrcpyW(ut, L"Up to date \x2713"); id = H_UPDCHECK; break;
-            case UPD_CHECKFAIL: swprintf(ut, 140, L"Couldn't check (%ls) \x00B7 retry", uw); uc = C_AMBER; id = H_UPDCHECK; break;
-            case UPD_FAILED:   swprintf(ut, 140, L"Update failed: %ls \x00B7 retry", uw); uc = C_AMBER; id = H_UPDATE; break;
-            default:           lstrcpyW(ut, L"Check for updates"); id = H_UPDCHECK; break;
-            }
-            if (locked && (us == UPD_NONE || us == UPD_LATEST || us == UPD_CHECKFAIL)) {
-                lstrcpyW(ut, g_verListBusy ? L"Locked \x00B7 loading the list\x2026" : L"Locked, no updates"); uc = T.sub; id = 0; us = UPD_NONE;
-            } else if (g_verListBusy && (us == UPD_NONE || us == UPD_LATEST)) lstrcpyW(ut, L"Loading the version list\x2026");
-            if (us == UPD_NONE || us == UPD_LATEST || us == UPD_CHECKING) lead = PANEL_VERSION;
-            float lx = ux;
-            if (lead) {
-                wchar_t lv[24];
-                swprintf(lv, 24, L"v%ls \x00B7", lead);
-                text(lv, lx, uy, 80, 28, 11.5f, 0, T.faint, 0);
-                lx += textW(lv, 11.5f, 0) + 6;
-            }
-            float tw = textW(ut, 11.5f, 0) + 4;
-            if (tw > 230) tw = 230;
-            text(ut, lx, uy, tw, 28, 11.5f, 0, id && g_hot == id ? T.text : uc, 0);
-            if (id) zone(id, lx - 4, fy + 8, tw + 8, 24, 0, 0);
-            uend = lx + tw;
-        }
-        if (us != UPD_BUSY && us != UPD_READY) {
-            const wchar_t *vl = L"Versions \x25BE";
-            float vw = textW(vl, 11.5f, 0) + 4, vx = uend + 14;
-            text(L"\x00B7", vx - 12, uy, 10, 28, 11.5f, 0, T.faint, 1);
-            text(vl, vx, uy, vw, 28, 11.5f, 0, g_hot == H_UPDVERS ? T.text : T.sub, 0);
-            zone(H_UPDVERS, vx - 4, fy + 8, vw + 8, 24, 0, 0);
-            g_verMenuX = vx; g_verMenuY = fy + 6;
+        } else if (us == UPD_BUSY || us == UPD_READY) {
+            swprintf(ut, 80, us == UPD_BUSY ? L"Downloading %ls\x2026" : L"Restarting with %ls\x2026", uv);
+            text(ut, ux, fy + 6, 220, 28, 11.5f, 0, C_ACCENT(), 0);
         }
     }
     {
@@ -2194,7 +2172,8 @@ static void fanCard(float x, float y, float w, const wchar_t *name, const wchar_
         }
     } else {
         if (pct >= 0) wsprintfW(pv, L"%d%%", pct); else lstrcpyW(pv, L"\x2013");
-        text(pv, x + 14, y + 44, w - 28, 30, 22, 2, dim ? T.faint : T.text, 0);
+        gauge(x + 30, y + 59, 14, 4, pct, dim ? T.faint : manual ? C_AMBER : C_ACCENT());   /* how fast, at a glance */
+        text(pv, x + 52, y + 44, w - 66, 30, 20, 2, dim ? T.faint : T.text, 0);
         int typable = slider >= 0 && tgt >= 0 && tgt <= FAN_NT;
         if (typable && g_rpmTgt[tgt] > 0) {                 /* the target, then what they run at */
             wchar_t now[40];
@@ -3005,6 +2984,75 @@ static void paintOverlay(void)
              x + 22, y, COLW - 44, 60, 11, T.faint);
 }
 
+/* ------------------------------------------------------------------ Settings: start-up, theme, updates, versions */
+static void paintSettings(void)
+{
+    float x = LCOL, R = x + COLW - 16, y;
+    sectionTitleSub(L"General", L"Panel itself", x, SEC_Y);
+    group(x, G_Y, 2 * ROW);
+    y = G_Y;
+    rowLabel(x, y, ROW, L"Start with Windows", L"runs in the tray after sign-in", 260);
+    toggle(H_AUTOSTART, R, y + ROW / 2.0f, g_autostart == 1);
+    y += ROW; sep(x, y);
+    rowLabel(x, y, ROW, L"Theme", NULL, 120);
+    static const wchar_t *th[2] = { L"Dark", L"Light" };
+    seg(H_THEMESEG, R, y + ROW / 2.0f, 72, th, 2, T.dark ? 0 : 1, 3);
+
+    /* updates */
+    x = RCOL; R = x + COLW - 16;
+    sectionTitleSub(L"Updates", L"from GitHub", x, SEC_Y);
+    group(x, G_Y, 3 * ROW);
+    y = G_Y;
+    wchar_t uv[24], uw[96], st[140], vb[40];
+    int us = updState(uv, 24, uw, 96), locked = updLocked();
+    swprintf(vb, 40, L"v%ls", PANEL_VERSION);
+    switch (us) {
+    case UPD_AVAILABLE: swprintf(st, 140, L"%ls is out", uv); break;
+    case UPD_CHECKING: lstrcpyW(st, L"checking\x2026"); break;
+    case UPD_BUSY: swprintf(st, 140, L"downloading %ls\x2026", uv); break;
+    case UPD_READY: swprintf(st, 140, L"restarting with %ls\x2026", uv); break;
+    case UPD_LATEST: lstrcpyW(st, L"up to date \x2713"); break;
+    case UPD_CHECKFAIL: swprintf(st, 140, L"couldn't check (%ls)", uw); break;
+    case UPD_FAILED: swprintf(st, 140, L"update failed: %ls", uw); break;
+    default: lstrcpyW(st, locked ? L"locked: no checks" : L"checks every 6 hours"); break;
+    }
+    rowLabel(x, y, ROW, L"Version", st, 260);
+    text(vb, R - 120, y, 120, ROW, 13.5f, 1, T.text, 2);
+    y += ROW; sep(x, y);
+    rowLabel(x, y, ROW, L"Lock this version", L"no update checks while on", 260);
+    toggle(H_UPDLOCK, R, y + ROW / 2.0f, locked);
+    y += ROW; sep(x, y);
+    if (us == UPD_AVAILABLE) {
+        wchar_t b[48];
+        swprintf(b, 48, L"Update to %ls", uv);
+        rowLabel(x, y, ROW, L"Update", L"installs and restarts Panel", 220);
+        button(H_UPDATE, R - 150, y + ROW / 2.0f - 16, 150, 32, b);
+    } else {
+        rowLabel(x, y, ROW, L"Check now", NULL, 160);
+        if (!locked && us != UPD_CHECKING && us != UPD_BUSY && us != UPD_READY) button(H_UPDCHECK, R - 150, y + ROW / 2.0f - 16, 150, 32, L"Check for updates");
+    }
+
+    /* the last releases */
+    float vy = G_Y + 3 * ROW + 22;
+    sectionTitleSub(L"Versions", L"go back or forward to any of these", x, vy);
+    UpdItem it[UPD_LISTMAX];
+    int n = updList(it, UPD_LISTMAX);
+    if (n > 5) n = 5;
+    group(x, vy + 28, (n > 0 ? n : 1) * ROW);
+    y = vy + 28;
+    if (n <= 0) { rowLabel(x, y, ROW, n < 0 ? L"Couldn't load the list" : L"Loading\x2026", NULL, 260); return; }
+    for (int i = 0; i < n; i++) {
+        if (i) sep(x, y);
+        int cur = !lstrcmpW(it[i].ver, PANEL_VERSION);
+        wchar_t vv[32];
+        swprintf(vv, 32, L"v%ls", it[i].ver);
+        rowLabel(x, y, ROW, vv, cur ? L"installed" : i == 0 ? L"the newest" : NULL, 200);
+        if (!cur && us != UPD_BUSY && us != UPD_READY) button(H_VERINST, R - 96, y + ROW / 2.0f - 15, 96, 30, L"Install");
+        if (!cur) zone(H_VERINST, R - 96, y + ROW / 2.0f - 15, 96, 30, 0, i);
+        y += ROW;
+    }
+}
+
 /* ------------------------------------------------------------------ navigation (left) */
 static void navIcon(int i, float cx, float cy, ARGB c)
 {
@@ -3053,7 +3101,7 @@ static void paintSidebar(void)
     float iy = y + 78;
     text(L"CONTROLS", x + 16, iy - 22, w - 32, 16, 10, 1, T.faint, 0);
     for (int i = 0; i < 5; i++) {
-        int on = kTabOrder[g_tab] == i, hot = g_hot == H_TAB && g_hotSeg == i;
+        int on = g_tab < 5 && kTabOrder[g_tab] == i, hot = g_hot == H_TAB && g_hotSeg == i;
         float ry = iy + i * 42;
         if (on) {
             fillRR(x + 8, ry, w - 16, 36, 18, T.track);
@@ -3063,6 +3111,23 @@ static void paintSidebar(void)
         navIcon(i == 2 ? 2 : i == 3 ? 3 : i, x + 32, ry + 18, on ? C_ACCENT() : c);
         text(names[i], x + 50, ry, w - 58, 36, 13, on, c, 0);
         zone(H_TAB, x + 8, ry, w - 16, 36, 0, i);
+    }
+    {                                                    /* Settings, at the bottom */
+        float ry = g_winH - 18 - 14 - 36;
+        int on = g_tab == 5, hot = g_hot == H_TAB && g_hotSeg == 5;
+        line(x + 16, ry - 12, x + w - 16, ry - 12, 1, T.line);
+        if (on) { fillRR(x + 8, ry, w - 16, 36, 18, T.track); fillRR(x + 8, ry + 9, 3, 18, 1.5f, C_ACCENT()); }
+        else if (hot) fillRR(x + 8, ry, w - 16, 36, 18, T.hover);
+        ARGB c = on || hot ? T.text : T.sub;
+        float cx = x + 32, cy = ry + 18;                 /* a gear: a ring with six teeth */
+        ARGB ic = on ? C_ACCENT() : c;
+        ring(cx, cy, 5, 1.6f, ic);
+        for (int k = 0; k < 6; k++) {
+            float a = k * 1.0472f;
+            line(cx + 6.2f * cosf(a), cy + 6.2f * sinf(a), cx + 8.6f * cosf(a), cy + 8.6f * sinf(a), 2.4f, ic);
+        }
+        text(L"Settings", x + 50, ry, w - 58, 36, 13, on, c, 0);
+        zone(H_TAB, x + 8, ry, w - 16, 36, 0, 5);
     }
 }
 
@@ -3078,6 +3143,8 @@ static void paintAll(void)
         paintTune();
     } else if (g_tab == 3) {
         paintGpuTune();
+    } else if (g_tab == 5) {
+        paintSettings();
     } else if (g_tab == 4) {
         paintOverlay();
     } else {
@@ -4475,7 +4542,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_X_UPD: {
         if (wp == 1) {                                   /* the version list arrived: the menu at "Versions" */
-            if (!g_verListBusy) return 0;
+            if (!g_verListBusy) { redraw(); return 0; }  /* Settings: the list is on the page */
             g_verListBusy = 0;
             redraw();
             UpdItem it[UPD_LISTMAX];
@@ -4633,6 +4700,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         switch (h) {
         case H_THEME: applyTheme(!T.dark); regSet(L"Theme", (DWORD)T.dark); break;
         case H_TAB:
+            if (val == 5 && g_tab != 5) updLoadList();      /* Settings lists the last releases */
             if (val >= 0 && val < 5) val = kTabOrder[val];
             if (val >= 0 && val != g_tab) {
                 cvStop();
@@ -4794,6 +4862,21 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             break;
         }
         case H_TARGET: if (val >= 0 && val < g_ntgt) { g_tgtSel = val; redraw(); } break;
+        case H_THEMESEG:
+            if ((val == 0) != (T.dark != 0) && val >= 0) { applyTheme(val == 0); regSet(L"Theme", (DWORD)T.dark); }
+            break;
+        case H_VERINST: {
+            UpdItem it[UPD_LISTMAX];
+            int n = updList(it, UPD_LISTMAX);
+            if (val < 0 || val >= n) break;
+            wchar_t q[160];
+            swprintf(q, 160, L"Install Panel %ls now? Panel restarts with it.", it[val].ver);
+            if (MessageBoxW(hwnd, q, L"Panel", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) break;
+            logAdd(LG_INFO, L"Installing %ls from Settings (now %ls)", it[val].ver, PANEL_VERSION);
+            updInstallItem(&it[val]);
+            redraw();
+            break;
+        }
         case H_RADROW: {                                 /* name / how many */
             HMENU m = CreatePopupMenu();
             AppendMenuW(m, MF_STRING, 1, L"Name them\x2026");
