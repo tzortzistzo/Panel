@@ -283,3 +283,6 @@ v2.9.64: AIO page, Pump card: a "Radiator fans" row with live RPM and % and wher
   click to name them and set how many are on the header (1 / 2 / 3); the name shows in the header too ("2x Noctua
   NF-A14x25 G2 (864 RPM)"). The CPU_FAN detection ignores readings under 150 or over 10000 RPM and needs 3 s of the same
   verdict before it changes.
+v2.9.65: a more modern dark look: deep blue-grey page with soft colour light behind it, glass cards with a faint rim, rounder
+  cards (18 px), pill-shaped switches, buttons and dropdowns, cool off-white text, light blue accent. The light theme keeps its
+  colours (rounder shapes too).

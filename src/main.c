@@ -50,18 +50,21 @@ static const Theme LIGHT = { 0,
     RGB(0xE6, 0xDD, 0xCC), RGB(0xDB, 0xD1, 0xBD), RGB(0x2A, 0x25, 0x1C), RGB(0x2A, 0x25, 0x1C), RGB(0xC6, 0xB9, 0xA1),
     RGB(0xCF, 0xC4, 0xAE) };
 
+/* dark (2.9.65): a deep blue-grey page with soft colour light behind (paintMesh), glass cards (white at a few
+ * percent, so the light shows through), cool off-white text and a light blue accent */
 static const Theme DARK = { 1,
-    ARGBC(0x141416), ARGBC(0x222225), ARGBC(0x333337), ARGBC(0xF2F2F4), ARGBC(0x98989F), ARGBC(0x55555B),
-    ARGBC(0x333337), ARGBC(0xF2F2F4), ARGBC(0x141416), ARGBC(0x3F3F44), ARGBC(0x46464B), ARGBC(0x303034), ARGBC(0xF2F2F4),
-    RGB(0x14, 0x14, 0x16), RGB(0x22, 0x22, 0x25), RGB(0xF2, 0xF2, 0xF4), RGB(0x98, 0x98, 0x9F), RGB(0x33, 0x33, 0x37),
-    RGB(0x33, 0x33, 0x37) };
+    ARGBC(0x0C1216), 0x10FFFFFF, 0x17FFFFFF, ARGBC(0xE8EEF1), ARGBC(0xA7B3BB), ARGBC(0x6F7C85),
+    0x17FFFFFF, ARGBC(0xE8EEF1), ARGBC(0x0F171C), 0x26FFFFFF, 0x24FFFFFF, 0x12FFFFFF, ARGBC(0xE8EEF1),
+    RGB(0x0C, 0x12, 0x16), RGB(0x17, 0x1F, 0x25), RGB(0xE8, 0xEE, 0xF1), RGB(0xA7, 0xB3, 0xBB), RGB(0x24, 0x2D, 0x33),
+    RGB(0x1E, 0x27, 0x2D) };
 
 static Theme T;
 #define KNOB_C() (T.dark ? ARGBC(0xFFFFFF) : T.knob)   /* switch and slider knobs: cream, not white, in the light theme */
 #define C_AMBER ARGBC(0xFF9F0A)
 #define C_RED   ARGBC(0xFF3B30)
 #define ACCENT_LIGHT 0x2563EB      /* a deeper blue on cream */
-#define ACCENT_DARK  0x3B82F6      /* a brighter blue on dark */
+#define ACCENT_DARK  0x79B6E3      /* a soft light blue on the blue-grey dark */
+#define GROUP_SOLID() (T.dark ? ARGBC(0x161E24) : T.group)   /* where the card colour must cover what is under it */
 static ARGB  C_ACCENT(void) { return ARGBC(T.dark ? ACCENT_DARK : ACCENT_LIGHT); }
 static unsigned accentRgb(void) { return T.dark ? ACCENT_DARK : ACCENT_LIGHT; }
 
@@ -895,7 +898,7 @@ static void buildTargets(void)
 }
 
 /* ------------------------------------------------------------------ widgets */
-static void group(float x, float y, float h) { fillRR(x, y, COLW, h, 12, T.group); }
+static void group(float x, float y, float h) { fillRR(x, y, COLW, h, 18, T.group); if (T.dark) strokeRR(x + 0.5f, y + 0.5f, COLW - 1, h - 1, 18, 1, 0x14FFFFFF); }
 static void sep(float x, float y) { line(x + 16, y, x + COLW - 16, y, 1, T.line); }
 static void sectionTitle(const wchar_t *s, float x, float y) { text(s, x + 16, y, 240, 22, 14, 1, T.text, 0); }
 /* a title with what it's about, in grey after it */
@@ -919,8 +922,8 @@ static void rowLabel(float x, float y, float h, const wchar_t *label, const wcha
 /* the selected segment: a lighter fill with a hairline edge, so it looks raised (no colour) */
 static void segRaised(float x, float y, float w, float h)
 {
-    fillRR(x, y, w, h, 6, T.dark ? ARGBC(0x55555B) : T.knob);
-    strokeRR(x + 0.25f, y + 0.25f, w - 0.5f, h - 0.5f, 6, 0.5f, T.dark ? ARGBC(0x6A6A70) : T.line);
+    fillRR(x, y, w, h, h / 2, T.dark ? 0x2EFFFFFF : T.knob);
+    strokeRR(x + 0.25f, y + 0.25f, w - 0.5f, h - 0.5f, h / 2, 0.6f, T.dark ? 0x26FFFFFF : T.line);
 }
 
 /* segmented control, right-aligned at `right`, centred on `cy` */
@@ -928,11 +931,11 @@ static void seg(int id, float right, float cy, float sw, const wchar_t **lab, in
 {
     float x = right - sw * n, y = cy - SEG_H / 2.0f;
     int hot = g_hot == id ? g_hotSeg : -1;
-    fillRR(x, y, sw * n, SEG_H, 8, T.track);
+    fillRR(x, y, sw * n, SEG_H, SEG_H / 2.0f, T.track);
     for (int i = 0; i < n; i++) {
         float sx = x + i * sw;
         if (i == active) segRaised(sx + 2, y + 2, sw - 4, SEG_H - 4);   /* selected: a lighter, raised button */
-        else if (i == hot && ((mask >> i) & 1)) fillRR(sx + 2, y + 2, sw - 4, SEG_H - 4, 6, T.hover);
+        else if (i == hot && ((mask >> i) & 1)) fillRR(sx + 2, y + 2, sw - 4, SEG_H - 4, (SEG_H - 4) / 2.0f, T.hover);
     }
     for (int i = 1; i < n; i++)
         if (i - 1 != active && i != active && i - 1 != hot && i != hot)
@@ -951,11 +954,11 @@ static void segW(int id, float right, float cy, const float *sw, const wchar_t *
     for (int i = 0; i < n; i++) tw += sw[i];
     float x = right - tw, y = cy - SEG_H / 2.0f;
     int hot = g_hot == id ? g_hotSeg : -1;
-    fillRR(x, y, tw, SEG_H, 8, T.track);
+    fillRR(x, y, tw, SEG_H, SEG_H / 2.0f, T.track);
     float sx = x;
     for (int i = 0; i < n; i++) {
         if (i == active) segRaised(sx + 2, y + 2, sw[i] - 4, SEG_H - 4);
-        else if (i == hot) fillRR(sx + 2, y + 2, sw[i] - 4, SEG_H - 4, 6, T.hover);
+        else if (i == hot) fillRR(sx + 2, y + 2, sw[i] - 4, SEG_H - 4, (SEG_H - 4) / 2.0f, T.hover);
         if (i && i - 1 != active && i != active && i - 1 != hot && i != hot) line(sx, y + 9, sx, y + SEG_H - 9, 1, T.segLine);
         text(lab[i], sx, y, sw[i], SEG_H, 12.5f, 1, T.text, 1);
         zone(id, sx, y, sw[i], SEG_H, 0, i);
@@ -975,7 +978,7 @@ static void toggle(int id, float right, float cy, int on)
 
 static void button(int id, float x, float y, float w, float h, const wchar_t *label)
 {
-    fillRR(x, y, w, h, 8, g_hot == id ? T.hover : T.track);
+    fillRR(x, y, w, h, h / 2, g_hot == id ? T.hover : T.track);
     text(label, x, y, w, h, 12.5f, 0, T.text, 1);
     zone(id, x, y, w, h, 0, 0);
 }
@@ -1120,7 +1123,8 @@ static void paintGpuTune(void);
 static void paintHeader(void)
 {
     wchar_t sub[160], v[24];
-    fillRR(LCOL, HY, WIN_W - LCOL - RMARG, HH, 14, T.group);
+    fillRR(LCOL, HY, WIN_W - LCOL - RMARG, HH, 20, T.group);
+    if (T.dark) strokeRR(LCOL + 0.5f, HY + 0.5f, WIN_W - LCOL - RMARG - 1, HH - 1, 20, 1, 0x14FFFFFF);
     /* the page's name; the navigation is on the left now */
     static const wchar_t *titles[5] = { L"AIO", L"Volts", L"Fans & Temps", L"GPU", L"Game Overlay" };   /* by g_tab */
     float after = LCOL + 20;
@@ -1493,7 +1497,7 @@ static void paintGraph(const Curve *c)
         float cx = t2x(c->x[i]), cy = gy(c->y[i]);
         int hot = (g_hot == H_POINT && g_hotSeg == i) || g_drag == i;
         circle(cx, cy, hot ? 8 : 6.5f, T.text);
-        circle(cx, cy, hot ? 5.5f : 4, T.group);
+        circle(cx, cy, hot ? 5.5f : 4, GROUP_SOLID());
         zone(H_POINT, cx - 13, cy - 13, 26, 26, 0, i);
     }
     for (int i = 0; i < c->n; i++) {
@@ -1559,7 +1563,7 @@ static float dropBox(int id, float r, float cy, const wchar_t *label)
 {
     float w = textW(label, 12.5f, 1) + 40;
     if (w < 110) w = 110;
-    fillRR(r - w, cy - 15, w, 30, 8, g_hot == id ? T.hover : T.track);
+    fillRR(r - w, cy - 15, w, 30, 15, g_hot == id ? T.hover : T.track);
     text(label, r - w + 12, cy - 15, w - 34, 30, 12.5f, 1, T.text, 0);
     chevron(r - 15, cy, T.sub);
     zone(id, r - w, cy - 15, w, 30, 0, 0);
@@ -2165,7 +2169,7 @@ static void cpuFansCheck(void)
 static void fanCard(float x, float y, float w, const wchar_t *name, const wchar_t *tag, ARGB tagC, int pct, int rpm, int dim, int tgt, int en,
                     int slider, int manual, int titanLines)
 {
-    fillRR(x, y, w, FC_H, 12, T.group);
+    fillRR(x, y, w, FC_H, 18, T.group);
     wchar_t ttb[48];
     if (slider >= 0 && tgt >= 0 && tgt <= FAN_NT && g_rpmTgt[tgt] > 0) {   /* a typed RPM target says so */
         if (g_rpmCmd[tgt] >= 100 && rpmNow(tgt) >= 0 && rpmNow(tgt) < g_rpmTgt[tgt] * 97 / 100) swprintf(ttb, 48, L"Max \x00B7 the fans top out below %d RPM", g_rpmTgt[tgt]);
@@ -2395,7 +2399,7 @@ static void paintFans(void)
         }
     } else if (v->ok) {
         float cx = x, cy = G_Y;
-        fillRR(cx, cy, cw, FC_H, 12, T.group);
+        fillRR(cx, cy, cw, FC_H, 18, T.group);
         text(L"Motherboard fans", cx + 14, cy + 9, cw - 28, 20, 12.5f, 1, T.text, 0);
         textWrap(sioHint(v->sio), cx + 14, cy + 32, cw - 28, FC_H - 40, 11, C_AMBER);
         k++;
@@ -3039,7 +3043,8 @@ static void navIcon(int i, float cx, float cy, ARGB c)
 static void paintSidebar(void)
 {
     float x = 18, w = SIDE_W - 18, y = HY;
-    fillRR(x, y, w, g_winH - HY - 18, 14, T.group);
+    fillRR(x, y, w, g_winH - HY - 18, 20, T.group);
+    if (T.dark) strokeRR(x + 0.5f, y + 0.5f, w - 1, g_winH - HY - 19, 20, 1, 0x14FFFFFF);
     float wmH = 17, wmW = wmH * wordmarkAspect();
     if (wmW > w - 32) { wmW = w - 32; wmH = wmW / wordmarkAspect(); }
     drawWordmark(x + 16, y + 26, wmW, wmH);
@@ -3051,9 +3056,9 @@ static void paintSidebar(void)
         int on = kTabOrder[g_tab] == i, hot = g_hot == H_TAB && g_hotSeg == i;
         float ry = iy + i * 42;
         if (on) {
-            fillRR(x + 8, ry, w - 16, 36, 9, T.track);
+            fillRR(x + 8, ry, w - 16, 36, 18, T.track);
             fillRR(x + 8, ry + 9, 3, 18, 1.5f, C_ACCENT());
-        } else if (hot) fillRR(x + 8, ry, w - 16, 36, 9, T.hover);
+        } else if (hot) fillRR(x + 8, ry, w - 16, 36, 18, T.hover);
         ARGB c = on ? T.text : hot ? T.text : T.sub;
         navIcon(i == 2 ? 2 : i == 3 ? 3 : i, x + 32, ry + 18, on ? C_ACCENT() : c);
         text(names[i], x + 50, ry, w - 58, 36, 13, on, c, 0);
@@ -3303,6 +3308,32 @@ static void setupG(HDC dc)
     GdipSetPixelOffsetMode(G, PixelOffsetModeHalf);
 }
 
+/* the dark page's soft colour light: three large blurred spots (a path gradient from the colour to clear) */
+static void paintMesh(int w, int h)
+{
+    static const struct { float cx, cy, r; ARGB c; } spot[3] = {
+        { 0.12f, 0.08f, 0.62f, 0x52468CC8 },              /* blue, top left */
+        { 0.92f, 0.38f, 0.55f, 0x3D2EA080 },              /* green-teal, right */
+        { 0.45f, 1.05f, 0.55f, 0x26E6785F },              /* coral, bottom */
+    };
+    for (int i = 0; i < 3; i++) {
+        float r = spot[i].r * w, cx = spot[i].cx * w, cy = spot[i].cy * h;
+        GpPath *p = NULL;
+        GpPathGradient *b = NULL;
+        if (GdipCreatePath(FillModeAlternate, &p) != Ok) continue;
+        GdipAddPathEllipse(p, cx - r, cy - r * 0.8f, 2 * r, 1.6f * r);
+        if (GdipCreatePathGradientFromPath(p, &b) == Ok) {
+            ARGB edge = spot[i].c & 0x00FFFFFFu;
+            INT one = 1;
+            GdipSetPathGradientCenterColor(b, spot[i].c);
+            GdipSetPathGradientSurroundColorsWithCount(b, &edge, &one);
+            GdipFillPath(G, (GpBrush *)b, p);
+            GdipDeleteBrush((GpBrush *)b);
+        }
+        GdipDeletePath(p);
+    }
+}
+
 static void paint(HDC hdc, int pulseOnly)
 {
     RECT rc;
@@ -3311,6 +3342,7 @@ static void paint(HDC hdc, int pulseOnly)
     if (!pulseOnly || !g_cacheOk) {
         setupG(g_cacheDC);
         GdipGraphicsClear(G, T.bg);
+        if (T.dark) paintMesh(rc.right, rc.bottom);
         g_nz = 0;
         paintAll();
         GdipDeleteGraphics(G);
@@ -3803,7 +3835,7 @@ static const unsigned PK_SW[8] = { 0xFFFFFF, 0xFF2D2D, 0xFF8A00, 0xFFD400, 0x30D
 static void pkPaint(void)
 {
     float x0 = 16, w = PK_W - 32;
-    fillRR(0, 0, PK_W, PK_H, 0, T.group);
+    fillRR(0, 0, PK_W, PK_H, 0, GROUP_SOLID());
     /* saturation (left to right) and brightness (top to bottom) for the hue */
     fillRR(x0, PK_SV_Y, w, PK_SV_H, 10, ARGBC(hsv2rgb(g_pkH, 1, 1)));
     {
