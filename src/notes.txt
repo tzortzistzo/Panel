@@ -362,3 +362,6 @@ v2.9.87
 
 v2.9.88
 - The grey notes next to Lighting, Pump (AIO) and Game Overlay removed.
+
+v2.9.89
+- Fan cards: Auto (back to the curve) sits on the Manual line at the right, no longer over the fan name.
