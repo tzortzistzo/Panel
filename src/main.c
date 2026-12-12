@@ -1283,7 +1283,7 @@ static void paintLighting(void)
 {
     float x = LCOL, R = x + COLW - 16;
     Light *L = curLight();
-    sectionTitleSub(L"Lighting", L"RGB on the AIO", x, SEC_Y);
+    sectionTitle(L"Lighting", x, SEC_Y);
     if (!g_set.sync && g_ntgt == 1) {
         /* one device with lights (the pump): nothing to choose between */
     } else if (!g_set.sync && g_ntgt > 0) {
@@ -1657,7 +1657,7 @@ static void paintPump(void)
 {
     float x = RCOL, R = x + COLW - 16;
     Profile *p = curProf();
-    sectionTitleSub(L"Pump", L"Corsair's modes", x, SEC_Y);
+    sectionTitle(L"Pump", x, SEC_Y);
     int radRow = g_cpuFansUi || hubFanCount() > 0;
     group(x, G_Y, (4 + radRow) * ROW);
     float y = G_Y;
@@ -3012,7 +3012,7 @@ static void paintOverlay(void)
 {
     const OsdView *v = osdView();
     float x = LCOL, R = x + COLW - 22;
-    sectionTitleSub(L"Game Overlay", L"what shows in games", x, SEC_Y);
+    sectionTitle(L"Game Overlay", x, SEC_Y);
     group(x, G_Y, 3 * ROW);
     rowLabel(x + 6, G_Y, ROW, L"Show in games", L"Through RivaTuner Statistics Server", 260);
     toggle(H_OSDON, R, G_Y + ROW / 2.0f, g_osd.on);

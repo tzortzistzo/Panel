@@ -359,3 +359,6 @@ v2.9.86
 
 v2.9.87
 - Fans & Temps: the grey notes next to Controls, Sensors and Curves removed.
+
+v2.9.88
+- The grey notes next to Lighting, Pump (AIO) and Game Overlay removed.
