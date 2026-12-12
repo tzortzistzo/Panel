@@ -1196,7 +1196,9 @@ static void paintLighting(void)
     float x = LCOL, R = x + COLW - 16;
     Light *L = curLight();
     sectionTitleSub(L"Lighting", L"RGB on the AIO", x, SEC_Y);
-    if (!g_set.sync && g_ntgt > 0) {
+    if (!g_set.sync && g_ntgt == 1) {
+        /* one device with lights (the pump): nothing to choose between */
+    } else if (!g_set.sync && g_ntgt > 0) {
         const wchar_t *tg[8];
         for (int i = 0; i < g_ntgt; i++) tg[i] = g_tgtName[i];
         float sw = g_ntgt <= 3 ? 78 : 290.0f / g_ntgt;
