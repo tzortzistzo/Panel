@@ -5495,7 +5495,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
     if (gdw) g_dpiScale = gdw(g_hwnd) / 96.0f;
     else { HDC dc = GetDC(NULL); g_dpiScale = GetDeviceCaps(dc, LOGPIXELSX) / 96.0f; ReleaseDC(NULL, dc); }
     sizeWindow(g_hwnd, 1);
-    applyTheme(T.dark);
+    applyTheme(themeMode());
     /* Explorer broadcasts "TaskbarCreated" when the taskbar comes up (or back after a restart); Panel runs as admin,
      * so the message has to be let through UIPI explicitly */
     g_wmTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
