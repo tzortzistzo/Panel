@@ -2047,7 +2047,7 @@ static void paintTune(void)
 }
 
 /* ------------------------------------------------------------------ Fans tab */
-#define FC_H   100
+#define FC_H   112
 #define FC_GAP 10
 #define FS_ROW 38
 #define FS_PAD 6                         /* space above the first and below the last sensor row */
@@ -2232,7 +2232,7 @@ static void fanCard(float x, float y, float w, const wchar_t *name, const wchar_
     if (titanLines) {
         int tr[2] = { -1, -1 }, tp[2] = { -1, -1 };
         titanFans(tr, tp);
-        float row0 = y + 46, rh = 22;
+        float row0 = y + 52, rh = 22;
         for (int i = 0; i < 2; i++) {
             wchar_t lab[8], val[24];
             wsprintfW(lab, L"Fan %d", i + 1);
@@ -2242,8 +2242,8 @@ static void fanCard(float x, float y, float w, const wchar_t *name, const wchar_
         }
     } else {
         if (pct >= 0) wsprintfW(pv, L"%d%%", pct); else lstrcpyW(pv, L"\x2013");
-        gauge(x + 30, y + 59, 14, 3.5f, pct, dim ? T.faint : C_ACCENT());   /* how fast, at a glance (coloured by level) */
-        text(pv, x + 52, y + 44, w - 66, 30, 20, 2, dim ? T.faint : T.text, 0);
+        gauge(x + 30, y + 66, 14, 3.5f, pct, dim ? T.faint : C_ACCENT());   /* how fast, at a glance (coloured by level) */
+        text(pv, x + 52, y + 51, w - 66, 30, 20, 2, dim ? T.faint : T.text, 0);
         int typable = slider >= 0 && tgt >= 0 && tgt <= FAN_NT;
         if (typable && g_rpmTgt[tgt] > 0) {                 /* the target, then what they run at */
             wchar_t now[40];
@@ -2260,12 +2260,12 @@ static void fanCard(float x, float y, float w, const wchar_t *name, const wchar_
         float rw = textW(rv, 12.5f, 0) + 8;
         int hot = typable && g_hot == H_FRPM && g_hotSeg == tgt;
         if (!(typable && g_rpmEdit && g_rpmEditT == tgt))
-            text(rv, x + 14, y + 44, w - 28, 30, 12.5f, 0, hot ? T.text : typable && g_rpmTgt[tgt] > 0 ? C_AMBER : T.sub, 2);
+            text(rv, x + 14, y + 51, w - 28, 30, 12.5f, 0, hot ? T.text : typable && g_rpmTgt[tgt] > 0 ? C_AMBER : T.sub, 2);
         if (typable) {                                      /* click the RPM figure to type a target */
             float bx0 = x + w - 14 - (rw < 70 ? 70 : rw);
-            if (hot) fillRR(bx0 - 2, y + 71, x + w - 14 - bx0 + 2, 1.5f, 0.75f, T.sub);
-            zone(H_FRPM, bx0 - 4, y + 46, x + w - 14 - bx0 + 8, 26, 0, tgt);
-            g_rpmBox[tgt][0] = bx0 - 4; g_rpmBox[tgt][1] = y + 47; g_rpmBox[tgt][2] = x + w - 14; g_rpmBox[tgt][3] = y + 71;
+            if (hot) fillRR(bx0 - 2, y + 78, x + w - 14 - bx0 + 2, 1.5f, 0.75f, T.sub);
+            zone(H_FRPM, bx0 - 4, y + 53, x + w - 14 - bx0 + 8, 26, 0, tgt);
+            g_rpmBox[tgt][0] = bx0 - 4; g_rpmBox[tgt][1] = y + 54; g_rpmBox[tgt][2] = x + w - 14; g_rpmBox[tgt][3] = y + 78;
         }
     }
     float bx = x + 14, bw = w - 28, by = y + FC_H - 14;
@@ -2315,7 +2315,7 @@ static void aioCard(float x, float y, float w)
             else swprintf(tb, 64, L"Manual %d%%", m);
         } else {
             fmtTemp(g_st.sensorUsed, lv);
-            swprintf(tb, 64, L"Curve \x00B7 %ls %ls", g_st.sensorFallback || curProf()->sensor == SENS_LIQUID ? L"Liquid" : L"CPU", lv);
+            swprintf(tb, 64, L"Following %ls %ls", g_st.sensorFallback || curProf()->sensor == SENS_LIQUID ? L"Liquid" : L"CPU", lv);
             tc = C_ACCENT();
         }
         tag = tb;
@@ -2337,7 +2337,7 @@ static const wchar_t *ctlTag(const FanView *v, int t, ARGB *c, wchar_t *buf)
             fanSourceText(v, &g_fcfg.c[t], sn);
             fmtTemp(v->inT[t], tv);
             *c = C_ACCENT();
-            swprintf(buf, 48, L"Curve \x00B7 %ls %ls", sn, tv);
+            swprintf(buf, 48, L"Following %ls %ls", sn, tv);
             return buf;
         }
     case FCTL_SAFE: *c = C_AMBER; return L"Sensor lost \x00B7 100%";
@@ -2408,8 +2408,6 @@ static void paintFans(void)
 
     /* controls */
     sectionTitleSub(L"Controls", L"fan speeds now", x, SEC_Y);
-    toggle(H_FMASTER, R, SEC_Y + 11, g_fcfg.master);
-    text(L"Panel control", R - 42 - 150, SEC_Y, 142, 22, 12, 0, T.sub, 2);
     float cw = (COLW - FC_GAP) / 2.0f;
     int k = 0;
     wchar_t tb[48];
@@ -3059,10 +3057,13 @@ static void paintSettings(void)
 {
     float x = LCOL, R = x + COLW - 16, y;
     sectionTitleSub(L"General", L"Panel itself", x, SEC_Y);
-    group(x, G_Y, 2 * ROW);
+    group(x, G_Y, 3 * ROW);
     y = G_Y;
     rowLabel(x, y, ROW, L"Start with Windows", L"runs in the tray after sign-in", 260);
     toggle(H_AUTOSTART, R, y + ROW / 2.0f, g_autostart == 1);
+    y += ROW; sep(x, y);
+    rowLabel(x, y, ROW, L"Fan control", L"off: the BIOS and the driver run the fans", 280);   /* moved here from Fans & Temps (2.9.83) */
+    toggle(H_FMASTER, R, y + ROW / 2.0f, g_fcfg.master);
     y += ROW; sep(x, y);
     rowLabel(x, y, ROW, L"Theme", NULL, 120);
     static const wchar_t *th[2] = { L"Dark", L"Light" };

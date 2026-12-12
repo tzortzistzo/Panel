@@ -341,3 +341,7 @@ v2.9.81
 v2.9.82
 - Back to the 2.9.72 look (the Black / "SpaceX" style of 2.9.73-2.9.81 is removed): Dark and Light themes, cards, the Lucide icons. Keeps the 2.9.71 fixes (fan watchdog, NVMe thread, sleep order, RTSS checks).
 - Footer: more room around the dot before Check for updates.
+
+v2.9.83
+- Fans & Temps: "Panel control" removed from the page; the same switch is in Settings > General as "Fan control".
+- Fan cards: "Following Coolant 34.3°" instead of "Curve · Coolant 34.3°"; a little taller, so the line under the name no longer almost touches the ring, and the slider has room under the ring.
