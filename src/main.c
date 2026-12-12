@@ -1183,8 +1183,7 @@ static void gauge(float cx, float cy, float r, float pw, int pct, ARGB c)
     if (pct <= 0) return;
     if (pct > 100) pct = 100;
     float sweep = 360.0f * pct / 100;
-    if (T.sx && c == C_ACCENT()) c = pct >= 95 ? C_AMBER : SX_ON;   /* Black: white, amber when flat out */
-    else if (c == C_ACCENT())                            /* by how hard it runs: green, amber from 70%, red from 90% */
+    if (c == C_ACCENT())                            /* by how hard it runs: green, amber from 70%, red from 90% */
         c = ARGBC(pct < 70 ? 0x10B981 : pct < 90 ? 0xF59E0B : 0xEF4444);
     if (0) {                                             /* (the 2.9.67 neon arc, unused) */
         GpLineGradient *b = neonBrush(cx - r, cy - r, 2 * r, 0x30, 0x30);
@@ -2222,7 +2221,7 @@ static void paintTune(void)
 /* ------------------------------------------------------------------ Fans tab */
 #define FC_H   100
 #define FC_GAP 10
-#define FROW_H 64                                   /* a fan row on Fans & Temps (2.9.80) */
+#define FROW_H 76                                   /* a fan row on Fans & Temps (2.9.80) */
 #define FS_ROW 38
 #define FS_PAD 6                         /* space above the first and below the last sensor row */
 #define FR_BOT (GR_TOP + GR_H + 44 + ROW)             /* bottom of the curve group */
@@ -2405,9 +2404,9 @@ static void fanRow(float x, float y, float w, const wchar_t *name, const wchar_t
         tag = ttb; tagC = C_AMBER;
     }
     /* the ring, with the % inside */
-    gauge(x + 36, cy, 18, 3, pct, dim ? T.faint : C_ACCENT());
+    gauge(x + 44, cy, 26, 3.5f, pct, dim ? T.faint : C_ACCENT());   /* green, amber from 70%, red from 90% */
     if (pct >= 0) wsprintfW(pv, L"%d%%", pct); else lstrcpyW(pv, L"\x2013");
-    text(pv, x + 16, cy - 10, 40, 20, pct >= 100 ? 10 : 11, 2, dim ? T.faint : T.text, 1);
+    text(pv, x + 14, cy - 12, 60, 24, pct >= 100 ? 13 : 14, 2, dim ? T.faint : T.text, 1);
 
     /* the RPM at the right (click it to type a target) */
     int typable = slider >= 0 && tgt >= 0 && tgt <= FAN_NT;
@@ -2425,7 +2424,7 @@ static void fanRow(float x, float y, float w, const wchar_t *name, const wchar_t
     float rw = textW(rv, 12.5f, 1) + 6;
     if (rw < 70) rw = 70;
     int hot = typable && g_hot == H_FRPM && g_hotSeg == tgt;
-    float ty = y + 9, sy = y + FROW_H - 17, ry = sy - 12;   /* the RPM sits on the slider's line, at its right */
+    float ty = y + 12, sy = y + FROW_H - 22, ry = sy - 12;   /* the RPM sits on the slider's line, at its right */
     if (!(typable && g_rpmEdit && g_rpmEditT == tgt))
         text(rv, R - rw, ry, rw, 24, 12.5f, 1, hot ? T.text : typable && g_rpmTgt[tgt] > 0 ? C_AMBER : dim ? T.faint : T.text, 2);
     if (typable) {
@@ -2443,10 +2442,16 @@ static void fanRow(float x, float y, float w, const wchar_t *name, const wchar_t
         right = ax - 8;
     }
     /* the name, then what it follows right after it */
-    float nx = x + 66, nw = textW(name, 13.5f, 1);
+    float nx = x + 86, nw = textW(name, 13.5f, 1);
     if (nw > right - nx) nw = right - nx;
     text(name, nx, ty, nw + 2, 22, 13.5f, 1, dim ? T.faint : T.text, 0);
-    if (tag && tag[0] && nx + nw + 10 < right) text(tag, nx + nw + 10, ty + 1, right - nx - nw - 10, 22, 11.5f, 0, tagC, 0);
+    if (tag && tag[0] && nx + nw + 40 < right) {          /* name  ->  what it does / follows */
+        float ax = nx + nw + 12, ay = ty + 11;
+        line(ax, ay, ax + 12, ay, 1.4f, T.sub);
+        line(ax + 8, ay - 3.5f, ax + 12, ay, 1.4f, T.sub);
+        line(ax + 8, ay + 3.5f, ax + 12, ay, 1.4f, T.sub);
+        text(tag, ax + 20, ty + 1, right - ax - 20, 22, 11, 0, tagC, 0);
+    }
 
     /* the manual slider (or a bar when Panel doesn't control it) */
     float sx0 = nx + 8, sx1 = R - rw - 18;

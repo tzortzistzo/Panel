@@ -334,3 +334,6 @@ v2.9.79
 
 v2.9.80
 - Fans & Temps: the fans are full-width rows in one card (was two cards above and the GPU one alone below): a ring with the % inside, the name with what it follows right after it ("following Coolant temp · 34.3°", "following GPU temp · 36.0°"), the manual slider under them with the RPM at its right (still click it to type a target), Auto at the top right when manual.
+
+v2.9.81
+- Fans & Temps: bigger rings (the % inside them bigger too), coloured again by how hard the fan runs (green, amber from 70%, red from 90%); an arrow between the name and what it follows, with more room.
