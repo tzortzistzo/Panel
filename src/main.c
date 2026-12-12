@@ -100,7 +100,7 @@ static unsigned accentRgb(void) { return T.dark ? ACCENT_DARK : ACCENT_LIGHT; }
 
 enum { H_NONE, H_TAB, H_EXITINFO, H_PUMPMODE, H_THEME, H_TARGET, H_FX, H_FX2, H_FX3, H_FX4, H_GROUP, H_SLOT, H_SWATCH, H_PALETTE, H_BRIGHT, H_SPEED, H_SYNC, H_PROFILE, H_COPY,
        H_SENSOR, H_VIEW, H_CURVE, H_POINT, H_GRAPH, H_ADDPT, H_DELPT, H_AUTOSTART, H_QUITICUE, H_CPUINFO, H_TCSAVE, H_TCCHECK, H_TCINFO, H_FCOPY,
-       H_FMASTER, H_FEN, H_FCURVE, H_FSENSOR, H_FSTEP, H_FSLIDER, H_FAUTO, H_FRPM, H_FGQUIET, H_SENSORDD, H_PUMPDD, H_FADV,
+       H_FMASTER, H_FEN, H_FCURVE, H_FSENSOR, H_FSTEP, H_FSLIDER, H_FAUTO, H_FRPM, H_FGQUIET, H_SENSORDD, H_PUMPDD, H_FADV, H_RGBON,
        H_GTSTEP, H_GTSLIDER, H_GTAPPLY, H_GTRESET, H_GTCUR, H_GTSTART, H_GTCOPY, H_GTSLOT, H_GTSAVE, H_GTCLEAR, H_OSDON, H_OSDITEM, H_GTAUTO, H_RTSSSTART, H_GTLOCK, H_STATUS, H_LOGS, H_CVEDIT, H_CVREVERT, H_CVDONE, H_UPDATE, H_UPDCHECK, H_UPDLOCK, H_UPDVERS };
 
 #define WM_X_STATUS (WM_APP + 1)
@@ -881,6 +881,13 @@ static void buildTargets(void)
 static void group(float x, float y, float h) { fillRR(x, y, COLW, h, 12, T.group); }
 static void sep(float x, float y) { line(x + 16, y, x + COLW - 16, y, 1, T.line); }
 static void sectionTitle(const wchar_t *s, float x, float y) { text(s, x + 16, y, 240, 22, 14, 1, T.text, 0); }
+/* a title with what it's about, in grey after it */
+static void sectionTitleSub(const wchar_t *s, const wchar_t *sub, float x, float y)
+{
+    text(s, x + 16, y, 240, 22, 14, 1, T.text, 0);
+    float w = textW(s, 14, 1);
+    text(sub, x + 16 + w + 8, y + 1, 220, 22, 12, 0, T.sub, 0);
+}
 
 static void rowLabel(float x, float y, float h, const wchar_t *label, const wchar_t *sub, float w)
 {
@@ -1064,7 +1071,8 @@ static int hubFanCount(void)                     /* fans on the iCUE LINK hub it
     return n;
 }
 static int devShown(void) { return g_st.state != LK_OK || hubFanCount() > 0 || g_st.ndev > 1; }   /* pump alone: no list */
-static float lightH(void) { return FXROW + (colorRows() + 2 + (hubFanCount() > 0)) * ROW; }
+static int lightOn(void) { return curLight()->fx != FX_OFF; }
+static float lightH(void) { return lightOn() ? ROW + FXROW + (colorRows() + 2 + (hubFanCount() > 0)) * ROW : ROW; }
 static float devTop(void) { return G_Y + lightH() + 22; }
 
 static float fansBottomReserved(void);
@@ -1166,7 +1174,7 @@ static void paintLighting(void)
 {
     float x = LCOL, R = x + COLW - 16;
     Light *L = curLight();
-    sectionTitle(L"Lighting", x, SEC_Y);
+    sectionTitleSub(L"Lighting", L"RGB on the AIO", x, SEC_Y);
     if (!g_set.sync && g_ntgt > 0) {
         const wchar_t *tg[8];
         for (int i = 0; i < g_ntgt; i++) tg[i] = g_tgtName[i];
@@ -1193,6 +1201,10 @@ static void paintLighting(void)
     }
     group(x, G_Y, lightH());
     float y = G_Y;
+    rowLabel(x, y, ROW, L"RGB", L->fx != FX_OFF ? L"on" : L"off", 160);
+    toggle(H_RGBON, R, y + ROW / 2.0f, L->fx != FX_OFF);
+    if (L->fx == FX_OFF) return;                         /* off: the effect, colours and speed stay hidden */
+    y += ROW; sep(x, y);
     text(L"Effect", x + 16, y + 9, 60, 30, 13.5f, 0, T.text, 0);
     {
         int pos = 0;
@@ -1318,7 +1330,7 @@ static void paintDevices(void)
 {
     float x = LCOL, R = x + COLW - 16;
     float ty = devTop();
-    sectionTitle(L"Devices", x, ty);
+    sectionTitleSub(L"Devices", L"on the iCUE hub", x, ty);
     float y = ty + 28;
     group(x, y, devRows() * DROW);
     if (g_st.state != LK_OK || g_st.ndev == 0) {
@@ -1533,7 +1545,7 @@ static void paintCooling(void)
 {
     float x = RCOL, R = x + COLW - 16;
     Profile *p = curProf();
-    sectionTitle(L"Cooling", x, SEC_Y);
+    sectionTitleSub(L"Cooling", L"pump & radiator fans", x, SEC_Y);
 
     float cbx = x + 16 + 76;                             /* "Copy setup" is in the profile menu now */
 
@@ -1571,6 +1583,9 @@ static void paintCooling(void)
     if (!pumpFixedShown()) {
         if (g_view == 0) paintGraph(c);
         else paintTable(c);
+        wchar_t cap[80];                                 /* what this graph is */
+        swprintf(cap, 80, L"%ls speed by %ls temperature", g_curveTab ? L"Pump" : L"Radiator fan", p->sensor ? L"CPU" : L"liquid");
+        if (g_view == 0) text(cap, PX0, GR_TOP - 2, PX1 - PX0, 18, 11.5f, 1, T.sub, 1);
     } else {
         /* a fixed pump mode is on: the pump curve is kept but not used, so it isn't shown */
         wchar_t msg[96];
@@ -2238,7 +2253,7 @@ static void paintFans(void)
     float x = LCOL, R = x + COLW - 16;
 
     /* controls */
-    sectionTitle(L"Controls", x, SEC_Y);
+    sectionTitleSub(L"Controls", L"fan speeds now", x, SEC_Y);
     toggle(H_FMASTER, R, SEC_Y + 11, g_fcfg.master);
     text(L"Panel control", R - 42 - 150, SEC_Y, 142, 22, 12, 0, T.sub, 2);
     float cw = (COLW - FC_GAP) / 2.0f;
@@ -2311,7 +2326,7 @@ static void paintFans(void)
 
     /* sensors */
     float sy = fansSensTop(v);
-    sectionTitle(L"Sensors", x, sy);
+    sectionTitleSub(L"Sensors", L"temperatures", x, sy);
     int copied = g_copiedAt && GetTickCount() - g_copiedAt < 1600;
     fillRR(R - 110, sy - 3, 110, 26, 7, g_hot == H_FCOPY ? T.hover : T.track);
     text(copied ? L"Copied \x2713" : L"Copy diagnostics", R - 110, sy - 3, 110, 26, 11, 0, copied ? C_ACCENT() : T.sub, 1);
@@ -2334,7 +2349,7 @@ static void paintFans(void)
     /* curves: the Titan tab's editor */
     x = RCOL; R = x + COLW - 16;
     FanCurve *f = &g_fcfg.c[g_fcurve];
-    sectionTitle(L"Curves", x, SEC_Y);
+    sectionTitleSub(L"Curves", L"fan speed by temperature", x, SEC_Y);
     group(x, G_Y, FR_BOT - G_Y);
     y = G_Y;
     /* 1: which fan's curve is shown */
@@ -2378,6 +2393,12 @@ static void paintFans(void)
     const Curve *c = curCurve();
     if (g_view == 0) paintGraph(c);
     else paintTable(c);
+    if (g_view == 0) {                                   /* what this graph is */
+        static const wchar_t *fn[3] = { L"Top Intake", L"GPU fan", L"Radiator fan" };
+        wchar_t cap[96];
+        swprintf(cap, 96, L"%ls speed by %ls", fn[g_fcurve], sname);
+        text(cap, PX0, GR_TOP - 2, PX1 - PX0, 18, 11.5f, 1, T.sub, 1);
+    }
 
     y = GR_TOP + GR_H;
     sep(x, y);
@@ -2631,7 +2652,7 @@ static void paintGpuTune(void)
     gtEditSync();
     float x = LCOL;
     float ty = SEC_Y;
-    sectionTitle(L"Tuning", x, ty);
+    sectionTitleSub(L"Tuning", L"undervolt, clocks, power", x, ty);
     float y = ty + 28;
     int shown = 0;
     if (v->ok && g_gtEditOk)
@@ -2660,7 +2681,7 @@ static void paintGpuTune(void)
 
     x = RCOL;
     float R = x + COLW - 16;
-    sectionTitle(L"Profiles", x, SEC_Y);
+    sectionTitleSub(L"Profiles", L"saved GPU setups", x, SEC_Y);
     ARGB sc;
     const wchar_t *st = gtStatus(v, &sc);
     group(x, G_Y, 4 * ROW);
@@ -2822,7 +2843,7 @@ static void paintOverlay(void)
 {
     const OsdView *v = osdView();
     float x = LCOL, R = x + COLW - 22;
-    sectionTitle(L"Game Overlay", x, SEC_Y);
+    sectionTitleSub(L"Game Overlay", L"what shows in games", x, SEC_Y);
     group(x, G_Y, 3 * ROW);
     rowLabel(x + 6, G_Y, ROW, L"Show in games", L"Through RivaTuner Statistics Server", 260);
     toggle(H_OSDON, R, G_Y + ROW / 2.0f, g_osd.on);
@@ -4596,6 +4617,16 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             break;
         }
         case H_TARGET: if (val >= 0 && val < g_ntgt) { g_tgtSel = val; redraw(); } break;
+        case H_RGBON:                                    /* RGB on / off: off keeps the last effect to come back to */
+            if (L->fx != FX_OFF) { regSet(L"LastFx", L->fx); L->fx = FX_OFF; }
+            else {
+                int f = (int)regGet(L"LastFx", FX_STATIC);
+                L->fx = (unsigned char)(f >= 0 && f < FX_OFF ? f : FX_STATIC);
+            }
+            g_slot = 0;
+            relayout();
+            changed();
+            break;
         case H_FX: case H_FX2: case H_FX3: case H_FX4: {
             if (val < 0) break;
             int idx = val + (h == H_FX2 ? 4 : h == H_FX3 ? 8 : h == H_FX4 ? 12 : 0);

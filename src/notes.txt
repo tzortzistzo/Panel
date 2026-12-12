@@ -270,3 +270,7 @@ v2.9.57: tidier: AIO tab: lighting Mode row (Separate / Link fans / All same) on
 v2.9.58: menus (Follow, Advanced, Profile, tray...) follow the dark / light theme (uxtheme SetPreferredAppMode, Windows 10 1903+).
 v2.9.59: navigation on the left (icons and names: AIO, Volts, GPU, Fans & Temps, Game Overlay, with the wordmark on top);
   the header shows the page name, its status line and the CPU / Liquid / GPU temperatures. Window 176 px wider.
+v2.9.60: AIO: "RGB" on / off switch on top of Lighting; off hides the effect, colours, brightness and speed (on brings
+  back the last effect). Section titles say what they are about (Lighting: RGB on the AIO, Cooling: pump & radiator fans,
+  Controls, Sensors, Curves, Tuning, Profiles, Game Overlay). Each curve graph has a caption ("Radiator fan speed by liquid
+  temperature", "Top Intake speed by GPU"...).
