@@ -59,6 +59,7 @@ static const Theme DARK = { 1,
     RGB(0x33, 0x33, 0x37) };
 
 static Theme T;
+static int TrackMenuOD(HMENU m, UINT f, int x, int y, int r, HWND h, const RECT *rc);
 #define KNOB_C() (T.dark ? ARGBC(0xFFFFFF) : T.knob)   /* switch and slider knobs: cream, not white, in the light theme */
 #define C_AMBER ARGBC(0xFF9F0A)
 #define C_RED   ARGBC(0xFF3B30)
@@ -90,7 +91,7 @@ static unsigned accentRgb(void) { return T.dark ? ACCENT_DARK : ACCENT_LIGHT; }
 #define GR_H    262
 #define PX0     (RCOL + 16 + 34)
 #define PX1     (RCOL + COLW - 22)
-#define PY0     (GR_TOP + 16)
+#define PY0     (GR_TOP + 30)                       /* room above for the caption (2.9.85: it sat on the 100% line) */
 #define PY1     (GR_TOP + GR_H - 34)
 
 /* table view */
@@ -2508,7 +2509,7 @@ static void paintFans(void)
     /* 1: whose curve is shown: the two board / GPU fans, the radiator (or the hub's own) fans, the pump */
     rowLabel(x, y, ROW, L"Curve", NULL, 60);
     {
-        const wchar_t *c4[4] = { L"Top Intake", L"GPU Fan", g_cpuFansUi ? L"Radiator" : L"AIO Fans", L"Pump" };
+        const wchar_t *c4[4] = { L"Top", L"GPU Fan", g_cpuFansUi ? L"Radiator" : L"AIO Fans", L"Pump" };
         seg(H_FCURVE, R, y + ROW / 2.0f, 80, c4, 4, g_fcurve, 0xFF);
     }
 
@@ -2557,7 +2558,7 @@ static void paintFans(void)
         else paintTable(c);
     }
     if (g_view == 0 && !pumpFixedShown()) {              /* what this graph is */
-        static const wchar_t *fn[4] = { L"Top Intake", L"GPU fan", L"Radiator fan", L"Pump" };
+        static const wchar_t *fn[4] = { L"Top fan", L"GPU fan", L"Radiator fan", L"Pump" };
         wchar_t cap[96];
         swprintf(cap, 96, L"%ls speed by %ls", g_fcurve == FT_CPU && !g_cpuFansUi ? L"AIO fan" : fn[g_fcurve], sname);
         text(cap, PX0, GR_TOP - 2, PX1 - PX0, 18, 11.5f, 1, T.sub, 1);
@@ -2625,7 +2626,7 @@ static void fanSensorMenu(HWND hwnd)
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_POPUP | (f->mix == FMIX_MAX ? MF_CHECKED : 0), (UINT_PTR)mx, L"Highest of");
     AppendMenuW(m, MF_POPUP | (f->mix == FMIX_AVG ? MF_CHECKED : 0), (UINT_PTR)av, L"Average of");
-    int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN, pt.x, pt.y, 0, hwnd, NULL);
+    int cmd = TrackMenuOD(m, TPM_RETURNCMD | TPM_LEFTALIGN, pt.x, pt.y, 0, hwnd, NULL);
     DestroyMenu(m);                                     /* destroys the submenus too */
     if (cmd >= 100 && cmd < 100 + FSRC_N) { f->mix = FMIX_ONE; f->src = cmd - 100; f->mask = 1u << f->src; changed(); }
     else if (cmd >= 200 && cmd < 400) {
@@ -3850,7 +3851,7 @@ static int popupPick(HWND hwnd, const wchar_t *const *items, int n, int cur)
     GetCursorPos(&pt);
     HMENU m = CreatePopupMenu();
     for (int i = 0; i < n; i++) AppendMenuW(m, MF_STRING | (i == cur ? MF_CHECKED : 0), 100 + i, items[i]);
-    int c = TrackPopupMenu(m, TPM_RETURNCMD, pt.x, pt.y, 0, hwnd, NULL);
+    int c = TrackMenuOD(m, TPM_RETURNCMD, pt.x, pt.y, 0, hwnd, NULL);
     DestroyMenu(m);
     return c >= 100 && c < 100 + n ? c - 100 : -1;
 }
@@ -3870,7 +3871,7 @@ static void profileMenu(HWND hwnd)
     AppendMenuW(m, MF_STRING, 4, L"Restore the built-in profiles");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING, 5, L"Copy setup (to share or keep)");
-    int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTALIGN, pt.x, pt.y, 0, hwnd, NULL);
+    int cmd = TrackMenuOD(m, TPM_RETURNCMD | TPM_RIGHTALIGN, pt.x, pt.y, 0, hwnd, NULL);
     DestroyMenu(m);
     if (cmd >= 100 && cmd < 100 + g_set.nprof) { g_set.active = (unsigned char)(cmd - 100); changed(); }
     else if (cmd == 1 && g_set.nprof < LK_MAXPROF) {
@@ -4543,7 +4544,7 @@ static void trayMenu(HWND hwnd)
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING, 3, L"Exit");
     SetForegroundWindow(hwnd);
-    int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, NULL);
+    int cmd = TrackMenuOD(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, NULL);
     DestroyMenu(m);
     if (cmd == 1) showWin(hwnd);
     else if (cmd == 2) autostartAsync(g_autostart == 1 ? 2 : 1);
@@ -4552,11 +4553,133 @@ static void trayMenu(HWND hwnd)
 }
 
 /* ------------------------------------------------------------------ window procedure */
+
+/* ------------------------------------------------------------------ menus (2.9.85): drawn by Panel, not the old Windows look.
+ * Every item of a popup (and its submenus) is made owner-drawn just before it opens: the theme's card colour behind,
+ * Manrope 13 px, 32 px rows with a rounded highlight, a check for the chosen item, a chevron for a submenu. */
+#define MOD_N 128
+static wchar_t g_modTxt[MOD_N][96];
+static unsigned char g_modSub[MOD_N];
+static int g_modN;
+static HBRUSH g_modBrush;
+static COLORREF g_modBrushC = (COLORREF)-1;
+static COLORREF rgbOf(ARGB c) { return RGB((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF); }
+
+static void menuMakeOD(HMENU m)
+{
+    int n = GetMenuItemCount(m);
+    for (int i = 0; i < n && g_modN < MOD_N; i++) {
+        wchar_t buf[96] = L"";
+        MENUITEMINFOW mi = { sizeof mi };
+        mi.fMask = MIIM_FTYPE | MIIM_STRING | MIIM_SUBMENU;
+        mi.dwTypeData = buf; mi.cch = 96;
+        if (!GetMenuItemInfoW(m, i, TRUE, &mi)) continue;
+        if (mi.hSubMenu) menuMakeOD(mi.hSubMenu);
+        int k = g_modN++;
+        if (mi.fType & MFT_SEPARATOR) g_modTxt[k][0] = 0; else lstrcpynW(g_modTxt[k], buf, 96);
+        g_modSub[k] = mi.hSubMenu != NULL;
+        MENUITEMINFOW m2 = { sizeof m2 };
+        m2.fMask = MIIM_FTYPE | MIIM_DATA;
+        m2.fType = (mi.fType & MFT_SEPARATOR) | MFT_OWNERDRAW;
+        m2.dwItemData = (ULONG_PTR)(k + 1);
+        SetMenuItemInfoW(m, i, TRUE, &m2);
+    }
+    if (g_modBrushC != T.groupRGB) { if (g_modBrush) DeleteObject(g_modBrush); g_modBrush = CreateSolidBrush(T.groupRGB); g_modBrushC = T.groupRGB; }
+    MENUINFO inf = { sizeof inf };
+    inf.fMask = MIM_BACKGROUND;
+    inf.hbrBack = g_modBrush;
+    SetMenuInfo(m, &inf);
+}
+
+static int TrackMenuOD(HMENU m, UINT f, int x, int y, int r, HWND h, const RECT *rc)
+{
+    g_modN = 0;
+    menuMakeOD(m);
+    return TrackPopupMenu(m, f, x, y, r, h, rc);
+}
+
+static int menuMeasure(HWND hwnd, MEASUREITEMSTRUCT *mi)
+{
+    if (mi->CtlType != ODT_MENU) return 0;
+    int k = (int)mi->itemData - 1;
+    if (k < 0 || k >= MOD_N) return 0;
+    if (!g_modTxt[k][0]) { mi->itemWidth = (UINT)(40 * S); mi->itemHeight = (UINT)(9 * S); return 1; }
+    HDC dc = GetDC(hwnd);
+    HGDIOBJ old = SelectObject(dc, uiFont((int)(13 * S + 0.5f), FW_SEMIBOLD));
+    SIZE sz = { 0, 0 };
+    GetTextExtentPoint32W(dc, g_modTxt[k], lstrlenW(g_modTxt[k]), &sz);
+    SelectObject(dc, old);
+    ReleaseDC(hwnd, dc);
+    int w = sz.cx + (int)((34 + 22 + (g_modSub[k] ? 14 : 0)) * S) - GetSystemMetrics(SM_CXMENUCHECK);
+    mi->itemWidth = (UINT)(w > (int)(120 * S) ? w : (int)(120 * S));
+    mi->itemHeight = (UINT)(32 * S);
+    return 1;
+}
+
+static int menuDraw(DRAWITEMSTRUCT *d)
+{
+    if (d->CtlType != ODT_MENU) return 0;
+    int k = (int)d->itemData - 1;
+    if (k < 0 || k >= MOD_N) return 0;
+    HDC dc = d->hDC;
+    RECT r = d->rcItem;
+    HBRUSH bg = CreateSolidBrush(T.groupRGB);
+    FillRect(dc, &r, bg);
+    DeleteObject(bg);
+    if (!g_modTxt[k][0]) {                               /* separator: a hairline */
+        int my = (r.top + r.bottom) / 2;
+        RECT l = { r.left + (LONG)(10 * S), my, r.right - (LONG)(10 * S), my + (S > 1.5f ? 2 : 1) };
+        HBRUSH lb = CreateSolidBrush(rgbOf(T.line));
+        FillRect(dc, &l, lb);
+        DeleteObject(lb);
+        return 1;
+    }
+    int dis = (d->itemState & (ODS_GRAYED | ODS_DISABLED)) != 0, sel = (d->itemState & ODS_SELECTED) && !dis;
+    if (sel) {                                           /* the highlight: a rounded block inset from the edges */
+        HBRUSH hb = CreateSolidBrush(rgbOf(T.hover));
+        HGDIOBJ ob = SelectObject(dc, hb), op = SelectObject(dc, GetStockObject(NULL_PEN));
+        int rr = (int)(8 * S);
+        RoundRect(dc, r.left + (int)(5 * S), r.top + (int)(2 * S), r.right - (int)(5 * S) + 1, r.bottom - (int)(2 * S) + 1, rr, rr);
+        SelectObject(dc, ob); SelectObject(dc, op);
+        DeleteObject(hb);
+    }
+    if (d->itemState & ODS_CHECKED) {                    /* the chosen one: a check in the accent colour */
+        HPEN pen = CreatePen(PS_SOLID, (int)(1.8f * S + 0.5f), rgbOf(C_ACCENT()));
+        HGDIOBJ op = SelectObject(dc, pen);
+        int cx = r.left + (int)(18 * S), cy = (r.top + r.bottom) / 2;
+        MoveToEx(dc, cx - (int)(4.5f * S), cy, NULL);
+        LineTo(dc, cx - (int)(1.5f * S), cy + (int)(3 * S));
+        LineTo(dc, cx + (int)(4.5f * S), cy - (int)(3.5f * S));
+        SelectObject(dc, op);
+        DeleteObject(pen);
+    }
+    HGDIOBJ old = SelectObject(dc, uiFont((int)(13 * S + 0.5f), (d->itemState & ODS_CHECKED) ? FW_SEMIBOLD : FW_NORMAL));
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, rgbOf(dis ? T.faint : T.text));
+    RECT tr = { r.left + (int)(34 * S), r.top, r.right - (int)(14 * S), r.bottom };
+    DrawTextW(dc, g_modTxt[k], -1, &tr, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+    SelectObject(dc, old);
+    if (g_modSub[k]) {                                   /* a submenu: our chevron, and no system arrow over it */
+        HPEN pen = CreatePen(PS_SOLID, (int)(1.5f * S + 0.5f), rgbOf(T.sub));
+        HGDIOBJ op = SelectObject(dc, pen);
+        int cx = r.right - (int)(16 * S), cy = (r.top + r.bottom) / 2;
+        MoveToEx(dc, cx - (int)(2 * S), cy - (int)(4 * S), NULL);
+        LineTo(dc, cx + (int)(2 * S), cy);
+        LineTo(dc, cx - (int)(2 * S), cy + (int)(4 * S) + 1);
+        SelectObject(dc, op);
+        DeleteObject(pen);
+        ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom);
+    }
+    return 1;
+}
+
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     if (g_wmTaskbarCreated && msg == g_wmTaskbarCreated) { g_trayOk = 0; trayEnsure(hwnd); return 0; }   /* Explorer (re)started */
     if (msg == g_msgShow && g_msgShow) { showWin(hwnd); return 0; }
     switch (msg) {
+    case WM_MEASUREITEM: if (menuMeasure(hwnd, (MEASUREITEMSTRUCT *)lp)) return TRUE; break;
+    case WM_DRAWITEM: if (menuDraw((DRAWITEMSTRUCT *)lp)) return TRUE; break;
     case WM_PAINT: {
         RECT ur, pr = pulseRect(), both;
         GetUpdateRect(hwnd, &ur, FALSE);
@@ -4625,7 +4748,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             POINT pt = { (LONG)(g_verMenuX * S), (LONG)(g_verMenuY * S) };   /* opens upwards, above "Versions" */
             ClientToScreen(hwnd, &pt);
             SetForegroundWindow(hwnd);
-            int c = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_LEFTALIGN | TPM_BOTTOMALIGN, pt.x, pt.y, 0, hwnd, NULL);
+            int c = TrackMenuOD(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_LEFTALIGN | TPM_BOTTOMALIGN, pt.x, pt.y, 0, hwnd, NULL);
             DestroyMenu(m);
             if (c >= 100 && c < 100 + n) {
                 logAdd(LG_INFO, L"Installing %ls by hand (now %ls)", it[c - 100].ver, PANEL_VERSION);
@@ -4903,7 +5026,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             AppendMenuW(m, MF_POPUP, (UINT_PTR)md, L"Start delay (all fans, after Windows starts)");
             POINT pt;
             GetCursorPos(&pt);
-            int c = TrackPopupMenu(m, TPM_RETURNCMD, pt.x, pt.y, 0, hwnd, NULL);
+            int c = TrackMenuOD(m, TPM_RETURNCMD, pt.x, pt.y, 0, hwnd, NULL);
             DestroyMenu(m);
             if (c >= 100 && c < 106) f->hyst = hv[c - 100];
             else if (c >= 200 && c < 206) f->resp = rv[c - 200];
@@ -4952,7 +5075,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (g_radName[0]) { AppendMenuW(m, MF_SEPARATOR, 0, NULL); AppendMenuW(m, MF_STRING, 2, L"Back to \"Radiator fans\""); }
             POINT pt;
             GetCursorPos(&pt);
-            int c = TrackPopupMenu(m, TPM_RETURNCMD, pt.x, pt.y, 0, hwnd, NULL);
+            int c = TrackMenuOD(m, TPM_RETURNCMD, pt.x, pt.y, 0, hwnd, NULL);
             DestroyMenu(m);
             if (c == 1) openNameEditAt(1);
             else if (c == 2) { g_radName[0] = 0; regStr(L"RadName", NULL, 0, L""); }
@@ -5344,6 +5467,15 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
     regStr(L"RadName", g_radName, 48, NULL);
     g_radCount = (int)regGet(L"RadCount", 1);
     if (g_radCount < 1 || g_radCount > 3) g_radCount = 1;
+    if (!regGet(L"NoctuaNames1", 0)) {                   /* 2.9.85, once: the user's fans by name (2x NF-A14x25 G2 front on the
+                                                          * radiator, CPU_FAN; 2x NF-A12x25 G2 top, CHA_FAN). Renamable as before. */
+        lstrcpyW(g_radName, L"Noctua NF-A14x25 G2"); g_radCount = 2;
+        regStr(L"RadName", NULL, 0, g_radName); regSet(L"RadCount", 2);
+        lstrcpyW(g_fcfg.c[FT_CHASSIS].name, L"Top \x00B7 2\x00D7 NF-A12x25 G2");
+        lstrcpyW(g_fcfg.c[FT_CPU].name, L"Front \x00B7 2\x00D7 NF-A14x25 G2");
+        saveFanCfg();
+        regSet(L"NoctuaNames1", 1);
+    }
     if (!regGet(L"NoctuaCurves1", 0)) {                  /* 2.9.49, once: curves for the Noctua G2 fans (asked for by the user) */
         static const unsigned char tx[6] = { 40, 55, 65, 72, 80, 86 }, ty[6] = { 28, 33, 42, 52, 72, 100 };
         static const unsigned char rx[6] = { 28, 32, 35, 38, 41, 44 }, ry[6] = { 28, 33, 42, 52, 72, 100 };

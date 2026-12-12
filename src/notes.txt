@@ -348,3 +348,8 @@ v2.9.83
 
 v2.9.84
 - Fan cards: everything a touch bigger (name 13.5, Following line 11.5, % 22, RPM 13.5, ring 16).
+
+v2.9.85
+- Menus and dropdown lists (Follow, Profile, Advanced, Pump, Versions, the tray menu ...) are drawn by Panel: the theme colours, Manrope, taller rows with a rounded highlight, an accent check for the chosen item, a chevron for submenus.
+- Curves: the caption above the graph no longer sits on the 100% line (the graph starts a little lower).
+- Your fans by name, once: "Front · 2× NF-A14x25 G2" (radiator, CPU_FAN) and "Top · 2× NF-A12x25 G2" (CHA_FAN) on Fans & Temps, "2× Noctua NF-A14x25 G2" on AIO and in its header; the curve picker says Top.
