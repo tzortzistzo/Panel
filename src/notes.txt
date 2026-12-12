@@ -274,3 +274,6 @@ v2.9.60: AIO: "RGB" on / off switch on top of Lighting; off hides the effect, co
   back the last effect). Section titles say what they are about (Lighting: RGB on the AIO, Cooling: pump & radiator fans,
   Controls, Sensors, Curves, Tuning, Profiles, Game Overlay). Each curve graph has a caption ("Radiator fan speed by liquid
   temperature", "Top Intake speed by GPU"...).
+v2.9.61: every curve is on Fans & Temps now: Curve = Top Intake | GPU Fan | Radiator (or AIO Fans) | Pump; the AIO ones show
+  the profile (dropdown) and their sensor (Liquid / CPU). The AIO page keeps Lighting (RGB on / off) and a Pump card:
+  Corsair's modes (Quiet / Balanced / Extreme, or Curve), speed, liquid, profile, and "Open fan & pump curves".

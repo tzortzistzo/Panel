@@ -100,7 +100,7 @@ static unsigned accentRgb(void) { return T.dark ? ACCENT_DARK : ACCENT_LIGHT; }
 
 enum { H_NONE, H_TAB, H_EXITINFO, H_PUMPMODE, H_THEME, H_TARGET, H_FX, H_FX2, H_FX3, H_FX4, H_GROUP, H_SLOT, H_SWATCH, H_PALETTE, H_BRIGHT, H_SPEED, H_SYNC, H_PROFILE, H_COPY,
        H_SENSOR, H_VIEW, H_CURVE, H_POINT, H_GRAPH, H_ADDPT, H_DELPT, H_AUTOSTART, H_QUITICUE, H_CPUINFO, H_TCSAVE, H_TCCHECK, H_TCINFO, H_FCOPY,
-       H_FMASTER, H_FEN, H_FCURVE, H_FSENSOR, H_FSTEP, H_FSLIDER, H_FAUTO, H_FRPM, H_FGQUIET, H_SENSORDD, H_PUMPDD, H_FADV, H_RGBON,
+       H_FMASTER, H_FEN, H_FCURVE, H_FSENSOR, H_FSTEP, H_FSLIDER, H_FAUTO, H_FRPM, H_FGQUIET, H_SENSORDD, H_PUMPDD, H_FADV, H_RGBON, H_GOCURVES,
        H_GTSTEP, H_GTSLIDER, H_GTAPPLY, H_GTRESET, H_GTCUR, H_GTSTART, H_GTCOPY, H_GTSLOT, H_GTSAVE, H_GTCLEAR, H_OSDON, H_OSDITEM, H_GTAUTO, H_RTSSSTART, H_GTLOCK, H_STATUS, H_LOGS, H_CVEDIT, H_CVREVERT, H_CVDONE, H_UPDATE, H_UPDCHECK, H_UPDLOCK, H_UPDVERS };
 
 #define WM_X_STATUS (WM_APP + 1)
@@ -148,7 +148,8 @@ static int g_tab;                              /* 0 Titan, 1 Tune Checker, 2 Fan
 static FanCfg g_fcfg;                          /* Fans tab: the two curves and the switches */
 static int g_gpuQuiet;                          /* the GPU fan curve in use is the Quiet one; the other is kept in GpuCurveAlt */
 static int g_cpuFansUi;                        /* fans on the board's CPU_FAN (the AIO hub has none): "Radiator Fans" */
-static int g_fcurve;                           /* curve shown in the Fans tab editor: FT_CHASSIS or FT_GPU */
+static int g_fcurve;
+static int aioSel(void);                           /* curve shown in the Fans tab editor: FT_CHASSIS or FT_GPU */
 static DWORD g_tcSavedAt;                      /* Tune Checker: "Saved" shown on the button */
 static int g_tcSignIn;                         /* started at sign-in: show the window if the tuning changed */
 static LkStatus g_st;
@@ -641,7 +642,7 @@ static void pushAioCurve(void) { fanSetAioCurve(&curProf()->fan, curProf()->sens
 
 static void changed(void)
 {
-    if (g_tab == 2 && g_fcurve == FT_CPU && cpuSyncActive()) {   /* that curve is the AIO tab's fan curve */
+    if (aioSel()) {                                      /* the AIO profile's fan / pump curve */
         pushAioCurve();
         titanChanged();
         return;
@@ -840,18 +841,29 @@ static int devIsFan(const LkDev *d) { return !d->isPump && d->type != 0x06 && d-
 static Profile *curProf(void) { return &g_set.prof[g_set.active]; }
 /* the curve editor serves the Titan tab and the Fans tab (g_tab == 2: the curve picked there) */
 static int cpuSyncActive(void);
-static Curve *curCurve(void) { if (g_tab == 2 && g_fcurve == FT_CPU && cpuSyncActive()) return &curProf()->fan;
+#define FC_PUMP 3                                 /* g_fcurve: the pump curve (the AIO profile's), after the three fan outputs */
+/* 1: the Fans tab shows the AIO profile's fan curve (radiator fans synced, or the hub's own fans); 2: its pump curve */
+static int aioSel(void)
+{
+    if (g_tab != 2) return 0;
+    if (g_fcurve == FC_PUMP) return 2;
+    if (g_fcurve == FT_CPU && (!g_cpuFansUi || cpuSyncActive())) return 1;
+    return 0;
+}
+static Curve *curCurve(void) { if (aioSel()) return aioSel() == 2 ? &curProf()->pump : &curProf()->fan;
                                return g_tab == 2 ? &g_fcfg.c[g_fcurve].cv : g_curveTab ? &curProf()->pump : &curProf()->fan; }
 static int curMin(void)
 {
+    if (aioSel() == 2) return LK_PUMP_MIN;
+    if (aioSel() == 1) return g_cpuFansUi ? 20 : LK_FAN_MIN;
     if (g_tab == 2 && g_fcurve == FT_CPU) return 20;   /* the radiator fans never stop */
     if (g_tab == 2) { const FanView *v = fanView(); return g_fcurve == FT_GPU && v->gMax > v->gMin && v->gMin > 0 ? v->gMin : 0; }
     return g_curveTab ? LK_PUMP_MIN : LK_FAN_MIN;
 }
-static int pumpFixedShown(void) { return g_tab != 2 && g_curveTab == 1 && curProf()->pumpMode != PUMP_CURVE; }
-static int rangeLo(void) { if (g_tab == 2 && g_fcurve == FT_CPU && cpuSyncActive()) return LK_RANGE[SENS_LIQUID][0];
+static int pumpFixedShown(void) { return aioSel() == 2 && curProf()->pumpMode != PUMP_CURVE; }
+static int rangeLo(void) { if (aioSel()) return LK_RANGE[curProf()->sensor][0];
                            return g_tab == 2 ? g_fcfg.c[g_fcurve].tMin : LK_RANGE[curProf()->sensor][0]; }
-static int rangeHi(void) { if (g_tab == 2 && g_fcurve == FT_CPU && cpuSyncActive()) return LK_RANGE[SENS_LIQUID][1];
+static int rangeHi(void) { if (aioSel()) return LK_RANGE[curProf()->sensor][1];
                            return g_tab == 2 ? g_fcfg.c[g_fcurve].tMax : LK_RANGE[curProf()->sensor][1]; }
 
 static void buildTargets(void)
@@ -1541,7 +1553,39 @@ static int pumpRpm(void)
     return -1;
 }
 
-static void paintCooling(void)
+/* the AIO page's right column (2.9.61): the pump only; every curve is on Fans & Temps */
+static void paintPump(void)
+{
+    float x = RCOL, R = x + COLW - 16;
+    Profile *p = curProf();
+    sectionTitleSub(L"Pump", L"Corsair's modes", x, SEC_Y);
+    group(x, G_Y, 4 * ROW);
+    float y = G_Y;
+    static const wchar_t *pmn[4] = { L"Quiet", L"Balanced", L"Extreme", L"Curve" };
+    rowLabel(x, y, ROW, L"Mode", p->pumpMode == PUMP_CURVE ? L"follows the pump curve" : L"a steady speed", 200);
+    dropBox(H_PUMPDD, R, y + ROW / 2.0f, pmn[p->pumpMode >= 1 && p->pumpMode <= 3 ? p->pumpMode - 1 : 3]);
+
+    y += ROW; sep(x, y);
+    wchar_t v[48], rv[20];
+    int prpm = pumpRpm();
+    rowLabel(x, y, ROW, L"Speed", NULL, 120);
+    if (prpm >= 0 && g_st.state == LK_OK) { fmtRpm(prpm, rv); swprintf(v, 48, L"%ls \x00B7 %d%%", rv, g_st.pumpPct); }
+    else lstrcpyW(v, L"\x2013");
+    text(v, R - 200, y, 200, ROW, 13.5f, 1, T.text, 2);
+
+    y += ROW; sep(x, y);
+    rowLabel(x, y, ROW, L"Liquid", L"the AIO's own sensor", 200);
+    fmtTemp(g_st.liquid, v);
+    text(v, R - 120, y, 120, ROW, 13.5f, 1, T.text, 2);
+
+    y += ROW; sep(x, y);
+    rowLabel(x, y, ROW, L"Profile", L"curves are on Fans & Temps", 220);
+    dropBox(H_PROFILE, R, y + ROW / 2.0f, p->name);
+
+    button(H_GOCURVES, x + COLW - 16 - 170, G_Y + 4 * ROW + 14, 170, 32, L"Open fan & pump curves");
+}
+
+static __attribute__((unused)) void paintCooling(void)
 {
     float x = RCOL, R = x + COLW - 16;
     Profile *p = curProf();
@@ -1941,6 +1985,13 @@ static int fanCurveAt(const FanCurve *f, float t)
 static void fanLive(float *t, int *pct, int *live, int *man)
 {
     const FanView *v = fanView();
+    if (aioSel()) {                                      /* the AIO's curves: read on the hub's sensor */
+        *t = g_st.state == LK_OK ? g_st.sensorUsed : NAN;
+        *live = g_st.state == LK_OK && !isnan(*t);
+        *pct = !*live ? -1 : aioSel() == 2 ? g_st.pumpPct : g_cpuFansUi ? v->outPct[FT_CPU] : g_st.fanPct;
+        *man = -1;
+        return;
+    }
     const FanCurve *f = &g_fcfg.c[g_fcurve];
     FanCurve tmp;
     if (g_fcurve == FT_CPU && cpuSyncActive()) { tmp = *f; tmp.cv = curProf()->fan; tmp.src = FSRC_COOL; tmp.mix = FMIX_ONE; f = &tmp; }
@@ -2348,26 +2399,24 @@ static void paintFans(void)
 
     /* curves: the Titan tab's editor */
     x = RCOL; R = x + COLW - 16;
-    FanCurve *f = &g_fcfg.c[g_fcurve];
-    sectionTitleSub(L"Curves", L"fan speed by temperature", x, SEC_Y);
+    int sel = aioSel();                                  /* 1: the AIO's fan curve, 2: the pump curve */
+    FanCurve *f = &g_fcfg.c[g_fcurve < FAN_NT ? g_fcurve : FT_CPU];
+    sectionTitleSub(L"Curves", L"speed by temperature", x, SEC_Y);
     group(x, G_Y, FR_BOT - G_Y);
     y = G_Y;
-    /* 1: which fan's curve is shown */
-    rowLabel(x, y, ROW, L"Fan", NULL, 60);
-    if (g_cpuFansUi) {
-        static const wchar_t *c3[3] = { L"Top Intake", L"GPU Fan", L"Radiator" };
-        seg(H_FCURVE, R, y + ROW / 2.0f, 92, c3, 3, g_fcurve, 7);
-    } else {
-        static const wchar_t *c2[2] = { L"Top Intake", L"GPU Fan" };
-        seg(H_FCURVE, R, y + ROW / 2.0f, 110, c2, 2, g_fcurve, 3);
+    /* 1: whose curve is shown: the two board / GPU fans, the radiator (or the hub's own) fans, the pump */
+    rowLabel(x, y, ROW, L"Curve", NULL, 60);
+    {
+        const wchar_t *c4[4] = { L"Top Intake", L"GPU Fan", g_cpuFansUi ? L"Radiator" : L"AIO Fans", L"Pump" };
+        seg(H_FCURVE, R, y + ROW / 2.0f, 80, c4, 4, g_fcurve, 0xFF);
     }
 
     /* 2: the temperature it follows; for the GPU fan also Normal / Quiet */
     y += ROW; sep(x, y);
     rowLabel(x, y, ROW, L"Follow", NULL, 70);
     wchar_t sname[48];
-    int synced = g_fcurve == FT_CPU && cpuSyncActive();
-    if (synced) lstrcpyW(sname, L"Liquid \x00B7 AIO fan curve");
+    int synced = sel != 0;                               /* the AIO's curves follow the profile's sensor */
+    if (synced) lstrcpyW(sname, curProf()->sensor ? L"CPU" : L"Liquid");
     else fanSourceText(v, f, sname);
     float pw = textW(sname, 12.5f, 1) + 40, px = x + 16 + 76;
     float pmax = g_fcurve == FT_GPU ? R - 2 * 72 - 12 - px : R - px;
@@ -2375,14 +2424,18 @@ static void paintFans(void)
     fillRR(px, y + ROW / 2.0f - 15, pw, 30, 8, g_hot == H_FSENSOR ? T.hover : T.track);
     text(sname, px + 12, y + ROW / 2.0f - 15, pw - 34, 30, 12.5f, 1, T.text, 0);
     chevron(px + pw - 15, y + ROW / 2.0f, T.sub);
-    if (!synced) zone(H_FSENSOR, px, y + ROW / 2.0f - 15, pw, 30, 0, 0);   /* synced: always the coolant */
+    if (!synced) zone(H_FSENSOR, px, y + ROW / 2.0f - 15, pw, 30, 0, 0);
+    else if (!(sel == 1 && g_cpuFansUi)) zone(H_SENSORDD, px, y + ROW / 2.0f - 15, pw, 30, 0, 0);   /* the profile's sensor */
     if (g_fcurve == FT_GPU) {
         static const wchar_t *gq[2] = { L"Normal", L"Quiet" };
         seg(H_FGQUIET, R, y + ROW / 2.0f, 72, gq, 2, g_gpuQuiet, 3);
     }
 
     y += ROW; sep(x, y);
-    {                                                    /* the rarely changed settings, behind one box */
+    if (sel) {                                           /* the AIO's curves belong to the profile */
+        rowLabel(x, y, ROW, L"Profile", sel == 2 ? L"pump mode is on the AIO page" : NULL, 200);
+        dropBox(H_PROFILE, R, y + ROW / 2.0f, curProf()->name);
+    } else {                                             /* the rarely changed settings, behind one box */
         wchar_t adv[96];
         swprintf(adv, 96, L"%d\x00B0" L"C \x00B7 %d s \x00B7 max %d%% \x00B7 delay %d s", f->hyst, f->resp, f->maxSpd, g_fcfg.delay);
         rowLabel(x, y, ROW, L"Advanced", NULL, 90);
@@ -2391,12 +2444,21 @@ static void paintFans(void)
 
     y += ROW; sep(x, y);
     const Curve *c = curCurve();
-    if (g_view == 0) paintGraph(c);
-    else paintTable(c);
-    if (g_view == 0) {                                   /* what this graph is */
-        static const wchar_t *fn[3] = { L"Top Intake", L"GPU fan", L"Radiator fan" };
+    if (pumpFixedShown()) {                              /* a fixed pump mode: the curve is kept but not used */
+        wchar_t msg[96];
+        static const wchar_t *mn[4] = { L"", L"Quiet", L"Balanced", L"Extreme" };
+        int pm = curProf()->pumpMode;
+        swprintf(msg, 96, L"The pump runs %ls \x2014 a steady %d%%", mn[pm >= 1 && pm <= 3 ? pm : 2], LK_PUMP_FIXED[pm >= 1 && pm <= 3 ? pm : 2]);
+        text(msg, x + 16, GR_TOP + GR_H / 2.0f - 22, COLW - 32, 24, 14, 1, T.text, 1);
+        text(L"Set the pump to Curve on the AIO page to use this curve", x + 16, GR_TOP + GR_H / 2.0f + 6, COLW - 32, 20, 12, 0, T.sub, 1);
+    } else {
+        if (g_view == 0) paintGraph(c);
+        else paintTable(c);
+    }
+    if (g_view == 0 && !pumpFixedShown()) {              /* what this graph is */
+        static const wchar_t *fn[4] = { L"Top Intake", L"GPU fan", L"Radiator fan", L"Pump" };
         wchar_t cap[96];
-        swprintf(cap, 96, L"%ls speed by %ls", fn[g_fcurve], sname);
+        swprintf(cap, 96, L"%ls speed by %ls", g_fcurve == FT_CPU && !g_cpuFansUi ? L"AIO fan" : fn[g_fcurve], sname);
         text(cap, PX0, GR_TOP - 2, PX1 - PX0, 18, 11.5f, 1, T.sub, 1);
     }
 
@@ -2404,8 +2466,13 @@ static void paintFans(void)
     sep(x, y);
     wchar_t nowS[120], tv[16];
     ARGB nc = T.sub;
-    int t = g_fcurve;
-    switch (v->ctl[t]) {
+    int t = g_fcurve < FAN_NT ? g_fcurve : FT_CPU;
+    if (sel) {                                           /* the AIO's curves: what the hub runs now */
+        float lt; int lp, ll, lm;
+        fanLive(&lt, &lp, &ll, &lm);
+        if (ll) { fmtTemp(lt, tv); swprintf(nowS, 120, L"Now %ls \x2192 %d%%", tv, lp); }
+        else lstrcpyW(nowS, L"The curve applies once the hub is connected");
+    } else switch (v->ctl[t]) {
     case FCTL_ON: fmtTemp(v->inT[t], tv); swprintf(nowS, 120, L"Now %ls \x2192 %d%%", tv, v->outPct[t]); break;
     case FCTL_SAFE: nc = C_AMBER; lstrcpyW(nowS, L"Sensor lost \x2014 running at 100%"); break;
     case FCTL_WAIT: if (v->waitS > 0) swprintf(nowS, 120, L"Panel takes over in %d s", v->waitS); else lstrcpyW(nowS, L"Waiting for the sensor"); break;
@@ -2416,8 +2483,8 @@ static void paintFans(void)
         if (!g_fcfg.master) lstrcpyW(nowS, L"Turn on Panel control to use the curves");
         else lstrcpyW(nowS, t == FT_GPU ? L"Off for the GPU \x2014 the driver keeps control" : L"Off for this fan \x2014 BIOS keeps control");
     }
-    float bw = cvButtons(x, y);
-    {                                                    /* Graph / Table, next to Edit curve */
+    float bw = pumpFixedShown() ? 0 : cvButtons(x, y);
+    if (!pumpFixedShown()) {                             /* Graph / Table, next to Edit curve */
         static const wchar_t *vw[2] = { L"Graph", L"Table" };
         seg(H_VIEW, x + COLW - 16 - bw + 4, y + 22, 56, vw, 2, g_view, 3);
         bw += 2 * 56 + 8;
@@ -2951,7 +3018,7 @@ static void paintAll(void)
     if (g_tab == 0) {
         paintLighting();
         if (devShown()) paintDevices();
-        paintCooling();
+        paintPump();
     } else if (g_tab == 1) {
         paintTune();
     } else if (g_tab == 3) {
@@ -4574,9 +4641,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                             L"Panel", MB_OKCANCEL | MB_ICONQUESTION) == IDOK) gtResetStock();
             break;
         case H_FEN: if (val >= 0 && val < FAN_NT) { g_fcfg.en[val] = !g_fcfg.en[val]; changed(); } break;
-        case H_FCURVE: if (val >= 0 && val < FAN_NT && val != g_fcurve) { SetFocus(hwnd); g_fcurve = val; redraw(); } break;
+        case H_FCURVE: if (val >= 0 && val <= FC_PUMP && val != g_fcurve) { SetFocus(hwnd); g_fcurve = val; redraw(); } break;
         case H_FSENSOR: fanSensorMenu(hwnd); break;
         case H_FADV: {                                   /* hysteresis, response, max, start delay */
+            if (g_fcurve >= FAN_NT) break;
             FanCurve *f = &g_fcfg.c[g_fcurve];
             static const int hv[6] = { 0, 1, 2, 3, 5, 8 }, rv[6] = { 0, 1, 3, 5, 10, 20 }, mv[6] = { 50, 60, 70, 80, 90, 100 }, dv[6] = { 0, 10, 20, 30, 60, 120 };
             HMENU m = CreatePopupMenu(), mh = CreatePopupMenu(), mr = CreatePopupMenu(), mm = CreatePopupMenu(), md = CreatePopupMenu();
@@ -4617,6 +4685,14 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             break;
         }
         case H_TARGET: if (val >= 0 && val < g_ntgt) { g_tgtSel = val; redraw(); } break;
+        case H_GOCURVES:
+            cvStop();
+            g_tab = 2;
+            g_fcurve = curProf()->pumpMode == PUMP_CURVE ? FC_PUMP : FT_CPU;
+            g_hot = H_NONE;
+            relayout();
+            redraw();
+            break;
         case H_RGBON:                                    /* RGB on / off: off keeps the last effect to come back to */
             if (L->fx != FX_OFF) { regSet(L"LastFx", L->fx); L->fx = FX_OFF; }
             else {
