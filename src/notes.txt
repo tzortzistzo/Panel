@@ -365,3 +365,6 @@ v2.9.88
 
 v2.9.89
 - Fan cards: Auto (back to the curve) sits on the Manual line at the right, no longer over the fan name.
+
+v2.9.90
+- Fan cards: Auto sits at the end of the manual slider (the slider is shorter while it shows), clear of the name, the Manual line and the ring.

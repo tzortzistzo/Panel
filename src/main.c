@@ -2227,7 +2227,7 @@ static void fanCard(float x, float y, float w, const wchar_t *name, const wchar_
     }
     int hasToggle = 0;                                 /* no per-fan on/off: with Panel control on, Panel always runs both curves */
     text(name, x + 14, y + 8, w - 28 - (hasToggle ? 40 : 0), 22, 13.5f, 1, dim ? T.faint : T.text, 0);
-    if (tag && tag[0]) text(tag, x + 14, y + 29, w - 28 - (slider >= 0 && manual ? 52 : 0), 17, 11.5f, 0, tagC, 0);   /* manual: room for Auto */
+    if (tag && tag[0]) text(tag, x + 14, y + 29, w - 28, 17, 11.5f, 0, tagC, 0);
     if (hasToggle) ftoggle(H_FEN, tgt, x + w - 12, y + 19, en);
     wchar_t pv[16], rv[40];
     if (titanLines) {
@@ -2275,7 +2275,7 @@ static void fanCard(float x, float y, float w, const wchar_t *name, const wchar_
         fillRR(bx, by, bw, 4, 2, T.track);
         if (pct > 0) fillRR(bx, by, bw * (pct > 100 ? 100 : pct) / 100.0f, 4, 2, dim ? T.faint : C_ACCENT());
     } else {
-        float sx0 = bx + 9, sx1 = bx + bw - 9, cy = by;
+        float sx0 = bx + 9, sx1 = bx + bw - 9 - (manual ? 56 : 0), cy = by;   /* manual: Auto at the slider's end */
         float kx = sx0 + (sx1 - sx0) * (slider > 100 ? 100 : slider) / 100.0f;
         fillRR(sx0, cy - 2.5f, sx1 - sx0, 5, 2.5f, T.track);
         fillRR(sx0, cy - 2.5f, kx - sx0, 5, 2.5f, manual ? C_AMBER : C_ACCENT());
@@ -2286,10 +2286,10 @@ static void fanCard(float x, float y, float w, const wchar_t *name, const wchar_
         zone(H_FSLIDER, sx0 - 12, cy - 12, sx1 - sx0 + 24, 24, 0, ft);
         g_fsx0[ft] = sx0; g_fsx1[ft] = sx1;
         if (manual) {                                 /* back to the curve */
-            float aw = 44, ax = x + w - 12 - aw, ay = y + 27;    /* on the Manual line, so the name keeps its room */
-            fillRR(ax, ay, aw, 21, 7, g_hot == H_FAUTO && g_hotSeg == ft ? T.hover : T.track);
-            text(L"Auto", ax, ay, aw, 21, 11, 1, T.text, 1);
-            zone(H_FAUTO, ax, ay, aw, 21, 0, ft);
+            float aw = 46, ax = x + w - 14 - aw, ay = cy - 11;  /* at the end of the slider's line, clear of the name and the ring */
+            fillRR(ax, ay, aw, 22, 7, g_hot == H_FAUTO && g_hotSeg == ft ? T.hover : T.track);
+            text(L"Auto", ax, ay, aw, 22, 11, 1, T.text, 1);
+            zone(H_FAUTO, ax, ay, aw, 22, 0, ft);
         }
     }
 }
