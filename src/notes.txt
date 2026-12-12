@@ -308,3 +308,7 @@ v2.9.71
 
 v2.9.72
 - Sidebar: new icons (Lucide, ISC License): droplets for AIO, a bolt for Volts, a graphics card for GPU, a fan for Fans & Temps, a gamepad for Game Overlay, a gear for Settings.
+
+v2.9.73
+- New theme "Black" (the design Grok made), now the default once: pure black, white and grey type, hairlines between rows instead of cards, outlined sharp controls (white when selected or on), uppercase spaced section labels and navigation, big header temperatures, a big ring for the pump speed on AIO, thin sliders.
+- Settings > Theme: Black / Dark / Light (the old looks stay). The theme button in the footer goes Black > Dark > Light.
