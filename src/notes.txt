@@ -263,3 +263,7 @@ v2.9.54: GPU fan: Normal / Quiet curve (Curves -> GPU, next to Follow). Normal i
 v2.9.55: Fans & Temps, Curves: row 1 "Fan" picks whose curve is shown (Top Intake / GPU Fan / Radiator); row 2 "Follow" box
   right after the label, Normal / Quiet at the right (GPU Fan); Graph / Table moved next to Edit curve.
 v2.9.56: once: Radiator curve 30/30 34/35 36/45 38/58 41/80 44/100 (it ran 860 RPM at idle: the coolant reads ~35 C there).
+v2.9.57: tidier: AIO tab: lighting Mode row (Separate / Link fans / All same) only with fans on the hub; Devices list hidden
+  when the hub has only the pump (its RPM is on the Pump row); Follow and Pump are dropdowns; curve picker reads
+  "Radiator fans | Pump"; Graph / Table next to Edit curve; "Copy setup" moved into the Profile menu; the long hint text
+  removed. Fans & Temps: Hysteresis / response / max / start delay in one "Advanced" dropdown (submenus).

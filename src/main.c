@@ -98,7 +98,7 @@ static unsigned accentRgb(void) { return T.dark ? ACCENT_DARK : ACCENT_LIGHT; }
 
 enum { H_NONE, H_TAB, H_EXITINFO, H_PUMPMODE, H_THEME, H_TARGET, H_FX, H_FX2, H_FX3, H_FX4, H_GROUP, H_SLOT, H_SWATCH, H_PALETTE, H_BRIGHT, H_SPEED, H_SYNC, H_PROFILE, H_COPY,
        H_SENSOR, H_VIEW, H_CURVE, H_POINT, H_GRAPH, H_ADDPT, H_DELPT, H_AUTOSTART, H_QUITICUE, H_CPUINFO, H_TCSAVE, H_TCCHECK, H_TCINFO, H_FCOPY,
-       H_FMASTER, H_FEN, H_FCURVE, H_FSENSOR, H_FSTEP, H_FSLIDER, H_FAUTO, H_FRPM, H_FGQUIET,
+       H_FMASTER, H_FEN, H_FCURVE, H_FSENSOR, H_FSTEP, H_FSLIDER, H_FAUTO, H_FRPM, H_FGQUIET, H_SENSORDD, H_PUMPDD, H_FADV,
        H_GTSTEP, H_GTSLIDER, H_GTAPPLY, H_GTRESET, H_GTCUR, H_GTSTART, H_GTCOPY, H_GTSLOT, H_GTSAVE, H_GTCLEAR, H_OSDON, H_OSDITEM, H_GTAUTO, H_RTSSSTART, H_GTLOCK, H_STATUS, H_LOGS, H_CVEDIT, H_CVREVERT, H_CVDONE, H_UPDATE, H_UPDCHECK, H_UPDLOCK, H_UPDVERS };
 
 #define WM_X_STATUS (WM_APP + 1)
@@ -1055,7 +1055,14 @@ static void fmtRpm(int rpm, wchar_t *out)
 /* ------------------------------------------------------------------ painting */
 static int devRows(void) { return g_st.state == LK_OK && g_st.ndev > 0 ? g_st.ndev : 1; }
 static int colorRows(void);
-static float lightH(void) { return FXROW + (colorRows() + 3) * ROW; }
+static int hubFanCount(void)                     /* fans on the iCUE LINK hub itself (0 once they moved to the board) */
+{
+    int n = 0;
+    if (g_st.state == LK_OK) for (int i = 0; i < g_st.ndev; i++) if (devIsFan(&g_st.dev[i])) n++;
+    return n;
+}
+static int devShown(void) { return g_st.state != LK_OK || hubFanCount() > 0 || g_st.ndev > 1; }   /* pump alone: no list */
+static float lightH(void) { return FXROW + (colorRows() + 2 + (hubFanCount() > 0)) * ROW; }
 static float devTop(void) { return G_Y + lightH() + 22; }
 
 static float fansBottomReserved(void);
@@ -1296,10 +1303,12 @@ static void paintLighting(void)
     }
     if (spOn) zone(H_SPEED, sx0 - 12, y, sx1 - sx0 + 24, ROW, 0, 0);
 
-    y += ROW; sep(x, y);
-    static const wchar_t *gm[3] = { L"Separate", L"Link fans", L"All same" };
-    rowLabel(x, y, ROW, L"Mode", NULL, 80);
-    seg(H_GROUP, R, y + ROW / 2.0f, 92, gm, 3, g_set.sync ? 2 : g_set.linkFans ? 1 : 0, 7);
+    if (hubFanCount() > 0) {                             /* how the hub's own fans share the lighting: only with fans on it */
+        y += ROW; sep(x, y);
+        static const wchar_t *gm[3] = { L"Separate", L"Link fans", L"All same" };
+        rowLabel(x, y, ROW, L"Mode", NULL, 80);
+        seg(H_GROUP, R, y + ROW / 2.0f, 92, gm, 3, g_set.sync ? 2 : g_set.linkFans ? 1 : 0, 7);
+    }
 }
 
 static int colorRows(void)
@@ -1506,18 +1515,31 @@ static void paintTable(const Curve *c)
     }
 }
 
+/* a dropdown box: the value and a chevron, right edge at r; opens a menu on click (the handler) */
+static float dropBox(int id, float r, float cy, const wchar_t *label)
+{
+    float w = textW(label, 12.5f, 1) + 40;
+    if (w < 110) w = 110;
+    fillRR(r - w, cy - 15, w, 30, 8, g_hot == id ? T.hover : T.track);
+    text(label, r - w + 12, cy - 15, w - 34, 30, 12.5f, 1, T.text, 0);
+    chevron(r - 15, cy, T.sub);
+    zone(id, r - w, cy - 15, w, 30, 0, 0);
+    return w;
+}
+
+static int pumpRpm(void)
+{
+    if (g_st.state == LK_OK) for (int i = 0; i < g_st.ndev; i++) if (g_st.dev[i].isPump) return g_st.dev[i].rpm;
+    return -1;
+}
+
 static void paintCooling(void)
 {
     float x = RCOL, R = x + COLW - 16;
     Profile *p = curProf();
     sectionTitle(L"Cooling", x, SEC_Y);
 
-    /* copy button */
-    int copied = g_copiedAt && GetTickCount() - g_copiedAt < 1600;
-    float cbx = x + 16 + 76;
-    fillRR(cbx, SEC_Y - 4, 88, 30, 8, g_hot == H_COPY ? T.hover : T.track);
-    text(copied ? L"Copied \x2713" : L"Copy setup", cbx, SEC_Y - 4, 88, 30, 12.5f, copied, copied ? C_ACCENT() : T.text, 1);
-    zone(H_COPY, cbx, SEC_Y - 4, 88, 30, 0, 0);
+    float cbx = x + 16 + 76;                             /* "Copy setup" is in the profile menu now */
 
     /* profile pill */
     float pw = textW(p->name, 12.5f, 1) + 40;
@@ -1532,20 +1554,21 @@ static void paintCooling(void)
 
     group(x, G_Y, 3 * ROW + GR_H + 44);
     float y = G_Y;
-    static const wchar_t *sn[2] = { L"Liquid", L"CPU" };
-    rowLabel(x, y, ROW, L"Follow", NULL, 80);
-    seg(H_SENSOR, R, y + ROW / 2.0f, 86, sn, 2, p->sensor, 3);
+    rowLabel(x, y, ROW, L"Follow", L"what the curves go by", 160);
+    dropBox(H_SENSORDD, R, y + ROW / 2.0f, p->sensor ? L"CPU" : L"Liquid");
 
     y += ROW; sep(x, y);
-    static const wchar_t *pm[4] = { L"Quiet", L"Balanced", L"Extreme", L"Curve" };
-    rowLabel(x, y, ROW, L"Pump", NULL, 80);
-    seg(H_PUMPMODE, R, y + ROW / 2.0f, 78, pm, 4, p->pumpMode >= 1 && p->pumpMode <= 3 ? p->pumpMode - 1 : 3, 15);
+    static const wchar_t *pmn[4] = { L"Quiet", L"Balanced", L"Extreme", L"Curve" };
+    wchar_t psub[32] = L"";
+    int prpm = pumpRpm();
+    if (prpm >= 0) { wchar_t rv[20]; fmtRpm(prpm, rv); swprintf(psub, 32, L"now %ls", rv); }
+    rowLabel(x, y, ROW, L"Pump", psub, 160);
+    dropBox(H_PUMPDD, R, y + ROW / 2.0f, pmn[p->pumpMode >= 1 && p->pumpMode <= 3 ? p->pumpMode - 1 : 3]);
 
     y += ROW; sep(x, y);
-    static const wchar_t *vw[2] = { L"Graph", L"Table" };
-    static const wchar_t *cv[2] = { L"Fans", L"Pump" };
-    seg(H_VIEW, x + 16 + 148, y + ROW / 2.0f, 74, vw, 2, g_view, 3);
-    seg(H_CURVE, R, y + ROW / 2.0f, 78, cv, 2, g_curveTab, 3);
+    static const wchar_t *cv[2] = { L"Radiator fans", L"Pump" };
+    rowLabel(x, y, ROW, L"Curve", NULL, 80);
+    seg(H_CURVE, R, y + ROW / 2.0f, 104, cv, 2, g_curveTab, 3);
 
     y += ROW; sep(x, y);
     const Curve *c = curCurve();
@@ -1576,16 +1599,16 @@ static void paintCooling(void)
             wsprintfW(nowS, L"Now %s \x2192 fans %d%% \x00B7 pump %d%%", tv, g_st.fanPct, g_st.pumpPct);
     } else lstrcpyW(nowS, L"Curves apply once the hub is connected");
     float bw = pumpFixedShown() ? 0 : cvButtons(x, y);
+    if (!pumpFixedShown()) {                             /* Graph / Table, next to Edit curve */
+        static const wchar_t *vw[2] = { L"Graph", L"Table" };
+        seg(H_VIEW, x + COLW - 16 - bw + 4, y + 22, 56, vw, 2, g_view, 3);
+        bw += 2 * 56 + 8;
+    }
+    if (g_st.state == LK_OK && !g_st.sensorFallback) {   /* shorter, to fit beside the buttons */
+        fmtTemp(g_st.sensorUsed, tv);
+        wsprintfW(nowS, L"Now %s \x2192 %d%%", tv, g_curveTab ? g_st.pumpPct : g_st.fanPct);
+    }
     text(nowS, x + 16, y, COLW - 32 - bw, 44, 12.5f, 0, g_st.sensorFallback ? C_AMBER : T.sub, 0);
-
-    const wchar_t *hint = !g_cvEdit ? L"The curve is locked so a stray click can't move it: press Edit curve to change it. "
-                                      L"Revert puts back the curve as it was when you pressed Edit."
-        : g_view == 0
-        ? L"Drag a dot to move it, double-click to add one, right-click a dot to remove it. "
-          L"Pump stays at 50% or more, fans at 20% or more; liquid at 57\x00B0 or more runs everything at 100%."
-        : L"Type a temperature and a percentage; Enter or Tab moves on. Below the first temperature the first "
-          L"value applies, above the last the last. Pump stays at 50% or more, fans at 20% or more.";
-    textWrap(hint, x + 16, GR_TOP + GR_H + 44 + 10, COLW - 32, 52, 11.5f, T.faint);
 }
 
 /* ------------------------------------------------------------------ log: what happened since Panel started
@@ -2348,12 +2371,12 @@ static void paintFans(void)
     }
 
     y += ROW; sep(x, y);
-    wchar_t b1[16], b2[16];
-    rowLabel(x, y, ROW, L"Hysteresis", NULL, 100);
-    swprintf(b1, 16, L"%d\x00B0" L"C", f->hyst);
-    swprintf(b2, 16, L"%d s", f->resp);
-    stepper(1, R, y + ROW / 2.0f, b2);
-    stepper(0, R - 104 - 8, y + ROW / 2.0f, b1);
+    {                                                    /* the rarely changed settings, behind one box */
+        wchar_t adv[96];
+        swprintf(adv, 96, L"%d\x00B0" L"C \x00B7 %d s \x00B7 max %d%% \x00B7 delay %d s", f->hyst, f->resp, f->maxSpd, g_fcfg.delay);
+        rowLabel(x, y, ROW, L"Advanced", NULL, 90);
+        dropBox(H_FADV, R, y + ROW / 2.0f, adv);
+    }
 
     y += ROW; sep(x, y);
     const Curve *c = curCurve();
@@ -2383,15 +2406,6 @@ static void paintFans(void)
         bw += 2 * 56 + 8;
     }
     text(nowS, x + 16, y, COLW - 32 - bw, 44, 12.5f, 0, nc, 0);
-
-    y += 44; sep(x, y);
-    wchar_t b3[16], b4[16];
-    rowLabel(x, y, ROW, L"Max", NULL, 60);
-    swprintf(b3, 16, L"%d%%", f->maxSpd);
-    stepper(2, x + 16 + 44 + 104, y + ROW / 2.0f, b3);
-    text(L"Start delay", x + 16 + 44 + 104 + 14, y, 100, ROW, 13.5f, 0, T.text, 0);
-    swprintf(b4, 16, L"%d s", g_fcfg.delay);
-    stepper(3, R, y + ROW / 2.0f, b4);
 }
 
 static void fanStep(int code, int plus)
@@ -2858,7 +2872,7 @@ static void paintAll(void)
     paintHeader();
     if (g_tab == 0) {
         paintLighting();
-        paintDevices();
+        if (devShown()) paintDevices();
         paintCooling();
     } else if (g_tab == 1) {
         paintTune();
@@ -3416,6 +3430,19 @@ static void closeNameEdit(int commit)
     redraw();
 }
 
+static void copySetup(HWND hwnd);
+/* a small menu at the mouse: returns the picked index or -1 */
+static int popupPick(HWND hwnd, const wchar_t *const *items, int n, int cur)
+{
+    POINT pt;
+    GetCursorPos(&pt);
+    HMENU m = CreatePopupMenu();
+    for (int i = 0; i < n; i++) AppendMenuW(m, MF_STRING | (i == cur ? MF_CHECKED : 0), 100 + i, items[i]);
+    int c = TrackPopupMenu(m, TPM_RETURNCMD, pt.x, pt.y, 0, hwnd, NULL);
+    DestroyMenu(m);
+    return c >= 100 && c < 100 + n ? c - 100 : -1;
+}
+
 static void profileMenu(HWND hwnd)
 {
     POINT pt = { (LONG)((RCOL + COLW - 16) * S), (LONG)((SEC_Y + 28) * S) };
@@ -3429,6 +3456,8 @@ static void profileMenu(HWND hwnd)
     AppendMenuW(m, MF_STRING | (g_set.nprof <= 1 ? MF_GRAYED : 0), 3, L"Delete");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING, 4, L"Restore the built-in profiles");
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(m, MF_STRING, 5, L"Copy setup (to share or keep)");
     int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTALIGN, pt.x, pt.y, 0, hwnd, NULL);
     DestroyMenu(m);
     if (cmd >= 100 && cmd < 100 + g_set.nprof) { g_set.active = (unsigned char)(cmd - 100); changed(); }
@@ -3440,6 +3469,7 @@ static void profileMenu(HWND hwnd)
         changed();
         openNameEdit();
     } else if (cmd == 2) openNameEdit();
+    else if (cmd == 5) copySetup(hwnd);
     else if (cmd == 3 && g_set.nprof > 1) {
         wchar_t q[96];
         StringCchPrintfW(q, ARRAYSIZE(q), L"Delete the profile \"%ls\"?", curProf()->name);
@@ -4442,6 +4472,33 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case H_FEN: if (val >= 0 && val < FAN_NT) { g_fcfg.en[val] = !g_fcfg.en[val]; changed(); } break;
         case H_FCURVE: if (val >= 0 && val < FAN_NT && val != g_fcurve) { SetFocus(hwnd); g_fcurve = val; redraw(); } break;
         case H_FSENSOR: fanSensorMenu(hwnd); break;
+        case H_FADV: {                                   /* hysteresis, response, max, start delay */
+            FanCurve *f = &g_fcfg.c[g_fcurve];
+            static const int hv[6] = { 0, 1, 2, 3, 5, 8 }, rv[6] = { 0, 1, 3, 5, 10, 20 }, mv[6] = { 50, 60, 70, 80, 90, 100 }, dv[6] = { 0, 10, 20, 30, 60, 120 };
+            HMENU m = CreatePopupMenu(), mh = CreatePopupMenu(), mr = CreatePopupMenu(), mm = CreatePopupMenu(), md = CreatePopupMenu();
+            wchar_t b[48];
+            for (int i = 0; i < 6; i++) {
+                swprintf(b, 48, L"%d\x00B0" L"C", hv[i]); AppendMenuW(mh, MF_STRING | (f->hyst == hv[i] ? MF_CHECKED : 0), 100 + i, b);
+                swprintf(b, 48, L"%d s", rv[i]); AppendMenuW(mr, MF_STRING | (f->resp == rv[i] ? MF_CHECKED : 0), 200 + i, b);
+                swprintf(b, 48, L"%d%%", mv[i]); AppendMenuW(mm, MF_STRING | (f->maxSpd == mv[i] ? MF_CHECKED : 0), 300 + i, b);
+                swprintf(b, 48, L"%d s", dv[i]); AppendMenuW(md, MF_STRING | (g_fcfg.delay == dv[i] ? MF_CHECKED : 0), 400 + i, b);
+            }
+            AppendMenuW(m, MF_POPUP, (UINT_PTR)mh, L"Hysteresis (change only past this)");
+            AppendMenuW(m, MF_POPUP, (UINT_PTR)mr, L"Response (wait this long)");
+            AppendMenuW(m, MF_POPUP, (UINT_PTR)mm, L"Max speed");
+            AppendMenuW(m, MF_POPUP, (UINT_PTR)md, L"Start delay (all fans, after Windows starts)");
+            POINT pt;
+            GetCursorPos(&pt);
+            int c = TrackPopupMenu(m, TPM_RETURNCMD, pt.x, pt.y, 0, hwnd, NULL);
+            DestroyMenu(m);
+            if (c >= 100 && c < 106) f->hyst = hv[c - 100];
+            else if (c >= 200 && c < 206) f->resp = rv[c - 200];
+            else if (c >= 300 && c < 306) f->maxSpd = mv[c - 300];
+            else if (c >= 400 && c < 406) g_fcfg.delay = dv[c - 400];
+            else break;
+            changed();
+            break;
+        }
         case H_FSTEP: if (val >= 0) fanStep(val / 2, val % 2); break;
         case H_FCOPY: {
             static wchar_t dg[24576];
@@ -4526,6 +4583,12 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case H_BRIGHT: g_dragSlider = 1; SetCapture(hwnd); setSlider(1, x); break;
         case H_PROFILE: profileMenu(hwnd); break;
         case H_COPY: copySetup(hwnd); break;
+        case H_SENSORDD: {
+            static const wchar_t *it[2] = { L"Liquid (coolant)", L"CPU" };
+            val = popupPick(hwnd, it, 2, p->sensor);
+            if (val < 0) break;
+        }
+        /* fall through */
         case H_SENSOR: if (val >= 0 && p->sensor != val) {
                 /* move the points into the new sensor's range, keeping their shape */
                 int ol = LK_RANGE[p->sensor][0], oh = LK_RANGE[p->sensor][1];
@@ -4554,6 +4617,12 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             dragPoint(best, t2x(c->x[best]), y);
             break;
         }
+        case H_PUMPDD: {
+            static const wchar_t *it[4] = { L"Quiet", L"Balanced", L"Extreme", L"Curve (follows the pump curve)" };
+            val = popupPick(hwnd, it, 4, p->pumpMode >= 1 && p->pumpMode <= 3 ? p->pumpMode - 1 : 3);
+            if (val < 0) break;
+        }
+        /* fall through */
         case H_PUMPMODE: if (val >= 0) {
                 int m = val == 3 ? PUMP_CURVE : val + 1;
                 if (p->pumpMode != m) { p->pumpMode = (unsigned char)m; changed(); }
