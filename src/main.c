@@ -1151,8 +1151,17 @@ static void paintHeader(void)
     case LK_OK: {
         int fans = 0;
         for (int i = 0; i < g_st.ndev; i++) if (!g_st.dev[i].isPump && g_st.dev[i].hasSpeed) fans++;
-        StringCchPrintfW(sub, ARRAYSIZE(sub), L"%ls%ls%d fan%ls \x00B7 hub firmware %ls", g_st.aioName[0] ? g_st.aioName : L"",
-                  g_st.aioName[0] ? L" \x00B7 " : L"", fans, fans == 1 ? L"" : L"s", g_st.fw);
+        wchar_t fw[64];
+        if (fans) swprintf(fw, 64, L"%d fan%ls on the hub", fans, fans == 1 ? L"" : L"s");
+        else if (g_cpuFansUi) {                          /* the radiator fans are on the board: what the board reads */
+            const FanView *fv = fanView();
+            int r = fv->nch > 1 ? fv->ch[1].rpm : -1;
+            wchar_t rv[20];
+            if (r >= 0) { fmtRpm(r, rv); swprintf(fw, 64, L"radiator fans on CPU_FAN, %ls", rv); }
+            else lstrcpyW(fw, L"radiator fans on CPU_FAN");
+        } else lstrcpyW(fw, L"no fans on the hub");
+        StringCchPrintfW(sub, ARRAYSIZE(sub), L"%ls%ls%ls \x00B7 hub firmware %ls", g_st.aioName[0] ? g_st.aioName : L"",
+                  g_st.aioName[0] ? L" \x00B7 " : L"", fw, g_st.fw);
         break;
     }
     case LK_ICUE: lstrcpyW(sub, L"Paused \x2014 iCUE is running"); break;
