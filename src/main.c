@@ -1058,28 +1058,30 @@ static void gauge(float cx, float cy, float r, float pw, int pct, ARGB c)
     GdipCreatePen1(T.track, pw * S, UnitPixel, &pen);
     GdipSetPenStartCap(pen, LineCapRound);
     GdipSetPenEndCap(pen, LineCapRound);
-    GdipDrawArc(G, pen, (cx - r) * S, (cy - r) * S, 2 * r * S, 2 * r * S, 135, 270);
+    GdipDrawEllipse(G, pen, (cx - r) * S, (cy - r) * S, 2 * r * S, 2 * r * S);   /* a full ring, as circle-progress */
     GdipDeletePen(pen);
     if (pct <= 0) return;
     if (pct > 100) pct = 100;
-    float sweep = 270.0f * pct / 100;
+    float sweep = 360.0f * pct / 100;
+    if (c == C_ACCENT())                                 /* by how hard it runs: green, amber from 70%, red from 90% */
+        c = ARGBC(pct < 70 ? 0x10B981 : pct < 90 ? 0xF59E0B : 0xEF4444);
     if (0) {                                             /* (the 2.9.67 neon arc, unused) */
         GpLineGradient *b = neonBrush(cx - r, cy - r, 2 * r, 0x30, 0x30);
         GdipCreatePen2((GpBrush *)b, pw * 2.6f * S, UnitPixel, &pen);
         GdipSetPenStartCap(pen, LineCapRound); GdipSetPenEndCap(pen, LineCapRound);
-        GdipDrawArc(G, pen, (cx - r) * S, (cy - r) * S, 2 * r * S, 2 * r * S, 135, sweep);
+        GdipDrawArc(G, pen, (cx - r) * S, (cy - r) * S, 2 * r * S, 2 * r * S, -90, sweep);
         GdipDeletePen(pen); GdipDeleteBrush((GpBrush *)b);
         b = neonBrush(cx - r, cy - r, 2 * r, 0xFF, 0xFF);
         GdipCreatePen2((GpBrush *)b, pw * S, UnitPixel, &pen);
         GdipSetPenStartCap(pen, LineCapRound); GdipSetPenEndCap(pen, LineCapRound);
-        GdipDrawArc(G, pen, (cx - r) * S, (cy - r) * S, 2 * r * S, 2 * r * S, 135, sweep);
+        GdipDrawArc(G, pen, (cx - r) * S, (cy - r) * S, 2 * r * S, 2 * r * S, -90, sweep);
         GdipDeletePen(pen); GdipDeleteBrush((GpBrush *)b);
         return;
     }
     GdipCreatePen1(c, pw * S, UnitPixel, &pen);
     GdipSetPenStartCap(pen, LineCapRound);
     GdipSetPenEndCap(pen, LineCapRound);
-    GdipDrawArc(G, pen, (cx - r) * S, (cy - r) * S, 2 * r * S, 2 * r * S, 135, sweep);
+    GdipDrawArc(G, pen, (cx - r) * S, (cy - r) * S, 2 * r * S, 2 * r * S, -90, sweep);
     GdipDeletePen(pen);
 }
 
@@ -2240,7 +2242,7 @@ static void fanCard(float x, float y, float w, const wchar_t *name, const wchar_
         }
     } else {
         if (pct >= 0) wsprintfW(pv, L"%d%%", pct); else lstrcpyW(pv, L"\x2013");
-        gauge(x + 30, y + 59, 14, 4, pct, dim ? T.faint : manual ? C_AMBER : C_ACCENT());   /* how fast, at a glance */
+        gauge(x + 30, y + 59, 14, 3.5f, pct, dim ? T.faint : C_ACCENT());   /* how fast, at a glance (coloured by level) */
         text(pv, x + 52, y + 44, w - 66, 30, 20, 2, dim ? T.faint : T.text, 0);
         int typable = slider >= 0 && tgt >= 0 && tgt <= FAN_NT;
         if (typable && g_rpmTgt[tgt] > 0) {                 /* the target, then what they run at */

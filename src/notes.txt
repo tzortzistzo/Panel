@@ -296,3 +296,4 @@ v2.9.68: the dark theme is black and grey: near-black page with a faint white li
   off-white accent (switches light with a dark knob, gauges white to grey), no colour.
 v2.9.69: back to the 2.9.64 look (grey dark theme, blue accent, no colour light, the earlier shapes), keeping the Settings page
   and the fan gauges. "Check for updates" is always in the footer again. A proper gear icon for Settings.
+v2.9.70: fan gauges as circle-progress: a full ring from the top, green below 70%, amber to 90%, red above.
