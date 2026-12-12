@@ -53,19 +53,19 @@ static const Theme LIGHT = { 0,
 /* dark (2.9.65): a deep blue-grey page with soft colour light behind (paintMesh), glass cards (white at a few
  * percent, so the light shows through), cool off-white text and a light blue accent */
 static const Theme DARK = { 1,
-    ARGBC(0x080B14), 0x10FFFFFF, 0x17FFFFFF, ARGBC(0xE8EEF1), ARGBC(0xA7B3BB), ARGBC(0x6F7C85),
-    0x17FFFFFF, ARGBC(0xE8EEF1), ARGBC(0x0F171C), 0x26FFFFFF, 0x24FFFFFF, 0x12FFFFFF, ARGBC(0xE8EEF1),
-    RGB(0x08, 0x0B, 0x14), RGB(0x15, 0x19, 0x24), RGB(0xE8, 0xEE, 0xF1), RGB(0xA7, 0xB3, 0xBB), RGB(0x24, 0x2D, 0x33),
-    RGB(0x1E, 0x27, 0x2D) };
+    ARGBC(0x0B0B0B), 0x0CFFFFFF, 0x16FFFFFF, ARGBC(0xEDEDEB), ARGBC(0xA9A9A5), ARGBC(0x6A6A67),
+    0x16FFFFFF, ARGBC(0xEDEDEB), ARGBC(0x111111), 0x24FFFFFF, 0x22FFFFFF, 0x10FFFFFF, ARGBC(0xEDEDEB),
+    RGB(0x0B, 0x0B, 0x0B), RGB(0x17, 0x17, 0x17), RGB(0xED, 0xED, 0xEB), RGB(0xA9, 0xA9, 0xA5), RGB(0x26, 0x26, 0x26),
+    RGB(0x20, 0x20, 0x20) };
 
 static Theme T;
 #define KNOB_C() (T.dark ? ARGBC(0xFFFFFF) : T.knob)   /* switch and slider knobs: cream, not white, in the light theme */
 #define C_AMBER ARGBC(0xFF9F0A)
 #define C_RED   ARGBC(0xFF3B30)
 #define ACCENT_LIGHT 0x2563EB      /* a deeper blue on cream */
-#define ACCENT_DARK  0x22D3EE      /* neon cyan (2.9.67); its partner is NEON_2 */
-#define NEON_2       0xA78BFA      /* violet: the other end of the dark theme's gradients */
-#define GROUP_SOLID() (T.dark ? ARGBC(0x131722) : T.group)   /* where the card colour must cover what is under it */
+#define ACCENT_DARK  0xEDEDEB      /* black and grey (2.9.68): the accent is an off-white */
+#define NEON_2       0x8E8E8A      /* the other end of the dark theme's rims: a mid grey */
+#define GROUP_SOLID() (T.dark ? ARGBC(0x161616) : T.group)   /* where the card colour must cover what is under it */
 static ARGB  C_ACCENT(void) { return ARGBC(T.dark ? ACCENT_DARK : ACCENT_LIGHT); }
 static unsigned accentRgb(void) { return T.dark ? ACCENT_DARK : ACCENT_LIGHT; }
 
@@ -1010,11 +1010,11 @@ static void segW(int id, float right, float cy, const float *sw, const wchar_t *
 static void toggle(int id, float right, float cy, int on)
 {
     float w = 42, h = 25, x = right - w, y = cy - h / 2;
-    if (on && T.dark) { glowRR(x, y, w, h, h / 2, ACCENT_DARK); fillRRNeon(x, y, w, h, h / 2, 0xFF); }
+    if (on && T.dark) fillRRNeon(x, y, w, h, h / 2, 0xFF);
     else fillRR(x, y, w, h, h / 2, on ? C_ACCENT() : (g_hot == id ? T.hover : T.track));
     float kx = on ? x + w - h / 2 : x + h / 2;
     circle(kx, cy + 0.6f, h / 2 - 2.2f, 0x22000000);
-    circle(kx, cy, h / 2 - 2.5f, KNOB_C());
+    circle(kx, cy, h / 2 - 2.5f, on && T.dark ? ARGBC(0x111111) : KNOB_C());   /* black and grey: a dark knob on the light pill */
     zone(id, x - 4, y - 4, w + 8, h + 8, 0, 0);
 }
 
@@ -1922,7 +1922,7 @@ static void tcCheck(float x, float y, float pw, ARGB c)
 static void tcIcon(float cx, float cy, int st)
 {
     switch (st) {
-    case TS_OK: circle(cx, cy, 9, C_ACCENT()); tcCheck(cx - 4.5f, cy - 3.3f, 1.8f, KNOB_C()); break;
+    case TS_OK: circle(cx, cy, 9, C_ACCENT()); tcCheck(cx - 4.5f, cy - 3.3f, 1.8f, T.dark ? ARGBC(0x111111) : KNOB_C()); break;
     case TS_BAD:
         circle(cx, cy, 9, C_RED);
         line(cx - 3.3f, cy - 3.3f, cx + 3.3f, cy + 3.3f, 1.8f, KNOB_C());
@@ -3436,9 +3436,9 @@ static void setupG(HDC dc)
 static void paintMesh(int w, int h)
 {
     static const struct { float cx, cy, r; ARGB c; } spot[3] = {
-        { 0.10f, 0.05f, 0.60f, 0x3822D3EE },              /* cyan, top left */
-        { 0.95f, 0.40f, 0.55f, 0x408B5CF6 },              /* violet, right */
-        { 0.40f, 1.08f, 0.55f, 0x24EC4899 },              /* magenta, bottom */
+        { 0.10f, 0.05f, 0.60f, 0x0FFFFFFF },              /* a faint white light, top left */
+        { 0.95f, 0.40f, 0.55f, 0x09FFFFFF },              /* and right */
+        { 0.40f, 1.08f, 0.55f, 0x07FFFFFF },              /* and bottom */
     };
     for (int i = 0; i < 3; i++) {
         float r = spot[i].r * w, cx = spot[i].cx * w, cy = spot[i].cy * h;
