@@ -322,3 +322,6 @@ v2.9.75
 
 v2.9.76
 - Black: the navigation names keep a gap from the divider (GAME OVERLAY touched it); icons and names moved left a little. The curve caption above the graph is a small spaced label, clear of the 100% line.
+
+v2.9.77
+- Black: one corner radius everywhere: 6 for every button, switch row, dropdown and tile, 10 for the cards (Save as my setup and Apply were round, the rest square). The selected item in a switch row is an inset rounded cell. Edit curve / Revert / Done are as tall as Graph / Table and on the same line; Revert outlined like the others.

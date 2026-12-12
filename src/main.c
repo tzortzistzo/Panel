@@ -222,7 +222,7 @@ static GpPath *rrPath(float x, float y, float w, float h, float r)
 
 static void fillRR(float x, float y, float w, float h, float r, ARGB c)
 {
-    if (T.sx && r < h / 2 - 0.01f && r < w / 2 - 0.01f && r > 2) r = r >= 10 ? 8 : 2;   /* Black: cards 8, controls 2 */
+    if (T.sx && r > 0 && r < h / 2 - 0.01f && r < w / 2 - 0.01f) r = r >= 12 ? 10 : 6;   /* Black: one corner for every card (10) and every control (6) */
     GpPath *p = rrPath(x, y, w, h, r);
     GpSolidFill *b = brush(c);
     GdipFillPath(G, (GpBrush *)b, p);
@@ -298,7 +298,7 @@ static ARGB alpha(ARGB c, unsigned a) { return (c & 0x00FFFFFFu) | (a << 24); }
 
 static void strokeRR(float x, float y, float w, float h, float r, float pw, ARGB c)
 {
-    if (T.sx && r < h / 2 - 0.01f && r < w / 2 - 0.01f && r > 2) r = r >= 10 ? 8 : 2;   /* Black: cards 8, controls 2 */
+    if (T.sx && r > 0 && r < h / 2 - 0.01f && r < w / 2 - 0.01f) r = r >= 12 ? 10 : 6;   /* Black: one corner for every card (10) and every control (6) */
     GpPath *p = rrPath(x, y, w, h, r);
     GpPen *pen = NULL;
     GdipCreatePen1(c, pw * S, UnitPixel, &pen);
@@ -1038,9 +1038,9 @@ static void seg(int id, float right, float cy, float sw, const wchar_t **lab, in
         for (int i = 0; i < n; i++) {
             float sx = x + i * sw;
             int en = (mask >> i) & 1;
-            if (i == active) fillRR(sx, y, sw, SEG_H, 0, T.text);
-            else if (i == hot && en) fillRR(sx, y, sw, SEG_H, 0, T.hover);
-            if (i) line(sx, y + 1, sx, y + SEG_H - 1, 1, T.line);
+            if (i == active) fillRR(sx + 2, y + 2, sw - 4, SEG_H - 4, 4, T.text);
+            else if (i == hot && en) fillRR(sx + 2, y + 2, sw - 4, SEG_H - 4, 4, T.hover);
+            if (i && i != active && i - 1 != active) line(sx, y + 7, sx, y + SEG_H - 7, 1, T.line);
             text(lab[i], sx, y, sw, SEG_H, 12.5f, i == active, i == active ? ARGBC(0) : en ? (i == hot ? T.text : T.sub) : T.faint, 1);
         }
         strokeRR(x + 0.5f, y + 0.5f, sw * n - 1, SEG_H - 1, 2, 1, SX_OUTLINE);
@@ -1073,9 +1073,9 @@ static void segW(int id, float right, float cy, const float *sw, const wchar_t *
     if (T.sx) {
         float sx = x;
         for (int i = 0; i < n; i++) {
-            if (i == active) fillRR(sx, y, sw[i], SEG_H, 0, T.text);
-            else if (i == hot) fillRR(sx, y, sw[i], SEG_H, 0, T.hover);
-            if (i) line(sx, y + 1, sx, y + SEG_H - 1, 1, T.line);
+            if (i == active) fillRR(sx + 2, y + 2, sw[i] - 4, SEG_H - 4, 4, T.text);
+            else if (i == hot) fillRR(sx + 2, y + 2, sw[i] - 4, SEG_H - 4, 4, T.hover);
+            if (i && i != active && i - 1 != active) line(sx, y + 7, sx, y + SEG_H - 7, 1, T.line);
             text(lab[i], sx, y, sw[i], SEG_H, 12.5f, i == active, i == active ? ARGBC(0) : i == hot ? T.text : T.sub, 1);
             zone(id, sx, y, sw[i], SEG_H, 0, i);
             sx += sw[i];
@@ -1615,18 +1615,26 @@ static void cvStop(void) { if (g_cvEdit) { g_cvEdit = 0; g_cvSnapPtr = NULL; syn
 static float cvButtons(float x, float y)
 {
     float R = x + COLW - 16, cy = y + 9;
+    float bh = 26;
+    if (T.sx) { cy = y + 22 - SEG_H / 2.0f; bh = SEG_H; }   /* Black: the same height and line as Graph / Table */
     if (g_cvEdit && g_cvSnapPtr != curCurve()) cvStop();          /* another curve was picked: editing ends */
     if (!g_cvEdit) {
-        button(H_CVEDIT, R - 96, cy, 96, 26, L"Edit curve");
+        button(H_CVEDIT, R - 96, cy, 96, bh, L"Edit curve");
         return 96 + 12;
     }
     int changedNow = memcmp(&g_cvSnap, g_cvSnapPtr, sizeof g_cvSnap) != 0;
-    if (T.sx) { fillRR(R - 66, cy, 66, 26, 2, T.text); caps(L"Done", R - 66, cy, 66, 26, 11, 2, 1.3f, T.bg, 1); }
-    else { segRaised(R - 66, cy, 66, 26); text(L"Done", R - 66, cy, 66, 26, 12.5f, 1, T.text, 1); }
-    zone(H_CVDONE, R - 66, cy, 66, 26, 0, 0);
-    fillRR(R - 66 - 8 - 72, cy, 72, 26, 8, g_hot == H_CVREVERT && changedNow ? T.hover : T.track);
-    text(L"Revert", R - 66 - 8 - 72, cy, 72, 26, 12.5f, 0, changedNow ? T.text : T.faint, 1);
-    if (changedNow) zone(H_CVREVERT, R - 66 - 8 - 72, cy, 72, 26, 0, 0);
+    if (T.sx) { fillRR(R - 66, cy, 66, bh, 2, T.text); caps(L"Done", R - 66, cy, 66, bh, 11, 2, 1.3f, T.bg, 1); }
+    else { segRaised(R - 66, cy, 66, bh); text(L"Done", R - 66, cy, 66, bh, 12.5f, 1, T.text, 1); }
+    zone(H_CVDONE, R - 66, cy, 66, bh, 0, 0);
+    if (T.sx) {                                          /* Black: outlined, like every other button */
+        if (g_hot == H_CVREVERT && changedNow) fillRR(R - 66 - 8 - 72, cy, 72, bh, 6, T.hover);
+        strokeRR(R - 66 - 8 - 72 + 0.5f, cy + 0.5f, 71, bh - 1, 6, 1, changedNow ? SX_OUTLINE : T.line);
+        caps(L"Revert", R - 66 - 8 - 72, cy, 72, bh, 11, 1, 1.3f, changedNow ? T.text : T.faint, 1);
+    } else {
+    fillRR(R - 66 - 8 - 72, cy, 72, bh, 8, g_hot == H_CVREVERT && changedNow ? T.hover : T.track);
+    text(L"Revert", R - 66 - 8 - 72, cy, 72, bh, 12.5f, 0, changedNow ? T.text : T.faint, 1);
+    }
+    if (changedNow) zone(H_CVREVERT, R - 66 - 8 - 72, cy, 72, bh, 0, 0);
     return 66 + 8 + 72 + 12;
 }
 
