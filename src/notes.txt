@@ -368,3 +368,7 @@ v2.9.89
 
 v2.9.90
 - Fan cards: Auto sits at the end of the manual slider (the slider is shorter while it shows), clear of the name, the Manual line and the ring.
+
+v2.9.91
+- Fans & Temps: the fans are full-width rows in one card (was two cards above, the GPU alone below): a bigger ring coloured by speed with the % inside, the name and "following → Coolant 34.1°" on the top line, the slider under it with the RPM at its end (click it to type a target), Auto at the top right when manual.
+- Names, once: Front Fans (radiator, CPU_FAN, also on AIO) and Top Fans (CHA_FAN); the fan models are no longer in the names.

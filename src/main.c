@@ -85,6 +85,7 @@ static unsigned accentRgb(void) { return T.dark ? ACCENT_DARK : ACCENT_LIGHT; }
 #define FXROW   156
 #define SEG_H   30
 #define DROW    50
+#define FROW_H  84                  /* a fan row on Fans & Temps (2.9.91) */
 
 /* curve area (right column) */
 #define GR_TOP  (G_Y + 3 * ROW)
@@ -2128,18 +2129,16 @@ static int fansSensorRows(const FanView *v)
 static int fansWarnLines(const FanView *v) { return (v->fanControlRunning ? 1 : 0) + (v->warn[0] ? 1 : 0); }
 static float fansSensTop(const FanView *v)
 {
-    int rows = (fansCards(v) + 1) / 2;
-    return G_Y + rows * (FC_H + FC_GAP) + fansWarnLines(v) * 18 + 14;
+    return G_Y + fansCards(v) * FROW_H + 8 + fansWarnLines(v) * 18 + 22;
 }
 
 /* reserved Fans height: enough cards and sensors that showing or hiding a row never resizes the window */
-#define FAN_RESERVE_CARDS 4
+#define FAN_RESERVE_CARDS 3
 #define FAN_RESERVE_WARN  2
 #define FAN_RESERVE_SENS  11        /* CPU, coolant, GPU x3, motherboard (+ optional), 4 NVMe */
 static float fansBottomReserved(void)
 {
-    int rows = (FAN_RESERVE_CARDS + 1) / 2;
-    float left = G_Y + rows * (FC_H + FC_GAP) + FAN_RESERVE_WARN * 18 + 14 + 28 + FAN_RESERVE_SENS * FS_ROW + 2 * FS_PAD;
+    float left = G_Y + FAN_RESERVE_CARDS * FROW_H + 8 + FAN_RESERVE_WARN * 18 + 22 + 28 + FAN_RESERVE_SENS * FS_ROW + 2 * FS_PAD;
     return left > FR_BOT ? left : FR_BOT;
 }
 
@@ -2215,9 +2214,97 @@ static void cpuFansCheck(void)
     redraw();
 }
 
+/* 2.9.91: the fans as full-width rows in one card (was a 2 + 1 grid): a coloured ring with the % inside, the name and
+ * "following -> what" on the top line, the manual slider under it with the RPM at its right end */
+static void fanRow(float x, float y, float w, const wchar_t *name, const wchar_t *tag, ARGB tagC, int pct, int rpm, int dim, int tgt,
+                   int slider, int manual, int titanLines)
+{
+    float R = x + w - 18, cy = y + FROW_H / 2.0f;
+    wchar_t ttb[64], pv[16], rv[48];
+    if (slider >= 0 && tgt >= 0 && tgt <= FAN_NT && g_rpmTgt[tgt] > 0) {   /* a typed RPM target says so */
+        if (g_rpmCmd[tgt] >= 100 && rpmNow(tgt) >= 0 && rpmNow(tgt) < g_rpmTgt[tgt] * 97 / 100) swprintf(ttb, 64, L"Max \x00B7 the fans top out below %d RPM", g_rpmTgt[tgt]);
+        else swprintf(ttb, 64, L"Manual \x00B7 target %d RPM", g_rpmTgt[tgt]);
+        tag = ttb; tagC = C_AMBER;
+    }
+    /* the ring (green, amber from 70%, red from 90%) with the % inside */
+    gauge(x + 46, cy, 27, 4, pct, dim ? T.faint : C_ACCENT());
+    if (pct >= 0) wsprintfW(pv, L"%d%%", pct); else lstrcpyW(pv, L"\x2013");
+    text(pv, x + 16, cy - 12, 60, 24, pct >= 100 ? 13 : 14.5f, 2, dim ? T.faint : T.text, 1);
+
+    float nx = x + 92, ty = y + 15, sy = y + FROW_H - 22;
+    /* the RPM, at the right end of the slider's line (click it to type a target) */
+    int typable = slider >= 0 && tgt >= 0 && tgt <= FAN_NT;
+    if (titanLines || tgt == FT_AIO) {
+        int tr[2] = { -1, -1 }, tp[2] = { -1, -1 };
+        int n = titanFans(tr, tp);
+        if (typable && g_rpmTgt[tgt] > 0 && tr[0] >= 0) wsprintfW(rv, L"%d / %d RPM", tr[0], g_rpmTgt[tgt]);
+        else if (n == 2) wsprintfW(rv, L"%d \x00B7 %d RPM", tr[0], tr[1]);
+        else if (tr[0] >= 0) fmtRpm(tr[0], rv);
+        else lstrcpyW(rv, L"\x2013 RPM");
+    } else if (typable && g_rpmTgt[tgt] > 0) {
+        if (rpm >= 0) wsprintfW(rv, L"%d / %d RPM", rpm, g_rpmTgt[tgt]); else wsprintfW(rv, L"\x2013 / %d RPM", g_rpmTgt[tgt]);
+    } else if (rpm >= 0) fmtRpm(rpm, rv); else lstrcpyW(rv, L"\x2013 RPM");
+    float rw = textW(rv, 13, 1) + 6;
+    if (rw < 76) rw = 76;
+    int hot = typable && g_hot == H_FRPM && g_hotSeg == tgt;
+    float ry = sy - 12;
+    if (!(typable && g_rpmEdit && g_rpmEditT == tgt))
+        text(rv, R - rw, ry, rw, 24, 13, 1, hot ? T.text : typable && g_rpmTgt[tgt] > 0 ? C_AMBER : dim ? T.faint : T.sub, 2);
+    if (typable) {
+        if (hot) fillRR(R - rw, ry + 21, rw, 1.5f, 0.75f, T.sub);
+        zone(H_FRPM, R - rw - 4, ry, rw + 8, 24, 0, tgt);
+        g_rpmBox[tgt][0] = R - rw - 4; g_rpmBox[tgt][1] = ry; g_rpmBox[tgt][2] = R; g_rpmBox[tgt][3] = ry + 24;
+    }
+    /* Auto (back to the curve) at the right of the top line when manual */
+    float right = R;
+    int ft = tgt >= 0 ? tgt : FT_CHASSIS;
+    if (slider >= 0 && manual) {
+        float aw = 50, ax = R - aw;
+        fillRR(ax, ty, aw, 24, 7, g_hot == H_FAUTO && g_hotSeg == ft ? T.hover : T.track);
+        text(L"Auto", ax, ty, aw, 24, 11.5f, 1, T.text, 1);
+        zone(H_FAUTO, ax, ty, aw, 24, 0, ft);
+        right = ax - 12;
+    }
+    /* the name, then "following -> what" (or the manual / other state) */
+    float nw = textW(name, 14, 1);
+    if (nw > right - nx) nw = right - nx;
+    text(name, nx, ty, nw + 2, 24, 14, 1, dim ? T.faint : T.text, 0);
+    float tx = nx + nw + 16;
+    if (tag && tag[0] && tx + 40 < right) {
+        if (!wcsncmp(tag, L"Following ", 10)) {
+            float fw2 = textW(L"following", 12, 0);
+            text(L"following", tx, ty + 1, fw2 + 2, 24, 12, 0, T.sub, 0);
+            float ax = tx + fw2 + 8, ay = ty + 13;
+            line(ax, ay, ax + 12, ay, 1.4f, T.sub);
+            line(ax + 8, ay - 3.5f, ax + 12, ay, 1.4f, T.sub);
+            line(ax + 8, ay + 3.5f, ax + 12, ay, 1.4f, T.sub);
+            text(tag + 10, ax + 20, ty + 1, right - ax - 20, 24, 12, 1, tagC, 0);
+        } else text(tag, tx, ty + 1, right - tx, 24, 12, 0, tagC, 0);
+    }
+    /* the slider (or a bar when Panel doesn't control it) */
+    float sx0 = nx + 9, sx1 = R - rw - 18;
+    if (titanLines) {
+    } else if (slider < 0) {
+        fillRR(sx0, sy - 2, sx1 - sx0, 4, 2, T.track);
+        if (pct > 0) fillRR(sx0, sy - 2, (sx1 - sx0) * (pct > 100 ? 100 : pct) / 100.0f, 4, 2, dim ? T.faint : C_ACCENT());
+    } else {
+        float kx = sx0 + (sx1 - sx0) * (slider > 100 ? 100 : slider) / 100.0f;
+        fillRR(sx0, sy - 2.5f, sx1 - sx0, 5, 2.5f, T.track);
+        fillRR(sx0, sy - 2.5f, kx - sx0, 5, 2.5f, manual ? C_AMBER : C_ACCENT());
+        circle(kx, sy + 0.6f, 9.5f, 0x26000000);
+        circle(kx, sy, 9, KNOB_C());
+        if (!T.dark) ring(kx, sy, 9, 1, T.line);
+        zone(H_FSLIDER, sx0 - 12, sy - 12, sx1 - sx0 + 24, 24, 0, ft);
+        g_fsx0[ft] = sx0; g_fsx1[ft] = sx1;
+    }
+}
+
 static void fanCard(float x, float y, float w, const wchar_t *name, const wchar_t *tag, ARGB tagC, int pct, int rpm, int dim, int tgt, int en,
                     int slider, int manual, int titanLines)
 {
+    (void)en;
+    fanRow(x, y, w, name, tag, tagC, pct, rpm, dim, tgt, slider, manual, titanLines);
+    return;
     fillRR(x, y, w, FC_H, 12, T.group);
     wchar_t ttb[48];
     if (slider >= 0 && tgt >= 0 && tgt <= FAN_NT && g_rpmTgt[tgt] > 0) {   /* a typed RPM target says so */
@@ -2409,7 +2496,8 @@ static void paintFans(void)
 
     /* controls */
     sectionTitle(L"Controls", x, SEC_Y);
-    float cw = (COLW - FC_GAP) / 2.0f;
+    float cw = COLW;
+    group(x, G_Y, fansCards(v) * FROW_H);            /* one card, a row per fan */
     int k = 0;
     wchar_t tb[48];
     ARGB tc;
@@ -2422,7 +2510,8 @@ static void paintFans(void)
             int i = ord[oi];
             const FanCh *c = &v->ch[i];
             if (!c->shown) continue;
-            float cx = x + (k % 2) * (cw + FC_GAP), cy = G_Y + (k / 2) * (FC_H + FC_GAP);
+            float cx = x, cy = G_Y + k * FROW_H;
+            if (k) sep(x, cy);
             int pct = c->pwm >= 0 ? (c->pwm * 100 + 127) / 255 : -1;
             int ft = i == 1 ? FT_CPU : FT_CHASSIS;
             int ctl = (i == 0 || i == 1) && v->canCtl[ft];
@@ -2447,13 +2536,13 @@ static void paintFans(void)
         }
     } else if (v->ok) {
         float cx = x, cy = G_Y;
-        fillRR(cx, cy, cw, FC_H, 12, T.group);
         text(L"Motherboard fans", cx + 14, cy + 9, cw - 28, 20, 12.5f, 1, T.text, 0);
         textWrap(sioHint(v->sio), cx + 14, cy + 32, cw - 28, FC_H - 40, 11, C_AMBER);
         k++;
     }
     {
-        float cx = x + (k % 2) * (cw + FC_GAP), cy = G_Y + (k / 2) * (FC_H + FC_GAP);
+        float cx = x, cy = G_Y + k * FROW_H;
+        if (k) sep(x, cy);
         int ctl = v->canCtl[FT_GPU];
         const wchar_t *tag = ctl ? ctlTag(v, FT_GPU, &tc, tb) : L"Driver";
         if (!ctl) tc = T.faint;
@@ -2473,7 +2562,7 @@ static void paintFans(void)
         fanCard(cx, cy, cw, L"GPU Fan", tag, tc, v->gPct, v->gRpm, !v->gpuOk || v->gRpm <= 0, ctl ? FT_GPU : -1, g_fcfg.en[FT_GPU], sl, man, 0);
         k++;
     }
-    float wy = G_Y + ((k + 1) / 2) * (FC_H + FC_GAP);
+    float wy = G_Y + k * FROW_H + 8;
     if (v->fanControlRunning) { text(L"Fan Control is running \x2014 close it to let Panel control the fans", x + 4, wy, COLW, 18, 11, 0, C_AMBER, 0); wy += 18; }
     if (v->warn[0]) { text(v->warn, x + 4, wy, COLW, 18, 11, 0, C_AMBER, 0); wy += 18; }
 
@@ -5467,6 +5556,15 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
     regStr(L"RadName", g_radName, 48, NULL);
     g_radCount = (int)regGet(L"RadCount", 1);
     if (g_radCount < 1 || g_radCount > 3) g_radCount = 1;
+    if (!regGet(L"FanNames2", 0)) {                      /* 2.9.91, once: plain names (the user's wish) */
+        lstrcpyW(g_fcfg.c[FT_CHASSIS].name, L"Top Fans");
+        lstrcpyW(g_fcfg.c[FT_CPU].name, L"Front Fans");
+        lstrcpyW(g_radName, L"Front Fans"); g_radCount = 1;
+        regStr(L"RadName", NULL, 0, g_radName); regSet(L"RadCount", 1);
+        saveFanCfg();
+        regSet(L"FanNames2", 1);
+        regSet(L"NoctuaNames1", 1);
+    }
     if (!regGet(L"NoctuaNames1", 0)) {                   /* 2.9.85, once: the user's fans by name (2x NF-A14x25 G2 front on the
                                                           * radiator, CPU_FAN; 2x NF-A12x25 G2 top, CHA_FAN). Renamable as before. */
         lstrcpyW(g_radName, L"Noctua NF-A14x25 G2"); g_radCount = 2;
