@@ -6050,6 +6050,20 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
     g_inst = hInst;
     loadFonts();                                       /* before any font is created */
     g_msgShow = RegisterWindowMessageW(L"Panel_Show");
+    {   /* 2.9.105: a copy outside Program Files (an old download, a desktop copy) only starts the installed Panel: an
+         * older copy that ran on 13 Dec reset the fan settings. The installed one is the one the updates keep current. */
+        wchar_t self[MAX_PATH], inst[MAX_PATH];
+        updTarget(inst);
+        if (GetModuleFileNameW(NULL, self, MAX_PATH) && lstrcmpiW(self, inst) && GetFileAttributesW(inst) != INVALID_FILE_ATTRIBUTES) {
+            wchar_t cl[MAX_PATH + 300];
+            swprintf(cl, MAX_PATH + 300, L"\"%ls\" %ls", inst, cmd ? cmd : L"");
+            STARTUPINFOW si;
+            PROCESS_INFORMATION pi;
+            memset(&si, 0, sizeof si);
+            si.cb = sizeof si;
+            if (CreateProcessW(inst, cl, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); return 0; }
+        }
+    }
     int updated = cmd && wcsstr(cmd, L"--updated") != NULL;
     int afterCrash = cmd && wcsstr(cmd, L"--aftercrash") != NULL;
     int healed = cmd && wcsstr(cmd, L"--healed") != NULL;

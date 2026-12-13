@@ -422,3 +422,6 @@ v2.9.103
 v2.9.104
 - Fans: "following" shows the live temperature (as in the header); the curve keeps working on the held value (hysteresis), shown under the graph.
 - Once: the names (Front Fans, Top Fans) and the top fans' curve (40/34 55/42 65/52 72/62 80/80 86/100) are put back after the old Panel 2.9.7 reset them.
+
+v2.9.105
+- A Panel.exe outside C:\Program Files\Panel (a desktop or download copy) now only starts the installed Panel, so an old copy can never run its own older code again.
