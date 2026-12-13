@@ -29,6 +29,8 @@ static int g_stale;                 /* ADL disagreed with ADLX: open a new ADLX 
 static DWORD g_lastInit;
 static int g_reinits, g_staleAfterReinit;
 static wchar_t g_writeDiag[200];
+static int tuneReadLocked(GpuTune *t);
+static int g_fmaxWrote = -99999, g_fmaxBack = -99999;   /* the last Max core clock written through ADLX, and read back at once */
 static int g_writes, g_writeFails;
 static AdlOd8 g_od;                 /* the last ADL reading, for Copy diagnostics */
 static int g_odHave;
@@ -167,6 +169,21 @@ void gpuTuneDiag(wchar_t *out, int cap)
     else if (used & GPU_POWER) dcat(out, cap, L"Shown value uses: ADLX for voltage, ADL for power (ADLX was stale)");
     else if (adlOk) dcat(out, cap, L"Shown value uses: ADLX (agreed with ADL)");
     else dcat(out, cap, L"Shown value uses: ADLX (no ADL cross-check)");
+    {   /* 2.9.112: the clocks too (a Max core clock past -400 did not stay on a 9070 XT) */
+        static GpuTune ct;
+        AcquireSRWLockExclusive(&g_lock);
+        int okc = tuneReadLocked(&ct);
+        int fw = g_fmaxWrote, fb = g_fmaxBack;
+        ReleaseSRWLockExclusive(&g_lock);
+        if (okc) {
+            dcat(out, cap, L"ADLX: max core clock %d (has %d, range %d to %d, default %d), min core clock %d (has %d, range %d to %d, default %d)",
+                 ct.val[GK_FMAX], ct.has[GK_FMAX], ct.min[GK_FMAX], ct.max[GK_FMAX], ct.def[GK_FMAX],
+                 ct.val[GK_FMIN], ct.has[GK_FMIN], ct.min[GK_FMIN], ct.max[GK_FMIN], ct.def[GK_FMIN]);
+            dcat(out, cap, L"ADLX: VRAM %d (range %d to %d), TDC %d (range %d to %d)", ct.val[GK_VRAM], ct.min[GK_VRAM], ct.max[GK_VRAM],
+                 ct.val[GK_TDC], ct.min[GK_TDC], ct.max[GK_TDC]);
+        }
+        if (fw != -99999) dcat(out, cap, L"Last max core clock write: %d, the same session read back %d", fw, fb);
+    }
     dcat(out, cap, L"ADLX session reopens: %d", re);
     dcat(out, cap, L"Times a fresh ADLX session was still stale: %d", stale);
     if (dev) dcat(out, cap, L"PCI device id: %04X", dev);
@@ -816,7 +833,12 @@ static int applyAdlx(const int *val, unsigned mask, int reset)
             /* max before min when raising, min before max when lowering, so min <= max holds in between */
             int raise = ok[GK_FMAX] < 0 && want[GK_FMAX] > t.val[GK_FMAX];
             if (ok[GK_FMIN] < 0 && !raise) ok[GK_FMIN] = ADLX_SUCCEEDED(m2->pVtbl->SetGPUMinFrequency(m2, want[GK_FMIN]));
-            if (ok[GK_FMAX] < 0) ok[GK_FMAX] = ADLX_SUCCEEDED(m2->pVtbl->SetGPUMaxFrequency(m2, want[GK_FMAX]));
+            if (ok[GK_FMAX] < 0) {
+                ok[GK_FMAX] = ADLX_SUCCEEDED(m2->pVtbl->SetGPUMaxFrequency(m2, want[GK_FMAX]));
+                adlx_int rb = 0;                            /* 2.9.112: what the same session reads right after (diagnostics) */
+                g_fmaxWrote = want[GK_FMAX];
+                g_fmaxBack = ADLX_SUCCEEDED(m2->pVtbl->GetGPUMaxFrequency(m2, &rb)) ? rb : -99999;
+            }
             if (ok[GK_FMIN] < 0) ok[GK_FMIN] = ADLX_SUCCEEDED(m2->pVtbl->SetGPUMinFrequency(m2, want[GK_FMIN]));
             if (ok[GK_VOLT] < 0) ok[GK_VOLT] = ADLX_SUCCEEDED(m2->pVtbl->SetGPUVoltage(m2, want[GK_VOLT]));
             REL(m2);

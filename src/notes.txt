@@ -443,3 +443,6 @@ v2.9.110
 
 v2.9.111
 - GPU tuning: a value the driver takes through ADL and then puts back a moment later (Max core clock -500 went back to -400, while Adrenalin could set it) is now written through ADLX, the way Adrenalin does it.
+
+v2.9.112
+- GPU tab, Copy diagnostics: the core clock values and ranges as ADLX gives them, and what the last Max core clock write read back at once.
