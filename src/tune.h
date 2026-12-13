@@ -117,5 +117,6 @@ void gtSetProfile(const GtProfile *p);         /* saves it too */
 void gtApplyNow(void);                         /* the Apply button: also clears a crash prompt */
 void gtResetStock(void);                       /* every key back to the card's defaults; enforcement off */
 void gtResumed(void);
+void gtMarkCrash(void);                           /* a crash: no auto-apply at the next start (as after an apply that crashed) */
 void gtSetVisible(int on);                     /* the GPU tab is on screen: refresh ADLX more often */
 void gtStop(void);                             /* clean exit: clear the "applying" marker */

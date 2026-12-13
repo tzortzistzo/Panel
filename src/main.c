@@ -5930,14 +5930,50 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-/* a crash or a console close: give the fans back to BIOS / driver first */
+/* a crash: say where in the log, the board fans to the BIOS (on a helper thread, at most 2 s: the crashing thread may hold
+ * a lock), no GPU auto-apply at the next start, then Panel starts again by itself and this one ends.
+ * Before 2.9.101 the handler waited on a lock the crashing thread held: Panel stayed open with the fans locked. */
 static LPTOP_LEVEL_EXCEPTION_FILTER g_prevFilter;
+static volatile LONG g_crashing;
+static DWORD WINAPI crashFans(LPVOID p) { (void)p; fanRestoreBoard(); return 0; }
 static LONG WINAPI fanCrash(EXCEPTION_POINTERS *e)
 {
-    fanRestoreAll(1);
-    return g_prevFilter ? g_prevFilter(e) : EXCEPTION_CONTINUE_SEARCH;
+    if (InterlockedExchange(&g_crashing, 1)) { Sleep(10000); TerminateProcess(GetCurrentProcess(), 1); }
+    HANDLE t = CreateThread(NULL, 0, crashFans, NULL, 0, NULL);
+    {
+        wchar_t mod[MAX_PATH] = L"?", line[400];
+        void *at = e && e->ExceptionRecord ? e->ExceptionRecord->ExceptionAddress : NULL;
+        DWORD code = e && e->ExceptionRecord ? e->ExceptionRecord->ExceptionCode : 0;
+        HMODULE hm = NULL;
+        ULONG_PTR off = 0;
+        if (at && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)at, &hm) && hm) {
+            GetModuleFileNameW(hm, mod, MAX_PATH);
+            off = (ULONG_PTR)at - (ULONG_PTR)hm;
+        }
+        const wchar_t *base = mod;
+        for (const wchar_t *q = mod; *q; q++) if (*q == L'\\') base = q + 1;
+        SYSTEMTIME st;
+        GetLocalTime(&st);
+        swprintf(line, 400, L"%04d-%02d-%02d %02d:%02d:%02d  ERROR  Panel crashed: %08lX in %ls+0x%llX (thread %lu); restarting",
+                 st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, (unsigned long)code, base, (unsigned long long)off,
+                 (unsigned long)GetCurrentThreadId());
+        logFile(line);
+    }
+    gtMarkCrash();
+    if (t) { WaitForSingleObject(t, 2000); CloseHandle(t); }
+    wchar_t self[MAX_PATH], cl[MAX_PATH + 40];
+    if (GetModuleFileNameW(NULL, self, MAX_PATH)) {
+        swprintf(cl, MAX_PATH + 40, L"\"%ls\" --tray --aftercrash", self);
+        STARTUPINFOW si;
+        PROCESS_INFORMATION pi;
+        memset(&si, 0, sizeof si);
+        si.cb = sizeof si;
+        if (CreateProcessW(self, cl, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
+    }
+    TerminateProcess(GetCurrentProcess(), 1);
+    return EXCEPTION_EXECUTE_HANDLER;
 }
-static BOOL WINAPI fanCtrl(DWORD type) { (void)type; fanRestoreAll(1); return FALSE; }
+static BOOL WINAPI fanCtrl(DWORD type) { (void)type; fanRestoreBoard(); return FALSE; }
 
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
 {
@@ -5946,8 +5982,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
     loadFonts();                                       /* before any font is created */
     g_msgShow = RegisterWindowMessageW(L"Panel_Show");
     int updated = cmd && wcsstr(cmd, L"--updated") != NULL;
+    int afterCrash = cmd && wcsstr(cmd, L"--aftercrash") != NULL;
     HANDLE mtx = CreateMutexW(NULL, TRUE, L"Local\\Panel_SingleInstance");
-    if (GetLastError() == ERROR_ALREADY_EXISTS && updated && mtx) {
+    if (GetLastError() == ERROR_ALREADY_EXISTS && (updated || afterCrash) && mtx) {
         DWORD w = WaitForSingleObject(mtx, 30000);       /* started by the old version: wait for it to exit */
         if (w == WAIT_OBJECT_0 || w == WAIT_ABANDONED) SetLastError(0);
     }
@@ -6028,6 +6065,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
     /* the status dot: red until the start delay (started with Windows) or a few seconds of readings have passed */
     g_checksAt = g_startAt + (ULONGLONG)(startDelay ? (g_fcfg.delay > 5 ? g_fcfg.delay : 5) : 5) * 1000;
     if (updated) logAdd(LG_INFO, L"Panel %ls started after an update", PANEL_VERSION);
+    else if (afterCrash) logAdd(LG_WARN, L"Panel %ls started again after a crash (GPU tuning: not applied by itself; Apply when ready)", PANEL_VERSION);
     else logAdd(LG_INFO, L"Panel %ls started%ls", PANEL_VERSION, startHidden ? L" with Windows" : L"");
     updStart(g_hwnd, WM_X_UPD);
     updSetLocked(regGet(L"UpdLocked", 0) != 0);

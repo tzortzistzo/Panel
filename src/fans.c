@@ -829,7 +829,21 @@ static void control(FanView *v, const GpuFanInfo *gi, ULONGLONG now)
     LeaveCriticalSection(&g_ctlCs);
 }
 
-/* exit, sleep, end of session, crash: back to BIOS / driver control now, on the calling thread */
+/* a crash (main.c): the board fans to the BIOS, nothing else. Never waits on g_ctlCs or the ADLX lock: the crashing
+ * thread may hold either (before 2.9.101 the crash handler waited on the ADLX lock its own thread held, and the fans
+ * stayed locked until Windows restarted). The GPU fans: the driver's own after a driver reset; else the next start puts them back. */
+void fanRestoreBoard(void)
+{
+    InterlockedExchange(&g_halt, 1);
+    for (int t = 0; t < FAN_NT; t++) {
+        Ctl *c = &g_c[t];
+        if (t == FT_GPU || !c->saved) continue;
+        int ch = chOf(t);
+        chWrite(ch, g_modeS[ch], g_cmdS[ch], 300);
+    }
+}
+
+/* exit, sleep, end of session: back to BIOS / driver control now, on the calling thread */
 static void initOnce(void);
 void fanRestoreAll(int halt)
 {

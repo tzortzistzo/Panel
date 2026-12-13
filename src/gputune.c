@@ -346,6 +346,7 @@ static void kick(volatile LONG *f) { if (!g_started) return; InterlockedExchange
 void gtApplyNow(void) { kick(&g_reqApply); }
 void gtResetStock(void) { kick(&g_reqReset); }
 void gtResumed(void) { kick(&g_reqResume); }
+void gtMarkCrash(void) { markerSet(1); }
 void gtSetVisible(int on) { InterlockedExchange(&g_visible, on ? 1 : 0); }
 
 void gtStop(void)

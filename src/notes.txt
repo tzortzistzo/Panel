@@ -408,3 +408,6 @@ v2.9.99
 v2.9.100
 - Fan settings: a backup copy is kept beside them; if an older Panel overwrites them, they come back from the copy.
 - GPU fan: the Quiet curve is put back once (an old Panel 2.9.7 that ran on 13 Dec had reset the fan settings to the defaults).
+
+v2.9.101
+- Crash handling: if Panel crashes (e.g. inside the AMD driver after a GPU driver reset), it no longer stays open with the fans locked. It writes where it crashed to the log, gives the front and top fans to the BIOS, does not apply the GPU tuning by itself at the next start, and starts again by itself.
