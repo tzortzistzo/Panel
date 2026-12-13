@@ -1221,7 +1221,7 @@ static int layoutHeight(void)
     if (gpu > bottom) bottom = gpu;
     if (fans > bottom) bottom = fans;
     if (tune > bottom) bottom = tune;
-    float tests = G_Y + 2 * ROW + 68 + 40 + 16 * 19 + 10;   /* the Tests page with two SSDs */
+    float tests = G_Y + 3 * ROW + 68 + 46 + 16 * 19 + 10;   /* the Tests page (three tests) with two SSDs */
     if (tests > bottom) bottom = tests;
     return (int)(bottom + 14 + 46);
 }
@@ -3395,11 +3395,12 @@ static int pctNow(int t);
 #ifndef C_GREEN
 #define C_GREEN ARGBC(0x10B981)
 #endif
-/* ------------------------------------------------------------------ Tests (2.9.98)
- * Two recordings to compare (Test 1 with the top fans as intake, Test 2 as exhaust): Start, then play. Every second
- * every reading goes to a CSV in %LOCALAPPDATA%\Panel\tests; it stops by itself 20 s after the game closes (or with
- * Stop, or after 4 h). The page shows, per reading, where it started and ended, and its average and highest while a
- * game ran (all of the test when no game ran), for both tests side by side with the difference. */
+/* ------------------------------------------------------------------ Tests (2.9.98; three slots since 2.9.106)
+ * Three recordings to compare, for any change worth judging (an undervolt, a fan curve, the fans' direction): Start, then
+ * play. Every second every reading goes to a CSV in %LOCALAPPDATA%\Panel\tests; it stops by itself 20 s after the game
+ * closes (or with Stop, or after 4 h). Each test keeps the GPU tuning and fan curve it ran with. The table shows, per
+ * reading and test: the average under load (GPU load 90%+ in a game), the last 4 minutes under load (the steady state,
+ * what to compare), and the highest; the best of the tests is green. */
 enum { RC_CPU, RC_LIQ, RC_GEDGE, RC_GHOT, RC_GMEM, RC_GUSE, RC_GPWR, RC_GCLK, RC_MB, RC_SSD0, RC_SSD1, RC_SSD2, RC_SSD3,
        RC_FRONT, RC_FRONTP, RC_TOP, RC_TOPP, RC_GFAN, RC_GFANP, RC_PUMP, RC_PUMPP, RC_FPS, RC_N };
 static const wchar_t *const kRcName[RC_N] = { L"CPU", L"Liquid", L"GPU", L"GPU hotspot", L"GPU memory", L"GPU load", L"GPU power",
@@ -3408,19 +3409,24 @@ static const wchar_t *const kRcName[RC_N] = { L"CPU", L"Liquid", L"GPU", L"GPU h
 enum { RU_TEMP, RU_PCT, RU_W, RU_MHZ, RU_RPM, RU_FPS };
 static const unsigned char kRcUnit[RC_N] = { RU_TEMP, RU_TEMP, RU_TEMP, RU_TEMP, RU_TEMP, RU_PCT, RU_W, RU_MHZ, RU_TEMP, RU_TEMP,
     RU_TEMP, RU_TEMP, RU_TEMP, RU_RPM, RU_PCT, RU_RPM, RU_PCT, RU_RPM, RU_PCT, RU_RPM, RU_PCT, RU_FPS };
+#define TEST_N 3
+#define STEADY_N 240                                      /* the last 4 minutes under load */
 typedef struct {
-    unsigned ver;                                         /* 1 */
+    unsigned ver;                                         /* 2 */
     int valid;
     SYSTEMTIME at;                                        /* when it started (local) */
-    int secs, gameSecs;
+    int secs, gameSecs, loadSecs;
     float first[RC_N], last[RC_N];                        /* the first and last reading of each value */
-    float sumG[RC_N], maxG[RC_N]; int cntG[RC_N];         /* while a game ran */
     float sumA[RC_N], maxA[RC_N]; int cntA[RC_N];         /* the whole test */
+    float sumG[RC_N], maxG[RC_N]; int cntG[RC_N];         /* while a game ran */
+    float sumL[RC_N], maxL[RC_N]; int cntL[RC_N];         /* under load: a game with the GPU at 90%+ */
+    float steady[RC_N];                                   /* the average of the last STEADY_N seconds under load */
     wchar_t ssd[4][32];
+    wchar_t setup[96];                                    /* the GPU tuning and GPU fan curve it ran with */
     wchar_t file[200];
 } TestRes;
-static TestRes g_tr[2];
-static struct { int on, which, gameSeen; ULONGLONG at, noGameAt; HANDLE f; TestRes r; } g_rec;
+static TestRes g_tr[TEST_N];
+static struct { int on, which, gameSeen; ULONGLONG at, noGameAt; HANDLE f; TestRes r; float ring[STEADY_N][RC_N]; int ringN, ringPos; } g_rec;
 
 static void recRead(float *v, int *game)
 {
@@ -3473,27 +3479,44 @@ static void recWrite(HANDLE f, const wchar_t *s)
     if (k > 1) WriteFile(f, b, (DWORD)(k - 1), &w, NULL);
 }
 
-static const wchar_t *recLabel(int which) { return which ? L"Test 2 \x00B7 top fans exhaust" : L"Test 1 \x00B7 top fans intake"; }
+static const wchar_t *recLabel(int which) { static const wchar_t *const n[TEST_N] = { L"Test 1", L"Test 2", L"Test 3" }; return n[which]; }
+
+/* what the test ran with: the GPU tuning the card has now (the keys Panel sets) and the GPU fan curve */
+static void recSetup(wchar_t *o, int n)
+{
+    const GtView *gv = gtView();
+    o[0] = 0;
+    if (gv->ok && gv->cur.ok) {
+        const GpuTune *t = &gv->cur;
+        wchar_t p[40];
+        if (t->has[GK_VOLT]) { swprintf(p, 40, L"%+d mV", t->val[GK_VOLT]); lstrcatW(o, p); }
+        if (t->has[GK_FMAX]) { swprintf(p, 40, gtSigned(GK_FMAX) ? L" \x00B7 %+d MHz" : L" \x00B7 max %d MHz", t->val[GK_FMAX]); lstrcatW(o, p); }
+        if (t->has[GK_POWER]) { swprintf(p, 40, L" \x00B7 %+d%%", t->val[GK_POWER]); lstrcatW(o, p); }
+    }
+    if (o[0]) lstrcatW(o, L" \x00B7 ");
+    lstrcatW(o, g_gpuQuiet ? L"GPU fan Quiet" : L"GPU fan Normal");
+    (void)n;
+}
 
 static void recStart(int which)
 {
     memset(&g_rec, 0, sizeof g_rec);
     g_rec.on = 1; g_rec.which = which; g_rec.at = GetTickCount64();
     TestRes *r = &g_rec.r;
-    r->ver = 1;
+    r->ver = 2;
     GetLocalTime(&r->at);
-    for (int i = 0; i < RC_N; i++) { r->first[i] = r->last[i] = NAN; r->maxG[i] = r->maxA[i] = -1e9f; }
+    for (int i = 0; i < RC_N; i++) { r->first[i] = r->last[i] = r->steady[i] = NAN; r->maxA[i] = r->maxG[i] = r->maxL[i] = -1e9f; }
     const FanView *fv = fanView();
     for (int i = 0; i < 4; i++) lstrcpynW(r->ssd[i], i < fv->nssd ? fv->srcName[FSRC_SSD0 + i] : L"", 32);
+    recSetup(r->setup, 96);
     wchar_t nm[80];
-    swprintf(nm, 80, L"%04d-%02d-%02d_%02d-%02d_test%d-%ls.csv", r->at.wYear, r->at.wMonth, r->at.wDay, r->at.wHour, r->at.wMinute,
-             which + 1, which ? L"exhaust" : L"intake");
+    swprintf(nm, 80, L"%04d-%02d-%02d_%02d-%02d_test%d.csv", r->at.wYear, r->at.wMonth, r->at.wDay, r->at.wHour, r->at.wMinute, which + 1);
     recPath(r->file, 200, nm);
     g_rec.f = CreateFileW(r->file, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (g_rec.f != INVALID_HANDLE_VALUE) {
         wchar_t h[1024];
-        int l = swprintf(h, 1024, L"\xFEFF# %ls, started %04d-%02d-%02d %02d:%02d:%02d\r\nseconds,game", recLabel(which), r->at.wYear, r->at.wMonth, r->at.wDay,
-                         r->at.wHour, r->at.wMinute, r->at.wSecond);
+        int l = swprintf(h, 1024, L"\xFEFF# %ls (%ls), started %04d-%02d-%02d %02d:%02d:%02d\r\nseconds,game,load", recLabel(which), r->setup,
+                         r->at.wYear, r->at.wMonth, r->at.wDay, r->at.wHour, r->at.wMinute, r->at.wSecond);
         for (int i = 0; i < RC_N; i++) {
             const wchar_t *nm2 = i >= RC_SSD0 && i <= RC_SSD3 && r->ssd[i - RC_SSD0][0] ? r->ssd[i - RC_SSD0] : kRcName[i];
             l += swprintf(h + l, 1024 - l, L",%ls", nm2);
@@ -3501,7 +3524,7 @@ static void recStart(int which)
         swprintf(h + l, 1024 - l, L"\r\n");
         recWrite(g_rec.f, h);
     }
-    logAdd(LG_INFO, L"Test: %ls started \x00B7 %ls", recLabel(which), r->file);
+    logAdd(LG_INFO, L"Test: %ls started (%ls) \x00B7 %ls", recLabel(which), r->setup, r->file);
 }
 
 static void fmtRc(int i, float v, wchar_t *o, int n)
@@ -3520,20 +3543,39 @@ static void fmtRc(int i, float v, wchar_t *o, int n)
 static void testSave(int which)
 {
     HKEY k;
+    wchar_t nm[16];
+    swprintf(nm, 16, L"TestR%d", which + 1);
     if (RegCreateKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) != ERROR_SUCCESS) return;
-    RegSetValueExW(k, which ? L"Test2" : L"Test1", 0, REG_BINARY, (const BYTE *)&g_tr[which], sizeof g_tr[which]);
+    RegSetValueExW(k, nm, 0, REG_BINARY, (const BYTE *)&g_tr[which], sizeof g_tr[which]);
     RegCloseKey(k);
 }
 static void testLoad(void)
 {
     HKEY k;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, KEY_QUERY_VALUE, &k) != ERROR_SUCCESS) return;
-    for (int w = 0; w < 2; w++) {
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, &k) != ERROR_SUCCESS) return;
+    RegDeleteValueW(k, L"Test1");                         /* the two-slot results of 2.9.97-2.9.105 (another layout) */
+    RegDeleteValueW(k, L"Test2");
+    for (int w = 0; w < TEST_N; w++) {
+        wchar_t nm[16];
+        swprintf(nm, 16, L"TestR%d", w + 1);
         DWORD type, sz = sizeof g_tr[w];
-        if (RegQueryValueExW(k, w ? L"Test2" : L"Test1", NULL, &type, (BYTE *)&g_tr[w], &sz) != ERROR_SUCCESS || type != REG_BINARY ||
-            sz != sizeof g_tr[w] || g_tr[w].ver != 1) memset(&g_tr[w], 0, sizeof g_tr[w]);
+        if (RegQueryValueExW(k, nm, NULL, &type, (BYTE *)&g_tr[w], &sz) != ERROR_SUCCESS || type != REG_BINARY ||
+            sz != sizeof g_tr[w] || g_tr[w].ver != 2) memset(&g_tr[w], 0, sizeof g_tr[w]);
     }
     RegCloseKey(k);
+}
+
+/* which numbers a test is judged on: under load if it had a minute of it, else while the game ran, else all of it */
+static int testBasis(const TestRes *r) { return r->loadSecs >= 60 ? 2 : r->gameSecs >= 30 ? 1 : 0; }
+static float testAvg(const TestRes *r, int c)
+{
+    int b = testBasis(r), n = b == 2 ? r->cntL[c] : b == 1 ? r->cntG[c] : r->cntA[c];
+    return n ? (b == 2 ? r->sumL[c] : b == 1 ? r->sumG[c] : r->sumA[c]) / n : NAN;
+}
+static float testMax(const TestRes *r, int c)
+{
+    int b = testBasis(r), n = b == 2 ? r->cntL[c] : b == 1 ? r->cntG[c] : r->cntA[c];
+    return n ? (b == 2 ? r->maxL[c] : b == 1 ? r->maxG[c] : r->maxA[c]) : NAN;
 }
 
 static void recStop(const wchar_t *why)
@@ -3542,26 +3584,30 @@ static void recStop(const wchar_t *why)
     TestRes *r = &g_rec.r;
     r->valid = r->secs >= 10;
     int w = g_rec.which;
+    for (int i = 0; i < RC_N; i++) {                      /* the steady state: the last minutes under load */
+        float sum = 0; int n = 0;
+        for (int j = 0; j < g_rec.ringN; j++) if (!isnan(g_rec.ring[j][i])) { sum += g_rec.ring[j][i]; n++; }
+        r->steady[i] = n ? sum / n : NAN;
+    }
     if (g_rec.f != INVALID_HANDLE_VALUE && g_rec.f) {
         /* the summary at the end of the CSV too, for reading it anywhere */
         wchar_t s[512];
-        swprintf(s, 512, L"# %ls \x00B7 %d s, %d s with a game running \x00B7 %ls\r\n# reading,start,end,average,highest (%ls)\r\n",
-                 recLabel(w), r->secs, r->gameSecs, why, r->gameSecs >= 30 ? L"while the game ran" : L"whole test");
+        int b = testBasis(r);
+        swprintf(s, 512, L"# %ls (%ls) \x00B7 %d s, %d s with a game, %d s under load \x00B7 %ls\r\n# reading,start,end,average (%ls),last %d min under load,highest\r\n",
+                 recLabel(w), r->setup, r->secs, r->gameSecs, r->loadSecs, why, b == 2 ? L"under load" : b == 1 ? L"while the game ran" : L"whole test",
+                 g_rec.ringN / 60);
         recWrite(g_rec.f, s);
-        int g = r->gameSecs >= 30;
         for (int i = 0; i < RC_N; i++) {
-            int c = g ? r->cntG[i] : r->cntA[i];
-            if (!c) continue;
-            float avg = (g ? r->sumG[i] : r->sumA[i]) / c, mx = g ? r->maxG[i] : r->maxA[i];
+            if (!r->cntA[i]) continue;
             const wchar_t *nm = i >= RC_SSD0 && i <= RC_SSD3 && r->ssd[i - RC_SSD0][0] ? r->ssd[i - RC_SSD0] : kRcName[i];
-            swprintf(s, 512, L"# %ls,%.1f,%.1f,%.1f,%.1f\r\n", nm, r->first[i], r->last[i], avg, mx);
+            swprintf(s, 512, L"# %ls,%.1f,%.1f,%.1f,%.1f,%.1f\r\n", nm, r->first[i], r->last[i], testAvg(r, i), r->steady[i], testMax(r, i));
             recWrite(g_rec.f, s);
         }
         CloseHandle(g_rec.f);
     }
     g_rec.on = 0;
     if (r->valid) { g_tr[w] = *r; testSave(w); }
-    logAdd(LG_INFO, L"Test: %ls ended (%ls) \x00B7 %d min, %d min with a game", recLabel(w), why, r->secs / 60, r->gameSecs / 60);
+    logAdd(LG_INFO, L"Test: %ls ended (%ls) \x00B7 %d min, %d min under load", recLabel(w), why, r->secs / 60, r->loadSecs / 60);
 }
 
 /* every second (TIMER_STATUS) */
@@ -3573,18 +3619,26 @@ static void recTick(void)
     recRead(v, &game);
     TestRes *r = &g_rec.r;
     r->secs = (int)((GetTickCount64() - g_rec.at) / 1000);
+    int load = game && (isnan(v[RC_GUSE]) || v[RC_GUSE] >= 90.0f);
     if (game) { r->gameSecs++; g_rec.gameSeen = 1; g_rec.noGameAt = 0; }
     else if (g_rec.gameSeen && !g_rec.noGameAt) g_rec.noGameAt = GetTickCount64();
+    if (load) r->loadSecs++;
     for (int i = 0; i < RC_N; i++) {
         if (isnan(v[i])) continue;
         if (isnan(r->first[i])) r->first[i] = v[i];
         r->last[i] = v[i];
         r->sumA[i] += v[i]; r->cntA[i]++; if (v[i] > r->maxA[i]) r->maxA[i] = v[i];
         if (game) { r->sumG[i] += v[i]; r->cntG[i]++; if (v[i] > r->maxG[i]) r->maxG[i] = v[i]; }
+        if (load) { r->sumL[i] += v[i]; r->cntL[i]++; if (v[i] > r->maxL[i]) r->maxL[i] = v[i]; }
+    }
+    if (load) {
+        memcpy(g_rec.ring[g_rec.ringPos], v, sizeof v);
+        g_rec.ringPos = (g_rec.ringPos + 1) % STEADY_N;
+        if (g_rec.ringN < STEADY_N) g_rec.ringN++;
     }
     if (g_rec.f != INVALID_HANDLE_VALUE && g_rec.f) {
         wchar_t s[1024];
-        int l = swprintf(s, 1024, L"%d,%d", r->secs, game);
+        int l = swprintf(s, 1024, L"%d,%d,%d", r->secs, game, load);
         for (int i = 0; i < RC_N; i++) l += isnan(v[i]) ? swprintf(s + l, 1024 - l, L",") : swprintf(s + l, 1024 - l, L",%.1f", v[i]);
         swprintf(s + l, 1024 - l, L"\r\n");
         recWrite(g_rec.f, s);
@@ -3593,41 +3647,41 @@ static void recTick(void)
     else if (r->secs >= 4 * 3600) recStop(L"4 h reached");
 }
 
-/* the Tests page: two rows to run them, then a table of both */
+/* the Tests page: three rows to run them, then a table with a column group per test */
 static const unsigned char kRcRows[] = { RC_CPU, RC_LIQ, RC_GEDGE, RC_GHOT, RC_GMEM, RC_GUSE, RC_GPWR, RC_GCLK, RC_MB, RC_SSD0, RC_SSD1,
                                          RC_SSD2, RC_SSD3, RC_FRONT, RC_TOP, RC_GFAN, RC_PUMP, RC_FPS };
 static void paintTests(void)
 {
     float x = LCOL, W = WIN_W - LCOL - RMARG, R = x + W - 16;
     sectionTitle(L"Run", x, SEC_Y);
-    fillRR(x, G_Y, W, 2 * ROW, 12, T.group);
-    for (int w = 0; w < 2; w++) {
+    fillRR(x, G_Y, W, TEST_N * ROW, 12, T.group);
+    for (int w = 0; w < TEST_N; w++) {
         float y = G_Y + w * ROW;
         if (w) line(x + 16, y, x + W - 16, y, 1, T.line);
         int running = g_rec.on && g_rec.which == w;
-        wchar_t sb[160];
+        wchar_t sb[200];
         const TestRes *r = &g_tr[w];
         if (running) {
             const OsdView *ov = osdView();
-            swprintf(sb, 160, L"Recording \x00B7 %d:%02d \x00B7 %ls", g_rec.r.secs / 60, g_rec.r.secs % 60,
-                     ov->ok && ov->apps3d > 0 ? L"game running" : g_rec.gameSeen ? L"game closed, stopping in a few seconds" : L"waiting for a game");
+            swprintf(sb, 200, L"Recording %d:%02d \x00B7 %ls \x00B7 %ls", g_rec.r.secs / 60, g_rec.r.secs % 60,
+                     ov->ok && ov->apps3d > 0 ? L"game running" : g_rec.gameSeen ? L"game closed, stopping" : L"waiting for a game", g_rec.r.setup);
         } else if (r->valid)
-            swprintf(sb, 160, L"%02d/%02d %02d:%02d \x00B7 %d min, %d min in game", r->at.wDay, r->at.wMonth, r->at.wHour, r->at.wMinute,
-                     r->secs / 60, r->gameSecs / 60);
-        else lstrcpyW(sb, L"not run yet");
-        rowLabel(x, y, ROW, recLabel(w), sb, 520);
+            swprintf(sb, 200, L"%02d/%02d %02d:%02d \x00B7 %d min under load \x00B7 %ls", r->at.wDay, r->at.wMonth, r->at.wHour, r->at.wMinute,
+                     r->loadSecs / 60, r->setup);
+        else lstrcpyW(sb, L"empty");
+        rowLabel(x, y, ROW, recLabel(w), sb, 600);
         if (running) text(L"\x25CF", R - 120 - 22, y, 16, ROW, 12, 1, C_RED, 1);
         if (!g_rec.on || running) {
             button(H_REC, R - 120, y + (ROW - 30) / 2.0f, 120, 30, running ? L"Stop" : r->valid ? L"Run again" : L"Start");
             g_z[g_nz - 1].val = running ? 9 : w + 1;
         }
     }
-    textWrap(L"Press Start, then open the game and play. It records every second and stops by itself 20 s after the game "
-             L"closes. Averages and highs are taken while the game ran. Files: %LOCALAPPDATA%\\Panel\\tests",
-             x + 16, G_Y + 2 * ROW + 6, W - 32, 30, 11, T.sub);
+    textWrap(L"Start, then play for 15 minutes or more. It records every second and stops by itself 20 s after the game closes. "
+             L"Compare \"last 4 min\": the steady state under load. Green: the best of the tests. Files: %LOCALAPPDATA%\\Panel\\tests",
+             x + 16, G_Y + TEST_N * ROW + 6, W - 32, 30, 11, T.sub);
 
-    /* the table */
-    float ty = G_Y + 2 * ROW + 68;
+    /* the table: the readings, then a column group per test (avg under load, last 4 min under load, highest) */
+    float ty = G_Y + TEST_N * ROW + 68;
     sectionTitle(L"Results", x, ty - 30);
     int rows = 0;
     const FanView *fv = fanView();
@@ -3636,57 +3690,67 @@ static void paintTests(void)
         if (c >= RC_SSD0 && c <= RC_SSD3 && c - RC_SSD0 >= (fv->nssd > 0 ? fv->nssd : 2)) continue;
         rows++;
     }
-    float rh = 19, hh = 40, th = hh + rows * rh + 10;
+    float rh = 19, hh = 46, th = hh + rows * rh + 10;
     fillRR(x, ty, W, th, 12, T.group);
-    float c0 = x + 16, cw = (W - 32 - 150) / 9.0f, cx = c0 + 150;
-    static const wchar_t *sub[4] = { L"start", L"end", L"avg", L"high" };
-    for (int w = 0; w < 2; w++) {
-        float gx = cx + w * 4 * cw;
-        text(w ? L"Test 2 \x00B7 exhaust" : L"Test 1 \x00B7 intake", gx, ty + 4, 4 * cw, 18, 11.5f, 1, T.text, 1);
-        for (int k = 0; k < 4; k++) text(sub[k], gx + k * cw, ty + 20, cw, 16, 10.5f, 0, T.faint, 2);
+    float c0 = x + 16, nameW = 140, gap = 10, gw = (W - 32 - nameW - (TEST_N - 1) * gap) / TEST_N, cw = gw / 3.0f;
+    static const wchar_t *sub[3] = { L"avg", L"last 4 min", L"high" };
+    for (int w = 0; w < TEST_N; w++) {
+        float gx = c0 + nameW + w * (gw + gap);
+        fillRR(gx - 2, ty + 6, gw + 4, th - 12, 8, w == 1 ? alpha(T.text, 0x0C) : alpha(T.text, 0x06));   /* each test its own band */
+        const TestRes *r = &g_tr[w];
+        wchar_t hd[40];
+        if (r->valid) swprintf(hd, 40, L"%ls \x00B7 %02d/%02d %02d:%02d", recLabel(w), r->at.wDay, r->at.wMonth, r->at.wHour, r->at.wMinute);
+        else swprintf(hd, 40, L"%ls \x00B7 empty", recLabel(w));
+        text(hd, gx, ty + 8, gw, 18, 11.5f, 1, r->valid ? T.text : T.faint, 1);
+        for (int k = 0; k < 3; k++) text(sub[k], gx + k * cw, ty + 26, cw, 16, 10.5f, 0, k == 1 ? T.sub : T.faint, 2);
     }
-    text(L"\x0394 avg", cx + 8 * cw, ty + 4, cw, 18, 11.5f, 1, T.text, 2);
-    text(L"2 \x2212 1", cx + 8 * cw, ty + 20, cw, 16, 10.5f, 0, T.faint, 2);
     line(x + 16, ty + hh, x + W - 16, ty + hh, 1, T.line);
     float y = ty + hh + 4;
+    int nValid = 0;
+    for (int w = 0; w < TEST_N; w++) nValid += g_tr[w].valid;
     for (unsigned i = 0; i < sizeof kRcRows; i++) {
         int c = kRcRows[i];
         if (c >= RC_SSD0 && c <= RC_SSD3 && c - RC_SSD0 >= (fv->nssd > 0 ? fv->nssd : 2)) continue;
         const wchar_t *nm = kRcName[c];
         if (c >= RC_SSD0 && c <= RC_SSD3) {
-            const TestRes *rr = g_tr[0].valid ? &g_tr[0] : &g_tr[1];
-            if (rr->valid && rr->ssd[c - RC_SSD0][0]) nm = rr->ssd[c - RC_SSD0];
-            else if (c - RC_SSD0 < fv->nssd) nm = fv->srcName[FSRC_SSD0 + c - RC_SSD0];
+            nm = NULL;
+            for (int w = 0; w < TEST_N && !nm; w++) if (g_tr[w].valid && g_tr[w].ssd[c - RC_SSD0][0]) nm = g_tr[w].ssd[c - RC_SSD0];
+            if (!nm) nm = c - RC_SSD0 < fv->nssd ? fv->srcName[FSRC_SSD0 + c - RC_SSD0] : kRcName[c];
         }
         if (c == RC_FRONT || c == RC_TOP || c == RC_GFAN || c == RC_PUMP) {
             wchar_t nb[40];
             swprintf(nb, 40, L"%ls (rpm)", nm);
-            text(nb, c0, y, 150, rh, 12, 0, T.text, 0);
-        } else text(nm, c0, y, 150, rh, 12, 0, T.text, 0);
-        float avg[2] = { NAN, NAN };
-        for (int w = 0; w < 2; w++) {
+            text(nb, c0, y, nameW, rh, 12, 0, T.text, 0);
+        } else text(nm, c0, y, nameW, rh, 12, 0, T.text, 0);
+        /* the best "last 4 min" (else avg) of the tests: lowest temperature / power, highest FPS */
+        int better = kRcUnit[c] == RU_TEMP || c == RC_GPWR ? -1 : c == RC_FPS ? 1 : 0;
+        float key[TEST_N];
+        int best = -1;
+        for (int w = 0; w < TEST_N; w++) {
+            key[w] = NAN;
+            if (!g_tr[w].valid) continue;
+            key[w] = !isnan(g_tr[w].steady[c]) ? g_tr[w].steady[c] : testAvg(&g_tr[w], c);
+            if (isnan(key[w])) continue;
+            if (best < 0 || (better < 0 ? key[w] < key[best] : key[w] > key[best])) best = w;
+        }
+        if (better && nValid >= 2 && best >= 0) {             /* only a real difference counts (more than reading noise) */
+            float thr = c == RC_FPS ? 1.0f : c == RC_GPWR ? 3.0f : 0.3f;
+            int clear = 1;
+            for (int w = 0; w < TEST_N; w++) if (w != best && !isnan(key[w]) && fabsf(key[w] - key[best]) < thr) clear = 0;
+            if (!clear) best = -1;
+        } else best = -1;
+        for (int w = 0; w < TEST_N; w++) {
             const TestRes *r = &g_tr[w];
             if (!r->valid) continue;
-            int g = r->gameSecs >= 30, n = g ? r->cntG[c] : r->cntA[c];
-            float vv[4] = { r->first[c], r->last[c], n ? (g ? r->sumG[c] : r->sumA[c]) / n : NAN, n ? (g ? r->maxG[c] : r->maxA[c]) : NAN };
-            if (c == RC_FPS) vv[3] = NAN;                 /* the highest FPS is a menu or a loading screen: meaningless */
-            avg[w] = vv[2];
-            for (int k = 0; k < 4; k++) {
+            float gx = c0 + nameW + w * (gw + gap);
+            float vv[3] = { testAvg(r, c), r->steady[c], testMax(r, c) };
+            if (c == RC_FPS) vv[2] = NAN;                 /* the highest FPS is a menu or a loading screen: meaningless */
+            for (int k = 0; k < 3; k++) {
                 wchar_t o[24];
                 fmtRc(c, vv[k], o, 24);
-                text(o, cx + (w * 4 + k) * cw, y, cw, rh, 12, k >= 2, k >= 2 ? T.text : T.sub, 2);
+                ARGB col = k == 1 ? (w == best ? C_GREEN : T.text) : k == 0 ? T.text : T.sub;
+                text(o, gx + k * cw, y, cw, rh, 12, k == 1, col, 2);
             }
-        }
-        if (!isnan(avg[0]) && !isnan(avg[1])) {
-            float d = avg[1] - avg[0];
-            wchar_t o[24];
-            int u = kRcUnit[c];
-            if (u == RU_TEMP) swprintf(o, 24, L"%+.1f\x00B0", d); else swprintf(o, 24, L"%+.0f", d);
-            /* better or worse: cooler is better, more FPS is better; fan speeds and the rest just differ */
-            ARGB dc = T.sub;
-            if (u == RU_TEMP || c == RC_GPWR) dc = d < -0.2f ? C_GREEN : d > 0.2f ? C_AMBER : T.sub;
-            if (c == RC_FPS) dc = d > 1 ? C_GREEN : d < -1 ? C_AMBER : T.sub;
-            text(o, cx + 8 * cw, y, cw, rh, 12, 1, dc, 2);
         }
         y += rh;
     }
@@ -5683,7 +5747,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         case H_REC:
             if (val == 9) recStop(L"stopped by you");
-            else if ((val == 1 || val == 2) && !g_rec.on) {
+            else if (val >= 1 && val <= TEST_N && !g_rec.on) {
                 if (g_tr[val - 1].valid && MessageBoxW(hwnd, L"Run this test again? Its earlier result is replaced.", L"Tests",
                                                        MB_OKCANCEL | MB_ICONQUESTION) != IDOK) break;
                 recStart(val - 1);

@@ -425,3 +425,6 @@ v2.9.104
 
 v2.9.105
 - A Panel.exe outside C:\Program Files\Panel (a desktop or download copy) now only starts the installed Panel, so an old copy can never run its own older code again.
+
+v2.9.106
+- Tests: three slots (Test 1, 2, 3), no fixed names; each keeps the GPU tuning and GPU fan curve it ran with. The table has a band per test: average under load (a game with the GPU at 90%+), the last 4 minutes under load (the steady state, what to compare) and the highest; the best of the tests is green (only when the difference is more than reading noise). The CSV has a load column and the steady values in its summary.
