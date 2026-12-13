@@ -107,7 +107,7 @@ static unsigned accentRgb(void) { return T.dark ? ACCENT_DARK : ACCENT_LIGHT; }
 enum { H_NONE, H_TAB, H_EXITINFO, H_PUMPMODE, H_THEME, H_TARGET, H_FX, H_FX2, H_FX3, H_FX4, H_GROUP, H_SLOT, H_SWATCH, H_PALETTE, H_BRIGHT, H_SPEED, H_SYNC, H_PROFILE, H_COPY,
        H_SENSOR, H_VIEW, H_CURVE, H_POINT, H_GRAPH, H_ADDPT, H_DELPT, H_AUTOSTART, H_QUITICUE, H_CPUINFO, H_TCSAVE, H_TCCHECK, H_TCINFO, H_FCOPY,
        H_FMASTER, H_FEN, H_FCURVE, H_FSENSOR, H_FSTEP, H_FSLIDER, H_FAUTO, H_FRPM, H_FGQUIET, H_SENSORDD, H_PUMPDD, H_FADV, H_RGBON, H_GOCURVES, H_RADROW, H_VERINST, H_THEMESEG,
-       H_GTSTEP, H_GTSLIDER, H_GTAPPLY, H_GTRESET, H_GTCUR, H_GTSTART, H_GTCOPY, H_GTSLOT, H_GTSAVE, H_GTCLEAR, H_OSDON, H_OSDITEM, H_GTAUTO, H_RTSSSTART, H_GTLOCK, H_STATUS, H_LOGS, H_CVEDIT, H_CVREVERT, H_CVDONE, H_UPDATE, H_UPDCHECK, H_UPDLOCK, H_UPDVERS, H_LEDCAL, H_LEDCORR, H_REC };
+       H_GTSTEP, H_GTSLIDER, H_GTAPPLY, H_GTRESET, H_GTCUR, H_GTSTART, H_GTCOPY, H_GTSLOT, H_GTSAVE, H_GTCLEAR, H_OSDON, H_OSDITEM, H_GTAUTO, H_RTSSSTART, H_GTLOCK, H_STATUS, H_LOGS, H_CVEDIT, H_CVREVERT, H_CVDONE, H_UPDATE, H_UPDCHECK, H_UPDLOCK, H_UPDVERS, H_LEDCAL, H_LEDCORR, H_REC, H_TESTCOPY };
 
 #define WM_X_STATUS (WM_APP + 1)
 #define WM_X_EDIT   (WM_APP + 2)
@@ -1221,7 +1221,7 @@ static int layoutHeight(void)
     if (gpu > bottom) bottom = gpu;
     if (fans > bottom) bottom = fans;
     if (tune > bottom) bottom = tune;
-    float tests = G_Y + 3 * ROW + 68 + 46 + 16 * 19 + 10;   /* the Tests page (three tests) with two SSDs */
+    float tests = G_Y + 3 * ROW + 68 + 46 + 16 * 19 + 10 + 46;   /* the Tests page (three tests) with two SSDs, and Copy */
     if (tests > bottom) bottom = tests;
     return (int)(bottom + 14 + 46);
 }
@@ -3647,9 +3647,56 @@ static void recTick(void)
     else if (r->secs >= 4 * 3600) recStop(L"4 h reached");
 }
 
-/* the Tests page: three rows to run them, then a table with a column group per test */
+/* "Copy results": every test as plain text (one line per reading, the tests side by side), to paste anywhere */
+static void copyWide(HWND hwnd, const wchar_t *text);
 static const unsigned char kRcRows[] = { RC_CPU, RC_LIQ, RC_GEDGE, RC_GHOT, RC_GMEM, RC_GUSE, RC_GPWR, RC_GCLK, RC_MB, RC_SSD0, RC_SSD1,
                                          RC_SSD2, RC_SSD3, RC_FRONT, RC_TOP, RC_GFAN, RC_PUMP, RC_FPS };
+static void testCopy(HWND hwnd)
+{
+    static wchar_t out[8192];
+    int l = 0;
+    SYSTEMTIME now;
+    GetLocalTime(&now);
+    l += swprintf(out + l, 8192 - l, L"Panel %ls \x00B7 Tests \x00B7 copied %02d/%02d %02d:%02d\r\n", PANEL_VERSION, now.wDay, now.wMonth, now.wHour, now.wMinute);
+    for (int w = 0; w < TEST_N; w++) {
+        const TestRes *r = &g_tr[w];
+        if (!r->valid) { l += swprintf(out + l, 8192 - l, L"%ls: empty\r\n", recLabel(w)); continue; }
+        int b = testBasis(r);
+        l += swprintf(out + l, 8192 - l, L"%ls: %02d/%02d %02d:%02d \x00B7 %ls \x00B7 %d:%02d long, %d:%02d in game, %d:%02d under load \x00B7 avg = %ls\r\n",
+                      recLabel(w), r->at.wDay, r->at.wMonth, r->at.wHour, r->at.wMinute, r->setup, r->secs / 60, r->secs % 60,
+                      r->gameSecs / 60, r->gameSecs % 60, r->loadSecs / 60, r->loadSecs % 60,
+                      b == 2 ? L"under load" : b == 1 ? L"while the game ran" : L"whole test");
+    }
+    l += swprintf(out + l, 8192 - l, L"\r\nReading");
+    for (int w = 0; w < TEST_N; w++) if (g_tr[w].valid) l += swprintf(out + l, 8192 - l, L" | %ls avg / last 4 min / high", recLabel(w));
+    l += swprintf(out + l, 8192 - l, L"\r\n");
+    const FanView *fv = fanView();
+    for (unsigned i = 0; i < sizeof kRcRows && l < 7800; i++) {
+        int c = kRcRows[i];
+        if (c >= RC_SSD0 && c <= RC_SSD3 && c - RC_SSD0 >= (fv->nssd > 0 ? fv->nssd : 2)) continue;
+        const wchar_t *nm = kRcName[c];
+        if (c >= RC_SSD0 && c <= RC_SSD3) {
+            nm = NULL;
+            for (int w = 0; w < TEST_N && !nm; w++) if (g_tr[w].valid && g_tr[w].ssd[c - RC_SSD0][0]) nm = g_tr[w].ssd[c - RC_SSD0];
+            if (!nm) nm = kRcName[c];
+        }
+        l += swprintf(out + l, 8192 - l, L"%ls%ls", nm, c == RC_FRONT || c == RC_TOP || c == RC_GFAN || c == RC_PUMP ? L" (rpm)" : L"");
+        for (int w = 0; w < TEST_N; w++) {
+            const TestRes *r = &g_tr[w];
+            if (!r->valid) continue;
+            wchar_t a[24], st[24], h[24];
+            fmtRc(c, testAvg(r, c), a, 24);
+            fmtRc(c, r->steady[c], st, 24);
+            if (c == RC_FPS) lstrcpyW(h, L"\x2013"); else fmtRc(c, testMax(r, c), h, 24);
+            l += swprintf(out + l, 8192 - l, L" | %ls / %ls / %ls", a, st, h);
+        }
+        l += swprintf(out + l, 8192 - l, L"\r\n");
+    }
+    copyWide(hwnd, out);
+    logAdd(LG_INFO, L"Tests: results copied");
+}
+
+/* the Tests page: three rows to run them, then a table with a column group per test */
 static void paintTests(void)
 {
     float x = LCOL, W = WIN_W - LCOL - RMARG, R = x + W - 16;
@@ -3753,6 +3800,10 @@ static void paintTests(void)
             }
         }
         y += rh;
+    }
+    if (nValid) {
+        int copied = g_copiedAt && GetTickCount() - g_copiedAt < 1700;
+        button(H_TESTCOPY, x + W - 150, ty + th + 10, 150, 32, copied ? L"Copied" : L"Copy results");
     }
 }
 
@@ -5705,6 +5756,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             copyWide(hwnd, dg);
             break;
         }
+        case H_TESTCOPY: testCopy(hwnd); redraw(); break;
         case H_GTCOPY: {
             static wchar_t dg[2560];
             gpuTuneDiag(dg, 2048);

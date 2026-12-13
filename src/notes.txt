@@ -431,3 +431,6 @@ v2.9.106
 
 v2.9.107
 - AIO page, LED heat: the description fits its row (it was cut off), and the measured values are shorter so they fit next to the button.
+
+v2.9.108
+- Tests: "Copy results" under the table copies every test (its setup, how long it ran, and per reading the average, last 4 minutes and highest) as plain text, to paste anywhere.
