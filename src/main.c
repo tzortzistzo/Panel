@@ -107,7 +107,7 @@ static unsigned accentRgb(void) { return T.dark ? ACCENT_DARK : ACCENT_LIGHT; }
 enum { H_NONE, H_TAB, H_EXITINFO, H_PUMPMODE, H_THEME, H_TARGET, H_FX, H_FX2, H_FX3, H_FX4, H_GROUP, H_SLOT, H_SWATCH, H_PALETTE, H_BRIGHT, H_SPEED, H_SYNC, H_PROFILE, H_COPY,
        H_SENSOR, H_VIEW, H_CURVE, H_POINT, H_GRAPH, H_ADDPT, H_DELPT, H_AUTOSTART, H_QUITICUE, H_CPUINFO, H_TCSAVE, H_TCCHECK, H_TCINFO, H_FCOPY,
        H_FMASTER, H_FEN, H_FCURVE, H_FSENSOR, H_FSTEP, H_FSLIDER, H_FAUTO, H_FRPM, H_FGQUIET, H_SENSORDD, H_PUMPDD, H_FADV, H_RGBON, H_GOCURVES, H_RADROW, H_VERINST, H_THEMESEG,
-       H_GTSTEP, H_GTSLIDER, H_GTAPPLY, H_GTRESET, H_GTCUR, H_GTSTART, H_GTCOPY, H_GTSLOT, H_GTSAVE, H_GTCLEAR, H_OSDON, H_OSDITEM, H_GTAUTO, H_RTSSSTART, H_GTLOCK, H_STATUS, H_LOGS, H_CVEDIT, H_CVREVERT, H_CVDONE, H_UPDATE, H_UPDCHECK, H_UPDLOCK, H_UPDVERS };
+       H_GTSTEP, H_GTSLIDER, H_GTAPPLY, H_GTRESET, H_GTCUR, H_GTSTART, H_GTCOPY, H_GTSLOT, H_GTSAVE, H_GTCLEAR, H_OSDON, H_OSDITEM, H_GTAUTO, H_RTSSSTART, H_GTLOCK, H_STATUS, H_LOGS, H_CVEDIT, H_CVREVERT, H_CVDONE, H_UPDATE, H_UPDCHECK, H_UPDLOCK, H_UPDVERS, H_LEDCAL };
 
 #define WM_X_STATUS (WM_APP + 1)
 #define WM_X_EDIT   (WM_APP + 2)
@@ -669,6 +669,27 @@ static int gpuAltLoad(FanCurve *alt)
          alt->cv.n >= 2 && alt->cv.n <= LK_MAXPTS;
     RegCloseKey(k);
     return ok;
+}
+
+/* the LED heat calibration (2.9.92), kept in the registry */
+static void ledCalSave(const LedCal *c)
+{
+    HKEY k;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) != ERROR_SUCCESS) return;
+    RegSetValueExW(k, L"LedCal", 0, REG_BINARY, (const BYTE *)c, sizeof *c);
+    RegCloseKey(k);
+}
+
+static void ledCalLoad(void)
+{
+    HKEY k;
+    LedCal c;
+    DWORD type, sz = sizeof c;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, KEY_QUERY_VALUE, &k) != ERROR_SUCCESS) return;
+    if (RegQueryValueExW(k, L"LedCal", NULL, &type, (BYTE *)&c, &sz) == ERROR_SUCCESS && type == REG_BINARY && sz == sizeof c && c.valid &&
+        c.k[0] >= 0 && c.k[0] < 25 && c.k[1] >= 0 && c.k[1] < 25 && c.k[2] >= 0 && c.k[2] < 25 && c.gamma >= 0.5f && c.gamma <= 2.0f)
+        lkSetLedCal(&c);
+    RegCloseKey(k);
 }
 
 static void saveFanCfg(void);
@@ -1675,7 +1696,14 @@ static void paintPump(void)
     text(v, R - 200, y, 200, ROW, 13.5f, 1, T.text, 2);
 
     y += ROW; sep(x, y);
-    rowLabel(x, y, ROW, L"Liquid", L"the AIO's own sensor", 200);
+    {
+        wchar_t lsub[64];
+        if (g_st.ledHeat > 0.05f && !isnan(g_st.liquidRaw)) {
+            wchar_t rv2[16]; fmtTemp(g_st.liquidRaw, rv2);
+            swprintf(lsub, 64, L"sensor %ls \x00B7 LED heat \x2212%.1f\x00B0", rv2, g_st.ledHeat);
+        } else lstrcpyW(lsub, L"the AIO's own sensor");
+        rowLabel(x, y, ROW, L"Liquid", lsub, 240);
+    }
     fmtTemp(g_st.liquid, v);
     text(v, R - 120, y, 120, ROW, 13.5f, 1, T.text, 2);
 
@@ -1710,6 +1738,39 @@ static void paintPump(void)
     }
 
     button(H_GOCURVES, x + COLW - 16 - 170, G_Y + (4 + radRow) * ROW + 14, 170, 32, L"Open fan & pump curves");
+
+    /* LED heat (2.9.92): measure how much the pump's LEDs warm the liquid sensor, then take it off */
+    {
+        LkCalStatus cs;
+        LedCal lc;
+        lkCalGet(&cs);
+        lkGetLedCal(&lc);
+        float ty = G_Y + (4 + radRow) * ROW + 14 + 32 + 22, gy = ty + 30;
+        sectionTitle(L"LED heat", x, ty);
+        int run = cs.state == CAL_RUNNING;
+        group(x, gy, 2 * ROW);
+        float yy = gy;
+        wchar_t sb[96];
+        if (lc.valid) swprintf(sb, 96, L"red +%.1f\x00B0 \x00B7 green +%.1f\x00B0 \x00B7 blue +%.1f\x00B0 at full", lc.k[0], lc.k[1], lc.k[2]);
+        else lstrcpyW(sb, L"not measured: the liquid shows the sensor as read");
+        rowLabel(x, yy, ROW, L"Correction", sb, 300);
+        button(H_LEDCAL, R - 104, yy + (ROW - 30) / 2.0f, 104, 30, run ? L"Cancel" : L"Calibrate heat");
+        yy += ROW; sep(x, yy);
+        if (run) {                                       /* progress: the step, a bar over the six steps, the minutes */
+            float f = (cs.step + fminf(cs.stepSecs / 240.0f, 0.95f)) / (float)(cs.nsteps ? cs.nsteps : 6);
+            text(cs.msg, x + 16, yy + 6, COLW - 32, 20, 12, 1, T.text, 0);
+            fillRR(x + 16, yy + 32, COLW - 32 - 70, 5, 2.5f, T.track);
+            fillRR(x + 16, yy + 32, (COLW - 32 - 70) * f, 5, 2.5f, C_ACCENT());
+            wchar_t tm[24];
+            swprintf(tm, 24, L"%d:%02d", cs.secs / 60, cs.secs % 60);
+            text(tm, R - 60, yy + 24, 60, 20, 12, 0, T.sub, 2);
+        } else if (cs.state == CAL_DONE || cs.state == CAL_FAILED) {
+            textWrap(cs.msg, x + 16, yy + 6, COLW - 32, ROW - 8, 11.5f, cs.state == CAL_FAILED ? C_AMBER : T.sub);
+        } else {
+            textWrap(L"About 30 min with the PC idle. Panel switches the lights itself (off, red, green, blue, 50% white, off) "
+                     L"and holds the pump and fans steady while it measures.", x + 16, yy + 6, COLW - 32, ROW - 8, 11, T.sub);
+        }
+    }
 }
 
 static __attribute__((unused)) void paintCooling(void)
@@ -4909,6 +4970,20 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         int oldN = g_ntgt;
         lkGetStatus(&g_st);
         fanSetExternal(g_st.cpu, g_st.state == LK_OK ? g_st.liquid : NAN);
+        {                                                /* LED heat test: keep the result, log how it ended */
+            static int lastCal = -1;
+            LkCalStatus cs;
+            lkCalGet(&cs);
+            if (cs.state != lastCal) {
+                if (lastCal == CAL_RUNNING && cs.state == CAL_DONE) {
+                    LedCal lc;
+                    lkGetLedCal(&lc);
+                    ledCalSave(&lc);
+                }
+                if (lastCal == CAL_RUNNING && cs.state != CAL_RUNNING) logAdd(cs.state == CAL_DONE ? LG_INFO : LG_WARN, L"LED heat: %ls", cs.msg);
+                lastCal = cs.state;
+            }
+        }
         buildTargets();
         trayTip();
         if (IsWindowVisible(hwnd) && !IsIconic(hwnd)) {
@@ -5169,6 +5244,21 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (c == 1) openNameEditAt(1);
             else if (c == 2) { g_radName[0] = 0; regStr(L"RadName", NULL, 0, L""); }
             else if (c >= 11 && c <= 13) { g_radCount = c - 10; regSet(L"RadCount", (DWORD)g_radCount); }
+            redraw();
+            break;
+        }
+        case H_LEDCAL: {
+            LkCalStatus cs;
+            lkCalGet(&cs);
+            if (cs.state == CAL_RUNNING) lkCalCancel();
+            else if (MessageBoxW(hwnd, L"Panel will measure how much the pump's LEDs warm the liquid sensor.\n\n"
+                                 L"Leave the PC idle for about 30 minutes (no games, no heavy work). Panel turns the LEDs off, "
+                                 L"then red, green, blue and 50% white, waiting each time for the liquid to settle, "
+                                 L"and holds the pump and fans steady meanwhile. Your lighting comes back at the end.\n\nStart now?",
+                                 L"Calibrate LED heat", MB_OKCANCEL | MB_ICONINFORMATION) == IDOK) {
+                lkCalStart();
+                logAdd(LG_INFO, L"LED heat calibration started");
+            }
             redraw();
             break;
         }
@@ -5538,6 +5628,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
 
     lkSetSettings(&g_set);
     lkStart(g_hwnd, WM_X_STATUS);
+    ledCalLoad();                                        /* after lkStart: it sets up the lock */
     tcStart(g_hwnd, WM_X_TUNE);
     g_prevFilter = SetUnhandledExceptionFilter(fanCrash);   /* after lkStart: chains to its filter */
     SetConsoleCtrlHandler(fanCtrl, TRUE);

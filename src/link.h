@@ -70,7 +70,31 @@ typedef struct {
     float sensorUsed;                         /* the temperature the curve followed */
     int sensorFallback;                       /* CPU chosen but not available */
     int fanManual, fanCurvePct;               /* Fans tab override (-1 none) and what the curve alone asks for */
+    float liquidRaw;                          /* the AIO's sensor as read (liquid = this minus the LED heat, see LedCal) */
+    float ledHeat;                            /* what was taken off for the pump's LEDs (0 when not calibrated / LEDs off) */
 } LkStatus;
+
+/* LED heat calibration (2.9.92): the pump cap's LEDs warm the liquid sensor next to them. Measured once at idle per colour
+ * channel (red, green, blue at full on the pump's LEDs), checked at 50% white for how it scales; then the reading is
+ * corrected all the time from the colours Panel itself sends (averaged over ~2 minutes, as the sensor warms slowly). */
+typedef struct {
+    float k[3];                               /* deg C with every pump LED at 255 on that channel alone */
+    float gamma;                              /* heat ~ (value/255)^gamma per channel (1 = proportional) */
+    float pumpPct;                            /* the pump speed it was measured at */
+    float drift;                              /* how much the idle liquid moved during the test (deg C) */
+    int valid;
+} LedCal;
+enum { CAL_IDLE, CAL_RUNNING, CAL_DONE, CAL_FAILED };
+typedef struct {
+    int state, step, nsteps, secs, stepSecs;  /* step 0..nsteps-1 while running */
+    float raw, spread;                        /* the sensor now, and how much it moved over the last 90 s */
+    wchar_t msg[120];                         /* the step / the result / why it stopped */
+} LkCalStatus;
+void lkSetLedCal(const LedCal *c);
+void lkGetLedCal(LedCal *c);
+void lkCalStart(void);
+void lkCalCancel(void);
+void lkCalGet(LkCalStatus *st);
 
 extern const unsigned char LK_RANGE[2][2];    /* graph range (deg C) per sensor */
 

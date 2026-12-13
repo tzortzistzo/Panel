@@ -12,6 +12,9 @@
 #include <winhttp.h>
 #include <winioctl.h>
 #include <math.h>
+#include <stdarg.h>
+#include <wchar.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "link.h"
@@ -650,6 +653,177 @@ static int buildColors(const Settings *s, double t, BYTE *out)
     return n;
 }
 
+
+/* ------------------------------------------------------------------ LED heat (2.9.92)
+ * The pump cap's LEDs sit next to the liquid sensor and warm it by several degrees. Heat per LED is about the sum of its
+ * three dies, each ~ (value/255)^gamma, so three measurements (red, green, blue alone at full) and a 50% white check
+ * give the heat of any colour and brightness. Panel draws every effect itself, so it knows the colours at every frame. */
+static LedCal g_cal;                           /* under g_cs */
+static int g_started;                          /* lkStart ran (g_cs exists) */
+static float g_duty[3] = { NAN, NAN, NAN };     /* the pump LEDs' mean value per channel (0..1), averaged over ~2 min */
+static ULONGLONG g_dutyAt;
+
+/* the pump devices' mean R, G, B (0..1) in a frame laid out like buildColors' */
+static int pumpDuty(const BYTE *rgb, float *d)
+{
+    int n = 0, cnt = 0;
+    double sum[3] = { 0, 0, 0 };
+    for (int i = 0; i < g_ndev; i++) {
+        const LkDev *dv = &g_dev[i];
+        for (int k = 0; k < dv->leds; k++, n += 3)
+            if (dv->isPump) { sum[0] += rgb[n]; sum[1] += rgb[n + 1]; sum[2] += rgb[n + 2]; cnt++; }
+    }
+    if (!cnt) return 0;
+    for (int c = 0; c < 3; c++) d[c] = (float)(sum[c] / (255.0 * cnt));
+    return cnt;
+}
+
+static void dutyUpdate(const BYTE *rgb, ULONGLONG tick)
+{
+    float d[3];
+    if (!pumpDuty(rgb, d)) return;
+    float dt = g_dutyAt ? (float)(tick - g_dutyAt) / 1000.0f : 0;
+    g_dutyAt = tick;
+    float a = dt > 0 ? 1.0f - expf(-dt / 120.0f) : 1.0f;   /* ~2 min, about how slowly the sensor follows */
+    for (int c = 0; c < 3; c++) g_duty[c] = isnan(g_duty[c]) ? d[c] : g_duty[c] + (d[c] - g_duty[c]) * a;
+}
+
+static float ledHeat(void)
+{
+    LedCal c;
+    EnterCriticalSection(&g_cs);
+    c = g_cal;
+    LeaveCriticalSection(&g_cs);
+    if (!c.valid || isnan(g_duty[0])) return 0;
+    float h = 0;
+    for (int i = 0; i < 3; i++) if (g_duty[i] > 0.001f) h += c.k[i] * powf(g_duty[i], c.gamma);
+    return h;
+}
+
+/* the test: off, red, green, blue, 50% white, off again (the two offs give the room's drift, taken off the others) */
+#define CAL_N 6
+static const BYTE kCalRGB[CAL_N][3] = { { 0, 0, 0 }, { 255, 0, 0 }, { 0, 255, 0 }, { 0, 0, 255 }, { 128, 128, 128 }, { 0, 0, 0 } };
+static const wchar_t *const kCalName[CAL_N] = { L"LEDs off", L"Red", L"Green", L"Blue", L"White 50%", L"LEDs off again" };
+#define CAL_MIN_S   150                        /* every step at least this long */
+#define CAL_MAX_S   540                        /* and at most this: then its last minute is used as it is */
+#define CAL_WIN     90                         /* settled: the last 90 s within 0.2 C, and their two ends within 0.1 C */
+static volatile LONG g_calReq;                 /* 1 start, 2 cancel */
+static LkCalStatus g_calSt;                      /* under g_cs */
+static struct {
+    int on, step, unsettled;
+    ULONGLONG stepAt, startAt;
+    float ring[CAL_MAX_S + 8];
+    int nring;
+    float val[CAL_N];
+    ULONGLONG at[CAL_N];
+    float pump, fan, cpu0, frozen;
+    int cpuHot;
+} g_c;
+
+static void calMsg(int state, const wchar_t *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    EnterCriticalSection(&g_cs);
+    g_calSt.state = state;
+    vswprintf(g_calSt.msg, 120, fmt, ap);
+    LeaveCriticalSection(&g_cs);
+    va_end(ap);
+}
+
+static void calStop(int state, const wchar_t *why)
+{
+    g_c.on = 0;
+    calMsg(state, L"%ls", why);
+    InterlockedExchange(&g_setDirty, 1);       /* the user's lighting back */
+}
+
+/* one second of the test, with the raw liquid reading; returns 1 while it runs */
+static int calTick(ULONGLONG tick, float raw, float cpu)
+{
+    if (!g_c.on) return 0;
+    if (isnan(raw)) { calStop(CAL_FAILED, L"Stopped: no liquid reading from the AIO"); return 0; }
+    if (!isnan(cpu)) {
+        if (isnan(g_c.cpu0)) g_c.cpu0 = cpu;
+        g_c.cpuHot = cpu > g_c.cpu0 + 15 ? g_c.cpuHot + 1 : 0;
+        if (g_c.cpuHot >= 10) { calStop(CAL_FAILED, L"Stopped: the PC got busy (CPU heating up). Run it again at idle."); return 0; }
+    }
+    if (g_c.nring < CAL_MAX_S + 8) g_c.ring[g_c.nring++] = raw;
+    int secs = (int)((tick - g_c.stepAt) / 1000);
+    float spread = 0;
+    int settled = 0;
+    if (g_c.nring >= CAL_WIN) {
+        float mn = 1e9f, mx = -1e9f, a = 0, b = 0;
+        for (int i = g_c.nring - CAL_WIN; i < g_c.nring; i++) { mn = fminf(mn, g_c.ring[i]); mx = fmaxf(mx, g_c.ring[i]); }
+        for (int i = 0; i < 20; i++) { a += g_c.ring[g_c.nring - CAL_WIN + i]; b += g_c.ring[g_c.nring - 20 + i]; }
+        spread = mx - mn;
+        settled = spread <= 0.21f && fabsf(b - a) / 20 <= 0.1f;
+    }
+    EnterCriticalSection(&g_cs);
+    g_calSt.step = g_c.step; g_calSt.nsteps = CAL_N; g_calSt.secs = (int)((tick - g_c.startAt) / 1000); g_calSt.stepSecs = secs;
+    g_calSt.raw = raw; g_calSt.spread = spread;
+    swprintf(g_calSt.msg, 120, L"Step %d of %d \x00B7 %ls \x00B7 %ls", g_c.step + 1, CAL_N, kCalName[g_c.step],
+             secs < CAL_MIN_S ? L"warming up" : L"waiting for the liquid to settle");
+    LeaveCriticalSection(&g_cs);
+    if (secs < CAL_MIN_S || (!settled && secs < CAL_MAX_S)) return 1;
+
+    /* this step's value: its last minute */
+    int n = g_c.nring < 60 ? g_c.nring : 60;
+    double m = 0;
+    for (int i = g_c.nring - n; i < g_c.nring; i++) m += g_c.ring[i];
+    g_c.val[g_c.step] = (float)(m / n);
+    g_c.at[g_c.step] = tick;
+    if (!settled) g_c.unsettled++;
+    if (++g_c.step < CAL_N) {
+        g_c.stepAt = tick;
+        g_c.nring = 0;
+        InterlockedExchange(&g_setDirty, 1);
+        return 1;
+    }
+
+    /* the result: each colour against the idle line between the two offs */
+    double t0 = (double)g_c.at[0], t5 = (double)g_c.at[CAL_N - 1];
+    float off0 = g_c.val[0], off5 = g_c.val[CAL_N - 1], k[3], w;
+#define BASE(i) (off0 + (off5 - off0) * (float)(((double)g_c.at[i] - t0) / (t5 - t0)))
+    for (int c = 0; c < 3; c++) k[c] = g_c.val[1 + c] - BASE(1 + c);
+    w = g_c.val[4] - BASE(4);
+#undef BASE
+    float drift = off5 - off0;
+    if (k[0] < -0.6f || k[1] < -0.6f || k[2] < -0.6f || fabsf(drift) > 2.5f) {
+        calStop(CAL_FAILED, L"Stopped: the readings drifted too much (room temperature changing?). Run it again later.");
+        return 0;
+    }
+    for (int c = 0; c < 3; c++) if (k[c] < 0) k[c] = 0;
+    float sum = k[0] + k[1] + k[2], gamma = 1.0f;
+    if (sum >= 0.8f && w > 0.05f) {                 /* 50% white against full: how heat scales with brightness */
+        gamma = logf(w / sum) / logf(128.0f / 255.0f);
+        if (gamma < 0.5f) gamma = 0.5f;
+        if (gamma > 2.0f) gamma = 2.0f;
+    }
+    LedCal c = { { k[0], k[1], k[2] }, gamma, g_c.pump, drift, 1 };
+    EnterCriticalSection(&g_cs);
+    g_cal = c;
+    LeaveCriticalSection(&g_cs);
+    wchar_t r[120];
+    swprintf(r, 120, L"Done: red +%.1f\x00B0, green +%.1f\x00B0, blue +%.1f\x00B0 \x00B7 white at full \x2248 +%.1f\x00B0%ls",
+             k[0], k[1], k[2], sum, g_c.unsettled ? L" (some steps did not fully settle)" : L"");
+    calStop(CAL_DONE, r);
+    return 0;
+}
+
+/* during the test the pump's LEDs show the step's colour, everything else is dark */
+static void calColors(BYTE *rgb)
+{
+    int n = 0;
+    for (int i = 0; i < g_ndev; i++) {
+        const LkDev *dv = &g_dev[i];
+        for (int k = 0; k < dv->leds; k++, n += 3) {
+            const BYTE *c = dv->isPump ? kCalRGB[g_c.step] : kCalRGB[0];
+            rgb[n] = c[0]; rgb[n + 1] = c[1]; rgb[n + 2] = c[2];
+        }
+    }
+}
+
 /* ------------------------------------------------------------------ iCUE detection */
 static int icueRunning(void)
 {
@@ -869,6 +1043,7 @@ static DWORD WINAPI worker(LPVOID unused)
         ULONGLONG tick = GetTickCount64();
 
         if (g_paused) {                               /* PC going to sleep */
+            if (g_c.on) calStop(CAL_FAILED, L"Stopped: the PC went to sleep");
             if (open) { releaseHub(); open = 0; }
             SetEvent(g_pausedAck);
             continue;
@@ -886,6 +1061,7 @@ static DWORD WINAPI worker(LPVOID unused)
             if (was && !lastIcue) icueGoneAt = tick;
         }
         if (lastIcue) {                               /* never fight iCUE */
+            if (g_c.on) calStop(CAL_FAILED, L"Stopped: iCUE started");
             if (open) { releaseHub(); open = 0; }
             publish(LK_ICUE);
             continue;
@@ -905,12 +1081,27 @@ static DWORD WINAPI worker(LPVOID unused)
         }
         g_ioErr = 0;
 
+        /* LED heat test: start / cancel */
+        {
+            LONG rq = InterlockedExchange(&g_calReq, 0);
+            if (rq == 2 && g_c.on) calStop(CAL_IDLE, L"Cancelled");
+            if (rq == 1 && !g_c.on) {
+                memset(&g_c, 0, sizeof g_c);
+                g_c.on = 1; g_c.startAt = g_c.stepAt = tick;
+                g_c.pump = isnan(curPump) ? 70.0f : curPump; g_c.fan = curFan; g_c.cpu0 = NAN;
+                g_c.frozen = g_st.liquid;
+                calMsg(CAL_RUNNING, L"Step 1 of %d \x00B7 LEDs off \x00B7 warming up", CAL_N);
+                InterlockedExchange(&g_setDirty, 1);
+            }
+        }
+
         /* lighting: every frame when animated, else on change and once a second */
         QueryPerformanceCounter(&now);
         double t = (double)(now.QuadPart - t0.QuadPart) / freq.QuadPart;
         if (anim || InterlockedExchange(&g_setDirty, 0) || tick >= nextColor) {
             int n = buildColors(&s, t, rgb);
-            if (n) writeColor(rgb, n);
+            if (g_c.on) calColors(rgb);
+            if (n) { writeColor(rgb, n); dutyUpdate(rgb, tick); }
             nextColor = tick + 1000;
         }
 
@@ -920,10 +1111,16 @@ static DWORD WINAPI worker(LPVOID unused)
             nextSensors = tick + 1000;
             float liquid = NAN;
             readSensors(&liquid);
-            g_liqForFx = liquid;
+            float raw = liquid;
             EnterCriticalSection(&g_cs);
             float cpu = tick - g_cpuTime <= 3000 ? g_cpuTemp : NAN;   /* a stale reading counts as none */
             LeaveCriticalSection(&g_cs);
+            /* the LEDs' heat taken off (2.9.92); during the test the curves see the liquid as it was when it began */
+            int calOn = calTick(tick, raw, cpu);
+            float heat = calOn || isnan(raw) ? 0 : ledHeat();
+            if (!isnan(raw)) liquid = raw - heat;
+            if (calOn && !isnan(g_c.frozen)) liquid = g_c.frozen;
+            g_liqForFx = liquid;
 
             const Profile *p = &s.prof[s.active < s.nprof ? s.active : 0];
             int sensor = p->sensor ? SENS_CPU : SENS_LIQUID, fallback = 0;
@@ -957,6 +1154,10 @@ static DWORD WINAPI worker(LPVOID unused)
             if (tf > 100) tf = 100;
             if (tp < PUMP_MIN) tp = PUMP_MIN;
             if (tp > 100) tp = 100;
+            if (calOn) {                                /* the test: pump and hub fans held where they were */
+                tp = (int)(g_c.pump + 0.5f);
+                if (!isnan(g_c.fan)) tf = (int)(g_c.fan + 0.5f);
+            }
 
             /* Fans tab override: only ever faster than the curve; never in the fallback, gone above 50 C liquid */
             int curveFan = tf;
@@ -967,9 +1168,9 @@ static DWORD WINAPI worker(LPVOID unused)
             }
 
             /* safety: hot liquid (with hysteresis) or no liquid reading */
-            if (!isnan(liquid)) {
-                if (liquid >= CRIT_LIQ) crit = 1;
-                else if (liquid < (float)LK_CRIT_CLR) crit = 0;
+            if (!isnan(raw)) {                          /* on the sensor as read: never lower than the truth */
+                if (raw >= CRIT_LIQ) crit = 1;
+                else if (raw < (float)LK_CRIT_CLR) crit = 0;
             }
             if (crit) { tf = 100; tp = 100; }
             if (isnan(liquid)) {
@@ -991,6 +1192,8 @@ static DWORD WINAPI worker(LPVOID unused)
 
             EnterCriticalSection(&g_cs);
             g_st.liquid = liquid;
+            g_st.liquidRaw = raw;
+            g_st.ledHeat = heat;
             g_st.fanPct = (int)(curFan + 0.5f);
             g_st.pumpPct = (int)(curPump + 0.5f);
             g_st.sensorUsed = isnan(smooth) ? src : smooth;
@@ -1001,6 +1204,7 @@ static DWORD WINAPI worker(LPVOID unused)
             publish(LK_OK);
         }
         if (g_ioErr > 3) {                            /* unplugged or not answering */
+            if (g_c.on) calStop(CAL_FAILED, L"Stopped: the hub stopped answering");
             releaseHub();
             open = 0;
             nextRetry = tick + 2000;
@@ -1015,9 +1219,10 @@ static DWORD WINAPI worker(LPVOID unused)
 void lkStart(HWND notify, UINT msg)
 {
     InitializeCriticalSection(&g_cs);
+    g_started = 1;
     g_notify = notify;
     g_msg = msg;
-    g_st.liquid = g_st.cpu = g_st.sensorUsed = NAN;
+    g_st.liquid = g_st.cpu = g_st.sensorUsed = g_st.liquidRaw = NAN;
     g_st.fanManual = -1;
     g_stop = CreateEventW(NULL, TRUE, FALSE, NULL);
     g_pausedAck = CreateEventW(NULL, TRUE, FALSE, NULL);
@@ -1052,6 +1257,23 @@ void lkResume(void)
     if (!g_stop) return;
     g_resumeAt = GetTickCount64() + 3000;
     InterlockedExchange(&g_paused, 0);
+}
+
+void lkSetLedCal(const LedCal *c) { if (!g_started) return; EnterCriticalSection(&g_cs); g_cal = *c; LeaveCriticalSection(&g_cs); }
+void lkGetLedCal(LedCal *c)
+{
+    if (!g_started) { memset(c, 0, sizeof *c); return; }
+    EnterCriticalSection(&g_cs); *c = g_cal; LeaveCriticalSection(&g_cs);
+}
+void lkCalStart(void) { InterlockedExchange(&g_calReq, 1); }
+void lkCalCancel(void) { InterlockedExchange(&g_calReq, 2); }
+void lkCalGet(LkCalStatus *st)
+{
+    if (!g_started) { memset(st, 0, sizeof *st); return; }
+    EnterCriticalSection(&g_cs);
+    *st = g_calSt;
+    if (st->state == CAL_RUNNING && !g_c.on) st->state = CAL_IDLE;
+    LeaveCriticalSection(&g_cs);
 }
 
 void lkGetStatus(LkStatus *st)

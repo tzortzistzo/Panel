@@ -372,3 +372,7 @@ v2.9.90
 v2.9.91
 - Fans & Temps: the fans are full-width rows in one card (was two cards above, the GPU alone below): a bigger ring coloured by speed with the % inside, the name and "following → Coolant 34.1°" on the top line, the slider under it with the RPM at its end (click it to type a target), Auto at the top right when manual.
 - Names, once: Front Fans (radiator, CPU_FAN, also on AIO) and Top Fans (CHA_FAN); the fan models are no longer in the names.
+
+v2.9.92
+- AIO > LED heat: "Calibrate heat" measures how much the pump cap LEDs warm the liquid sensor, by itself, at idle (~30 min): LEDs off, then red, green, blue alone at full and 50% white, each until the liquid settles, then off again (the two offs take the room drift out). Pump and fans are held steady meanwhile; it stops if the CPU heats up, iCUE starts, the PC sleeps or the hub stops answering.
+- From then on the liquid temperature has the LED heat taken off all the time (games too), worked out from the colours Panel sends (any colour, brightness or effect, averaged over ~2 min as the sensor warms slowly). The header, AIO, overlay, the Coolant sensor and the fan curves use it; the AIO Liquid row shows the sensor as read and what was taken off. The liquid safety limits still use the sensor as read.
