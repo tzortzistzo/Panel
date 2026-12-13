@@ -5446,7 +5446,13 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                               L"\x2022 run Panel as administrator (it asks when it starts).",
                         L"Panel", MB_OK | MB_ICONINFORMATION);
             break;
-        case H_FMASTER: g_fcfg.master = !g_fcfg.master; changed(); break;
+        case H_FMASTER:                                  /* in Settings since 2.9.8x: changed() only reached the fans from the Fans tab */
+            g_fcfg.master = !g_fcfg.master;
+            fanSetCfg(&g_fcfg);
+            saveFanCfg();
+            logAdd(LG_INFO, L"Fan control: %ls", g_fcfg.master ? L"on" : L"off");
+            redraw();
+            break;
         case H_FGQUIET:
             if ((val == 0 || val == 1) && val != g_gpuQuiet) { gpuQuietSet(val); logAdd(LG_INFO, L"GPU fan curve: %ls", g_gpuQuiet ? L"Quiet" : L"Normal"); redraw(); }
             break;

@@ -411,3 +411,6 @@ v2.9.100
 
 v2.9.101
 - Crash handling: if Panel crashes (e.g. inside the AMD driver after a GPU driver reset), it no longer stays open with the fans locked. It writes where it crashed to the log, gives the front and top fans to the BIOS, does not apply the GPU tuning by itself at the next start, and starts again by itself.
+
+v2.9.102
+- Settings > Fan Control: the switch now really turns Panel's fan control on and off (since it moved to Settings it only changed the switch, and was not saved).
