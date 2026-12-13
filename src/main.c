@@ -1775,7 +1775,7 @@ static void paintPump(void)
         rowLabel(x, yy, ROW, L"Take LED heat off the liquid", g_st.ledCorr ? L"on: the liquid without the LEDs' heat" : L"off: the liquid as the sensor reads it", 300);
         toggle(H_LEDCORR, R, yy + ROW / 2.0f, g_st.ledCorr);
         yy += ROW; sep(x, yy);
-        if (lc.valid && lc.ver == 2) swprintf(sb, 96, L"R +%.1f\x00B0 \x00B7 G +%.1f\x00B0 \x00B7 B +%.1f\x00B0 \x00B7 white 50%% +%.1f\x00B0 \x00B7 100%% +%.1f\x00B0",
+        if (lc.valid && lc.ver == 2) swprintf(sb, 96, L"R +%.1f \x00B7 G +%.1f \x00B7 B +%.1f \x00B7 W50 +%.1f \x00B7 W100 +%.1f\x00B0",
                                          lc.k[0], lc.k[1], lc.k[2], lc.h50, lc.h100);
         else lstrcpyW(sb, L"not measured yet");
         rowLabel(x, yy, ROW, L"Measured", sb, 300);
@@ -1792,8 +1792,8 @@ static void paintPump(void)
         } else if (cs.state == CAL_DONE || cs.state == CAL_FAILED) {
             textWrap(cs.msg, x + 16, yy + 6, COLW - 32, ROW - 8, 11.5f, cs.state == CAL_FAILED ? C_AMBER : T.sub);
         } else {
-            textWrap(L"About 60\x2013" L"90 min with the PC idle; each step waits until the liquid has settled (it carries on by itself if Panel restarts). Panel switches the lights itself (off, red, green, blue, white 50%, white 100%, off) "
-                     L"and holds the pump and fans steady while it measures.", x + 16, yy + 6, COLW - 32, ROW - 8, 11, T.sub);
+            textWrap(L"About 60\x2013" L"90 min, PC idle. Panel cycles the lights by itself "
+                     L"and waits for the liquid to settle at each step.", x + 16, yy + 6, COLW - 32, ROW - 8, 11, T.sub);
         }
     }
 }
