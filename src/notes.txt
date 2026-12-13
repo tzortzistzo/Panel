@@ -379,3 +379,7 @@ v2.9.92
 
 v2.9.93
 - LED heat test waits longer for the sensor: every step at least 5 min (was 2.5), settled only when the last 2 min stay within 0.15 C with their ends within 0.05 C (was 90 s, 0.2 / 0.1 C), at most 13 min. About 40 min in all.
+
+v2.9.94
+- LED heat test: each step (at least 5 min) waits until the liquid has really settled: the trend of the last 3 min, a least-squares line through every reading, under 0.03 C/min. No 13-min cut any more; only a step still moving after 30 min stops the test, with the reason. The step line shows the sensor and how fast it moves.
+- AIO > Liquid: during the test it says the value is held and shows the sensor as read.

@@ -1698,7 +1698,12 @@ static void paintPump(void)
     y += ROW; sep(x, y);
     {
         wchar_t lsub[64];
-        if (g_st.ledHeat > 0.05f && !isnan(g_st.liquidRaw)) {
+        LkCalStatus cst;
+        lkCalGet(&cst);
+        if (cst.state == CAL_RUNNING && !isnan(g_st.liquidRaw)) {   /* the shown value is held during the test: say what the sensor reads */
+            wchar_t rv2[16]; fmtTemp(g_st.liquidRaw, rv2);
+            swprintf(lsub, 64, L"held for the LED test \x00B7 sensor %ls", rv2);
+        } else if (g_st.ledHeat > 0.05f && !isnan(g_st.liquidRaw)) {
             wchar_t rv2[16]; fmtTemp(g_st.liquidRaw, rv2);
             swprintf(lsub, 64, L"sensor %ls \x00B7 LED heat \x2212%.1f\x00B0", rv2, g_st.ledHeat);
         } else lstrcpyW(lsub, L"the AIO's own sensor");
@@ -1767,7 +1772,7 @@ static void paintPump(void)
         } else if (cs.state == CAL_DONE || cs.state == CAL_FAILED) {
             textWrap(cs.msg, x + 16, yy + 6, COLW - 32, ROW - 8, 11.5f, cs.state == CAL_FAILED ? C_AMBER : T.sub);
         } else {
-            textWrap(L"About 40 min with the PC idle. Panel switches the lights itself (off, red, green, blue, 50% white, off) "
+            textWrap(L"40\x2013" L"60 min with the PC idle; each step waits until the liquid has settled. Panel switches the lights itself (off, red, green, blue, 50% white, off) "
                      L"and holds the pump and fans steady while it measures.", x + 16, yy + 6, COLW - 32, ROW - 8, 11, T.sub);
         }
     }
@@ -5252,7 +5257,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             lkCalGet(&cs);
             if (cs.state == CAL_RUNNING) lkCalCancel();
             else if (MessageBoxW(hwnd, L"Panel will measure how much the pump's LEDs warm the liquid sensor.\n\n"
-                                 L"Leave the PC idle for about 40 minutes (no games, no heavy work). Panel turns the LEDs off, "
+                                 L"Leave the PC idle for about 40\x2013" L"60 minutes (no games, no heavy work); each step waits until the liquid has settled. Panel turns the LEDs off, "
                                  L"then red, green, blue and 50% white, waiting each time for the liquid to settle, "
                                  L"and holds the pump and fans steady meanwhile. Your lighting comes back at the end.\n\nStart now?",
                                  L"Calibrate LED heat", MB_OKCANCEL | MB_ICONINFORMATION) == IDOK) {

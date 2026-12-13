@@ -704,9 +704,9 @@ static float ledHeat(void)
 #define CAL_N 6
 static const BYTE kCalRGB[CAL_N][3] = { { 0, 0, 0 }, { 255, 0, 0 }, { 0, 255, 0 }, { 0, 0, 255 }, { 128, 128, 128 }, { 0, 0, 0 } };
 static const wchar_t *const kCalName[CAL_N] = { L"LEDs off", L"Red", L"Green", L"Blue", L"White 50%", L"LEDs off again" };
-#define CAL_MIN_S   300                        /* every step at least 5 min: the sensor warms with a long tail (2.9.93) */
-#define CAL_MAX_S   780                        /* and at most 13 min: then its last minute is used as it is */
-#define CAL_WIN     120                        /* settled: the last 2 min within 0.15 C, and their two ends within 0.05 C */
+#define CAL_MIN_S   300                        /* every step at least 5 min: the sensor warms with a long tail */
+#define CAL_MAX_S   1800                       /* a step that has not settled in 30 min stops the test (2.9.94) */
+#define CAL_WIN     180                        /* settled: the trend of the last 3 min (least squares) under 0.03 C/min */
 static volatile LONG g_calReq;                 /* 1 start, 2 cancel */
 static LkCalStatus g_calSt;                      /* under g_cs */
 static struct {
@@ -716,7 +716,7 @@ static struct {
     int nring;
     float val[CAL_N];
     ULONGLONG at[CAL_N];
-    float pump, fan, cpu0, frozen;
+    float pump, fan, cpu0, frozen, slope;
     int cpuHot;
 } g_c;
 
@@ -752,20 +752,38 @@ static int calTick(ULONGLONG tick, float raw, float cpu)
     int secs = (int)((tick - g_c.stepAt) / 1000);
     float spread = 0;
     int settled = 0;
-    if (g_c.nring >= CAL_WIN) {
-        float mn = 1e9f, mx = -1e9f, a = 0, b = 0;
-        for (int i = g_c.nring - CAL_WIN; i < g_c.nring; i++) { mn = fminf(mn, g_c.ring[i]); mx = fmaxf(mx, g_c.ring[i]); }
-        for (int i = 0; i < 30; i++) { a += g_c.ring[g_c.nring - CAL_WIN + i]; b += g_c.ring[g_c.nring - 30 + i]; }
+    if (g_c.nring >= CAL_WIN) {                   /* the slope of a straight line through the last 3 min, every reading */
+        float mn = 1e9f, mx = -1e9f;
+        double sx = 0, sy = 0, sxx = 0, sxy = 0;
+        for (int i = 0; i < CAL_WIN; i++) {
+            float v = g_c.ring[g_c.nring - CAL_WIN + i];
+            mn = fminf(mn, v); mx = fmaxf(mx, v);
+            sx += i; sy += v; sxx += (double)i * i; sxy += (double)i * v;
+        }
+        double den = CAL_WIN * sxx - sx * sx;
+        float slope = den > 0 ? (float)((CAL_WIN * sxy - sx * sy) / den) * 60.0f : 0;   /* C per minute */
         spread = mx - mn;
-        settled = spread <= 0.16f && fabsf(b - a) / 30 <= 0.05f;
+        settled = fabsf(slope) <= 0.03f && spread <= 0.3f;
+        g_c.slope = slope;
     }
     EnterCriticalSection(&g_cs);
     g_calSt.step = g_c.step; g_calSt.nsteps = CAL_N; g_calSt.secs = (int)((tick - g_c.startAt) / 1000); g_calSt.stepSecs = secs;
     g_calSt.raw = raw; g_calSt.spread = spread;
-    swprintf(g_calSt.msg, 120, L"Step %d of %d \x00B7 %ls \x00B7 %ls", g_c.step + 1, CAL_N, kCalName[g_c.step],
-             secs < CAL_MIN_S ? L"warming up" : L"waiting for the liquid to settle");
+    if (g_c.nring >= CAL_WIN)
+        swprintf(g_calSt.msg, 120, L"Step %d of %d \x00B7 %ls \x00B7 sensor %.1f\x00B0, moving %+.2f\x00B0/min%ls", g_c.step + 1, CAL_N,
+                 kCalName[g_c.step], raw, g_c.slope, secs < CAL_MIN_S ? L"" : settled ? L" \x00B7 settled" : L" \x00B7 waiting");
+    else swprintf(g_calSt.msg, 120, L"Step %d of %d \x00B7 %ls \x00B7 sensor %.1f\x00B0", g_c.step + 1, CAL_N, kCalName[g_c.step], raw);
     LeaveCriticalSection(&g_cs);
-    if (secs < CAL_MIN_S || (!settled && secs < CAL_MAX_S)) return 1;
+    if (secs < CAL_MIN_S || !settled) {
+        if (secs >= CAL_MAX_S) {
+            wchar_t w[120];
+            swprintf(w, 120, L"Stopped: %ls did not settle in 30 min (still moving %.2f\x00B0/min). Room temperature changing?",
+                     kCalName[g_c.step], g_c.slope);
+            calStop(CAL_FAILED, w);
+            return 0;
+        }
+        return 1;
+    }
 
     /* this step's value: its last minute */
     int n = g_c.nring < 60 ? g_c.nring : 60;
@@ -806,7 +824,7 @@ static int calTick(ULONGLONG tick, float raw, float cpu)
     LeaveCriticalSection(&g_cs);
     wchar_t r[120];
     swprintf(r, 120, L"Done: red +%.1f\x00B0, green +%.1f\x00B0, blue +%.1f\x00B0 \x00B7 white at full \x2248 +%.1f\x00B0%ls",
-             k[0], k[1], k[2], sum, g_c.unsettled ? L" (some steps did not fully settle)" : L"");
+             k[0], k[1], k[2], sum, g_c.unsettled ? L"" : L"");
     calStop(CAL_DONE, r);
     return 0;
 }
