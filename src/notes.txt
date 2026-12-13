@@ -401,3 +401,6 @@ v2.9.97
 v2.9.98
 - GPU fan: a new, quieter Quiet curve (30/18 56/24 63/27 68/29 72/31 77/38 82/55 87/100 C/%), about 1,400-1,450 rpm while gaming instead of ~1,690 (GPU ~68-70 C, hotspot ~92 C, measured with the top fans as exhaust). It becomes the one in use once; the curve used until now is kept as Normal (Fans & Temps > GPU Fan > Normal / Quiet).
 - Tests: "Results" no longer runs into the note above it; the FPS "high" is left out (it is a menu or a loading screen).
+
+v2.9.99
+- Log: when the fan loop stops answering, it now says where it is stuck (e.g. GPU sensors (ADL), motherboard sensors (PawnIO), GPU fan write (ADLX)), and logs when the front and top fans are handed back to the BIOS meanwhile.

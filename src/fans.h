@@ -86,6 +86,7 @@ void fanDefaults(FanCfg *c);
 void fanDefaultCpu(FanCurve *f);
 void fanSetCfg(const FanCfg *c);
 void fanSetExternal(float cpu, float coolant);    /* CPU Tctl/Tdie and the Titan's coolant, from the UI thread */
+const wchar_t *fanLoopStep(void);                 /* the step the fan worker is in now (for the stall log) */
 int fanWatchdogTrips(void);                        /* times the board fans went back to the BIOS (worker stalled 10 s) */
 void fanRestoreAll(int halt);                     /* back to BIOS / driver now (exit, sleep, crash); halt: stay off until fanResumed */
 void fanNudgeGpu(void);                           /* write the GPU curve again on the next tick (after a 9070XT tab write) */

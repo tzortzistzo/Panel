@@ -3870,7 +3870,14 @@ static void statusTick(void)
             lastGl = fv->gpuGlitch;
         }
         int stalled = GetTickCount64() - fv->at > 8000;
-        if (stalled != lastLoop) { logAdd(stalled ? LG_ERR : LG_INFO, stalled ? L"Fan loop stopped answering" : L"Fan loop running again"); lastLoop = stalled; }
+        if (stalled != lastLoop) {
+            if (stalled) logAdd(LG_ERR, L"Fan loop stopped answering \x00B7 stuck in: %ls", fanLoopStep());
+            else logAdd(LG_INFO, L"Fan loop running again");
+            lastLoop = stalled;
+        }
+        static int lastWd;
+        int wd = fanWatchdogTrips();
+        if (wd != lastWd) { if (wd > lastWd) logAdd(LG_WARN, L"Front and top fans handed back to the BIOS until the fan loop runs again"); lastWd = wd; }
     }
     if (gv->ok && gv->state != lastGt) {
         static const wchar_t *const gn[] = { L"not applied", L"waiting for the start delay", L"profile applied", L"re-applied after an outside change",

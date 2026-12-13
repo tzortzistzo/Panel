@@ -540,6 +540,7 @@ typedef struct { unsigned magic; int ch0, mode, cmd, gpu; GpuFanSave g; int ch1,
 
 static CRITICAL_SECTION g_ctlCs;
 static volatile LONG64 g_beat;                  /* the worker's last loop (GetTickCount64) */
+static volatile LONG g_step;                    /* where the worker is now (FSTEP_*): main.c names it when the loop stalls */
 static volatile LONG g_wdTrips;                 /* times the watchdog gave the board fans back to the BIOS */
 static FanCfg g_cfg;
 static volatile LONG g_halt;
@@ -671,6 +672,7 @@ static float curveInput(const FanView *v, const FanCurve *f)
 static void control(FanView *v, const GpuFanInfo *gi, ULONGLONG now)
 {
     EnterCriticalSection(&g_ctlCs);
+    InterlockedExchange(&g_step, 8);
     FanCfg cfg = g_cfg;
     v->canCtl[FT_CHASSIS] = g_sio == SIO_OK && g_kind == 1 && isB850I();
     v->canCtl[FT_GPU] = gi->ok && gi->mft;
@@ -752,14 +754,18 @@ static void control(FanView *v, const GpuFanInfo *gi, ULONGLONG now)
             int pwm = (pct * 255 + 50) / 100;
             int drift = c->taken && now - c->wroteAt > 2000 && (v->ch[ch].mode > 0 || (g_chCmd[ch] >= 0 && g_chCmd[ch] != c->lastPwm));
             if (ok && (!c->taken || pwm != c->lastPwm || drift)) {
+                InterlockedExchange(&g_step, 9);
                 ok = chWrite(ch, 0x00, pwm, 50);
+                InterlockedExchange(&g_step, 8);
                 if (ok) { c->taken = 1; c->lastPwm = pwm; c->wroteAt = now; }
             }
         } else {
             /* the GPU writes never wait for ADLX either: busy = try again next second, nothing changes meanwhile */
             int busy = 0;
             if (!c->saved) {
+                InterlockedExchange(&g_step, 10);
                 int r = gpuFanSaveTry(&g_gsave);
+                InterlockedExchange(&g_step, 8);
                 if (r < 0) busy = 1;
                 else if (!r) ok = 0;
                 else { c->saved = 1; markerWrite(); }
@@ -768,7 +774,9 @@ static void control(FanView *v, const GpuFanInfo *gi, ULONGLONG now)
             if (c->taken && gi->nst && now - c->wroteAt > 4000)
                 for (int i = 0; i < gi->nst; i++) if (abs(gi->stSpd[i] - c->lastPct) > 1) drift = 1;
             if (ok && !busy && (!c->taken || pct != c->lastPct || drift)) {
+                InterlockedExchange(&g_step, 11);
                 int r = gpuFanApplyTry(&g_gsave, pct);
+                InterlockedExchange(&g_step, 8);
                 if (r < 0) busy = 1;
                 else { ok = r; if (ok) { c->taken = 1; c->wroteAt = now; InterlockedExchange(&g_gpuNudge, 0); } }
             }
@@ -934,6 +942,7 @@ static DWORD WINAPI worker(LPVOID unused)
     for (;;) {
         ULONGLONG now = GetTickCount64();
         InterlockedExchange64(&g_beat, (LONG64)now);
+        InterlockedExchange(&g_step, 1);
         if (g_sio != SIO_OK && now >= nextDetect) {
             int st = SIO_WAIT;
             EnterCriticalSection(&g_pioCs);
@@ -954,6 +963,7 @@ static DWORD WINAPI worker(LPVOID unused)
         lstrcpynW(v.board, g_board, 64);
         lstrcpynW(v.chip, g_chip, 32);
         v.chipId = g_chipId; v.rev = g_rev; v.slot = g_slot; v.base = g_base; v.baseRaw = g_baseRaw;
+        InterlockedExchange(&g_step, 2);
         int boardOk = readBoard(&v);
         if (!boardOk) {                                          /* bus busy this second: keep the last live snapshot */
             EnterCriticalSection(&g_cs);
@@ -1015,6 +1025,7 @@ static DWORD WINAPI worker(LPVOID unused)
         static ULONGLONG lastGiAt;
         /* the first reading waits for ADLX (it is starting up then, under its lock), so Panel takes the GPU fans
          * as soon as possible instead of leaving them on the driver's own curve for the first seconds */
+        InterlockedExchange(&g_step, 3);
         int gr = lastGiAt ? gpuFanReadTry(&gi, full) : gpuFanRead(&gi, full);
         /* a failed read (the driver didn't answer for a moment), or a full read that suddenly says manual fan tuning
          * isn't there, counts as busy too: the last good reading stands in for up to 10 s. Before 2.9.51 one such
@@ -1035,7 +1046,9 @@ static DWORD WINAPI worker(LPVOID unused)
             gi.mft = o.mft; gi.nst = o.nst; memcpy(gi.stSpd, o.stSpd, sizeof gi.stSpd); memcpy(gi.stTmp, o.stTmp, sizeof gi.stTmp);
             gi.zeroSup = o.zeroSup; gi.zeroOn = o.zeroOn; gi.spdMin = o.spdMin; gi.spdMax = o.spdMax;
         }
+        InterlockedExchange(&g_step, 4);
         adlRead();
+        InterlockedExchange(&g_step, 5);
         v.gEdge = v.gHot = v.gMem = NAN;
         v.gRpm = v.gPct = -1;
         v.gpuOk = gi.ok || g_pmOk;
@@ -1097,13 +1110,16 @@ static DWORD WINAPI worker(LPVOID unused)
         lstrcpyW(v.srcName[FSRC_COOL], L"Coolant"); lstrcpyW(v.srcSub[FSRC_COOL], L"Titan 280 RX");
         lstrcpyW(v.srcName[FSRC_MB], L"Motherboard"); lstrcpynW(v.srcSub[FSRC_MB], g_chip, 48);
 
+        InterlockedExchange(&g_step, 6);
         if (now >= nextProc) { g_procs = procScan(); nextProc = now + 2000; }
         v.fanControlRunning = (g_procs & PR_FANCONTROL) != 0;
         v.warn[0] = 0;
         if (g_procs & PR_ARMOURY) lstrcpyW(v.warn, L"Armoury Crate is running and may change the fans");
         else if (g_procs & PR_GCC) lstrcpyW(v.warn, L"Gigabyte Control Center is running and may change the GPU fan");
 
+        InterlockedExchange(&g_step, 7);
         control(&v, &gi, now);
+        InterlockedExchange(&g_step, 0);
 
         EnterCriticalSection(&g_cs);
         g_next = v;
@@ -1159,6 +1175,15 @@ static DWORD WINAPI watchdog(LPVOID unused)
 }
 
 int fanWatchdogTrips(void) { return (int)g_wdTrips; }
+
+const wchar_t *fanLoopStep(void)
+{
+    static const wchar_t *const n[] = { L"publishing", L"Super I/O detect", L"motherboard sensors (PawnIO)", L"GPU fan read (ADLX)",
+        L"GPU sensors (ADL)", L"sensor bookkeeping", L"process scan", L"waiting for the fan settings lock", L"fan control",
+        L"motherboard fan write (PawnIO)", L"GPU fan save (ADLX)", L"GPU fan write (ADLX)" };
+    LONG s = g_step;
+    return s >= 0 && s < (LONG)(sizeof n / sizeof n[0]) ? n[s] : L"?";
+}
 
 void fanStart(HWND notify, UINT msg, int startDelayed)
 {
