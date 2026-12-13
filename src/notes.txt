@@ -437,3 +437,6 @@ v2.9.108
 
 v2.9.109
 - Tests: each test has its own Copy button on its row; it copies that test alone, tidy: its setup, how long it ran, and a line per reading (average, last 4 minutes, highest).
+
+v2.9.110
+- GPU tuning: a value the card does not take (e.g. a Max core clock offset past what the driver allows) is now said as such ("The card didn't take Max core clock -500 (kept -400)") and not written again, instead of being taken for an outside change three times and pausing.

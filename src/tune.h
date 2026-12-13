@@ -86,7 +86,7 @@ int gpuTuneRead(GpuTune *t);
 /* writes the keys in mask (only ones the card has, after range checks); reset: back to the card's defaults. 1 = all took */
 int gpuTuneApply(const int *val, unsigned mask, int reset);
 
-enum { GT_IDLE, GT_WAIT, GT_APPLIED, GT_REAPPLIED, GT_BLOCKED, GT_CRASH, GT_PAUSED, GT_ERROR, GT_NA };
+enum { GT_IDLE, GT_WAIT, GT_APPLIED, GT_REAPPLIED, GT_BLOCKED, GT_CRASH, GT_PAUSED, GT_ERROR, GT_NA, GT_REJECTED };
 #define GT_SLOTS 5
 typedef struct { unsigned mask; int val[GK_N]; } GtValues;   /* mask: the keys these values set */
 typedef struct {
@@ -109,6 +109,7 @@ typedef struct {
     int armed;                     /* enforcing applied */
     GtValues applied;              /* what Panel wrote last (the profile as it was at Apply) */
     int lastExternal;              /* the last re-apply followed an outside change */
+    int rejKey, rejWant, rejHave;  /* GT_REJECTED: the key the card did not take, what Panel wrote, what the card kept */
 } GtView;
 void gtStart(HWND notify, UINT msg, int startDelayed, int delayS);
 void gtUpdate(void);

@@ -2888,6 +2888,14 @@ static const wchar_t *gtStatus(const GtView *v, ARGB *c)
     case GT_CRASH: *c = C_AMBER; return L"Last apply may have crashed. Apply again?";
     case GT_PAUSED: *c = C_AMBER; return L"Changed externally 3 times in a minute \x00B7 paused";
     case GT_ERROR: *c = C_RED; return L"Apply failed \x00B7 see Copy diagnostics";
+    case GT_REJECTED: {
+        static wchar_t b[96];
+        static const wchar_t *const kn[GK_N] = { L"Core voltage", L"Power limit", L"Max core clock", L"Min core clock", L"VRAM clock", L"TDC" };
+        *c = C_AMBER;
+        if (v->rejKey >= 0 && v->rejKey < GK_N) swprintf(b, 96, L"The card didn't take %ls %+d (kept %+d)", kn[v->rejKey], v->rejWant, v->rejHave);
+        else lstrcpyW(b, L"The card didn't take the profile");
+        return b;
+    }
     default: return L"Not applied";
     }
 }
@@ -3857,8 +3865,9 @@ static int statusEval(wchar_t *msg, int n)
     for (int t = 0; t < FAN_NT; t++)
         if (fv->ctl[t] == FCTL_SAFE || fv->ctl[t] == FCTL_ERR) { lstrcpynW(msg, L"A fan is in safe mode", n); g_stTab = 2; return ST_WARN; }
     if (GetTickCount64() - fv->at > 8000) { lstrcpynW(msg, L"Fan loop stopped", n); g_stTab = 2; return ST_WARN; }
-    if (gv->state == GT_CRASH || gv->state == GT_ERROR || gv->state == GT_PAUSED || gv->state == GT_BLOCKED) {
+    if (gv->state == GT_CRASH || gv->state == GT_ERROR || gv->state == GT_PAUSED || gv->state == GT_BLOCKED || gv->state == GT_REJECTED) {
         lstrcpynW(msg, gv->state == GT_CRASH ? L"GPU tuning: last apply may have crashed" : gv->state == GT_BLOCKED ? L"GPU tuning blocked by Afterburner" :
+                       gv->state == GT_REJECTED ? L"GPU tuning: the card didn't take a value" :
                        gv->state == GT_PAUSED ? L"GPU tuning paused" : L"GPU tuning failed", n);
         g_stTab = 3; return ST_WARN;
     }
@@ -4043,9 +4052,11 @@ static void statusTick(void)
     if (gv->ok && gv->state != lastGt) {
         static const wchar_t *const gn[] = { L"not applied", L"waiting for the start delay", L"profile applied", L"re-applied after an outside change",
                                              L"blocked: MSI Afterburner is running", L"last apply may have crashed: not applied again until Apply",
-                                             L"paused: changed from outside 3 times in a minute", L"apply failed (Copy diagnostics on the GPU tab)", L"no Radeon with manual tuning" };
+                                             L"paused: changed from outside 3 times in a minute", L"apply failed (Copy diagnostics on the GPU tab)", L"no Radeon with manual tuning",
+                                             L"not taken by the card (a value past what the driver allows): not applied again" };
         int s = gv->state;
-        if (s >= 0 && s <= GT_NA)
+        if (s == GT_REJECTED) { ARGB cc; logAdd(LG_WARN, L"GPU tuning: %ls", gtStatus(gv, &cc)); }
+        else if (s >= 0 && s <= GT_NA)
             logAdd(s == GT_CRASH || s == GT_ERROR ? LG_ERR : s == GT_BLOCKED || s == GT_PAUSED || s == GT_REAPPLIED ? LG_WARN : LG_INFO, L"GPU tuning: %ls", gn[s]);
         lastGt = s;
     }

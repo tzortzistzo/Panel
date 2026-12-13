@@ -196,7 +196,7 @@ static DWORD WINAPI gtWorker(LPVOID unused)
     int crash = markerGet();                 /* left from a session that did not finish an apply */
     GtValues av;                             /* the values being kept: the profile as it was when applied */
     memset(&av, 0, sizeof av);
-    int armed = 0, state = crash ? GT_CRASH : GT_IDLE, external = 0, mismatch = 0;
+    int armed = 0, state = crash ? GT_CRASH : GT_IDLE, external = 0, mismatch = 0, verify = 0, rejKey = -1, rejWant = 0, rejHave = 0;
     int startPending = !crash && prof.atStartup;
     ULONGLONG start = GetTickCount64(), wroteAt = 0, hist[MAX_REAPPLY] = { 0 };
     ULONGLONG waitUntil = start + (ULONGLONG)(g_delayed ? g_delayS : 0) * 1000;
@@ -229,6 +229,23 @@ static DWORD WINAPI gtWorker(LPVOID unused)
         int wantReset = InterlockedExchange(&g_reqReset, 0);
         int wantApply = InterlockedExchange(&g_reqApply, 0);
 
+        /* 2.9.110: right after a write, a value the card did not take (e.g. a clock offset past what the driver allows) is
+         * the card's answer, not an outside change: say so and stop, instead of re-writing it 3 times and pausing */
+        if (ok && verify && !wantApply && !wantReset) {
+            if (match) verify = 0;
+            else if (now - wroteAt >= 2000) {
+                verify = 0;
+                rejKey = -1;
+                for (int k = 0; k < GK_N && rejKey < 0; k++) {
+                    if (!(av.mask & (1u << k)) || !t.has[k]) continue;
+                    int d = t.val[k] - av.val[k];
+                    if (d < -15 || d > 15 || ((k == GK_VOLT || k == GK_POWER) && d)) { rejKey = k; rejWant = av.val[k]; rejHave = t.val[k]; }
+                }
+                armed = 0; startPending = 0;
+                state = GT_REJECTED;
+                if (!g_stopping) markerSet(0);
+            }
+        }
         if (!ok) state = GT_NA;
         else if (ab) { if (state != GT_CRASH) state = GT_BLOCKED; }
         else if (wantReset) {
@@ -242,14 +259,14 @@ static DWORD WINAPI gtWorker(LPVOID unused)
             startPending = 0; external = 0; mismatch = 0; crash = 0;
             memset(hist, 0, sizeof hist);
             av = pv;
-            if (doWrite(&av, 0, &wroteAt)) { armed = 1; state = GT_APPLIED; }
+            if (doWrite(&av, 0, &wroteAt)) { armed = 1; state = GT_APPLIED; verify = 1; }
             else { armed = 0; state = GT_ERROR; }
         } else if (startPending) {
             if (now < waitUntil) state = GT_WAIT;
             else {
                 startPending = 0;
                 if (match) { armed = 1; state = GT_APPLIED; }
-                else if (doWrite(&av, 0, &wroteAt)) { armed = 1; state = GT_APPLIED; }
+                else if (doWrite(&av, 0, &wroteAt)) { armed = 1; state = GT_APPLIED; verify = 1; }
                 else state = GT_ERROR;
             }
         } else if (armed) {
@@ -289,6 +306,7 @@ static DWORD WINAPI gtWorker(LPVOID unused)
         v.armed = armed;
         v.applied = av;
         v.lastExternal = external;
+        v.rejKey = rejKey; v.rejWant = rejWant; v.rejHave = rejHave;
         v.waitS = state == GT_WAIT ? (int)((waitUntil - now + 999) / 1000) : 0;
         for (int i = 0; i < MAX_REAPPLY; i++) if (hist[i] && now - hist[i] < 60000) v.reapplies++;
         EnterCriticalSection(&g_cs);
