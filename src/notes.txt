@@ -418,3 +418,7 @@ v2.9.102
 v2.9.103
 - Self-healing: if the fan loop stays stuck for 20 s (a driver call that never returns), Panel gives the front and top fans to the BIOS and restarts itself, taking the fans back at once. At most 3 times in 30 minutes; after that the fans stay with the BIOS and the log says so.
 - Check for updates: when it finds a new version it installs it at once (no second click), and Panel comes back on the same page, in the same place.
+
+v2.9.104
+- Fans: "following" shows the live temperature (as in the header); the curve keeps working on the held value (hysteresis), shown under the graph.
+- Once: the names (Front Fans, Top Fans) and the top fans' curve (40/34 55/42 65/52 72/62 80/80 86/100) are put back after the old Panel 2.9.7 reset them.

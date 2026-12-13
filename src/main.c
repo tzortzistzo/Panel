@@ -2509,7 +2509,10 @@ static const wchar_t *ctlTag(const FanView *v, int t, ARGB *c, wchar_t *buf)
         else {
             wchar_t sn[48], tv[16];
             fanSourceText(v, &g_fcfg.c[t], sn);
-            fmtTemp(v->inT[t], tv);
+            /* the live reading, as in the header (2.9.104): the curve itself works on the held value (hysteresis), shown under the graph */
+            const FanCurve *fc = &g_fcfg.c[t];
+            float live = fc->mix == FMIX_ONE && fc->src >= 0 && fc->src < FSRC_N && !isnan(v->src[fc->src]) ? v->src[fc->src] : v->inT[t];
+            fmtTemp(live, tv);
             *c = C_ACCENT();
             swprintf(buf, 48, L"Following %ls %ls", sn, tv);
             return buf;
@@ -6252,6 +6255,25 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
         logAdd(LG_INFO, L"GPU fan: new Quiet curve in use (30/18 56/24 63/27 68/29 72/31 77/38 82/55 87/100); Normal kept as it was");
     }
     if (g_fanCfgFromBak) { logAdd(LG_WARN, L"Fan settings were unreadable (an older Panel ran?): restored from the backup copy"); saveFanCfg(); }
+    if (!regGet(L"FanFix104", 0)) {                      /* 2.9.104, once: the rest of what the old Panel 2.9.7 reset on 13 Dec:
+                                                          * the names and the top fans' curve (the last one set: 2.9.53) */
+        static const unsigned char dx[5] = { 40, 55, 65, 72, 80 }, dy[5] = { 30, 35, 45, 60, 100 };
+        static const unsigned char tx[6] = { 40, 55, 65, 72, 80, 86 }, ty[6] = { 34, 42, 52, 62, 80, 100 };
+        Curve *c = &g_fcfg.c[FT_CHASSIS].cv;
+        if (c->n == 5 && !memcmp(c->x, dx, 5) && !memcmp(c->y, dy, 5)) {
+            c->n = 6; memcpy(c->x, tx, 6); memcpy(c->y, ty, 6);
+            logAdd(LG_INFO, L"Top fans: your curve is back (40/34 55/42 65/52 72/62 80/80 86/100)");
+        }
+        if (!lstrcmpW(g_fcfg.c[FT_CHASSIS].name, L"Top Intake")) lstrcpyW(g_fcfg.c[FT_CHASSIS].name, L"Top Fans");
+        if (!lstrcmpW(g_fcfg.c[FT_CPU].name, L"Radiator Fans")) lstrcpyW(g_fcfg.c[FT_CPU].name, L"Front Fans");
+        if (!g_radName[0] || !lstrcmpW(g_radName, L"Radiator Fans") || !lstrcmpW(g_radName, L"Radiator fans")) {
+            lstrcpyW(g_radName, L"Front Fans"); g_radCount = 1;
+            regStr(L"RadName", NULL, 0, g_radName); regSet(L"RadCount", 1);
+        }
+        fanSetCfg(&g_fcfg);
+        saveFanCfg();
+        regSet(L"FanFix104", 1);
+    }
     if (!regGet(L"FanFix100", 0)) {                      /* 2.9.100, once: an old Panel 2.9.7 ran on 13 Dec and the fan settings went back
                                                           * to the defaults. The GPU curve in use was the Quiet one: put it back. */
         static const unsigned char gx[8] = { 30, 56, 60, 65, 71, 76, 81, 86 }, gy[8] = { 21, 30, 33, 38, 45, 55, 70, 100 };
