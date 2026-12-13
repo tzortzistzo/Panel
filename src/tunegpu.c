@@ -900,6 +900,27 @@ int gpuTuneApply(const int *val, unsigned mask, int reset)
                 }
         }
         StringCchPrintfW(g_writeDiag, ARRAYSIZE(g_writeDiag), L"ADL write (%s): %s", reset ? L"reset" : L"apply", ok ? L"ok" : err);
+        /* 2.9.111: some values the driver takes through ADL at first and then puts back a moment later (a Max core clock
+         * of -500 on a 9070 XT reverted to -400), while the same value through ADLX (what Adrenalin uses) stays. So: look
+         * again after 1.5 s, and if anything went back, write it through ADLX. */
+        int back = 0;
+        if (ok && !reset) {
+            Sleep(1500);
+            if (adlOd8Read(g_devId, o))
+                for (int k = 0; k < GK_N && !back; k++) {
+                    int id = kOd8Id[k];
+                    if (!req[id]) continue;
+                    int d = o->cur[id] - val[k], tol = (k == GK_FMAX || k == GK_FMIN || k == GK_VRAM) ? 15 : 0;
+                    if (d < -tol || d > tol) back = 1;
+                }
+        }
+        if (!ok || back) {
+            wchar_t was[200];
+            StringCchCopyW(was, ARRAYSIZE(was), g_writeDiag);
+            int ok2 = applyAdlx(val, mask, reset);
+            StringCchPrintfW(g_writeDiag, ARRAYSIZE(g_writeDiag), L"%s%s; then ADLX: %s", was, back ? L" but went back" : L"", ok2 ? L"ok" : L"failed");
+            ok = ok2;
+        }
     } else ok = applyAdlx(val, mask, reset);
     g_writes++;
     if (!ok) g_writeFails++;

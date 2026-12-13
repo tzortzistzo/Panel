@@ -440,3 +440,6 @@ v2.9.109
 
 v2.9.110
 - GPU tuning: a value the card does not take (e.g. a Max core clock offset past what the driver allows) is now said as such ("The card didn't take Max core clock -500 (kept -400)") and not written again, instead of being taken for an outside change three times and pausing.
+
+v2.9.111
+- GPU tuning: a value the driver takes through ADL and then puts back a moment later (Max core clock -500 went back to -400, while Adrenalin could set it) is now written through ADLX, the way Adrenalin does it.
