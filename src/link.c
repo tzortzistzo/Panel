@@ -704,9 +704,9 @@ static float ledHeat(void)
 #define CAL_N 6
 static const BYTE kCalRGB[CAL_N][3] = { { 0, 0, 0 }, { 255, 0, 0 }, { 0, 255, 0 }, { 0, 0, 255 }, { 128, 128, 128 }, { 0, 0, 0 } };
 static const wchar_t *const kCalName[CAL_N] = { L"LEDs off", L"Red", L"Green", L"Blue", L"White 50%", L"LEDs off again" };
-#define CAL_MIN_S   150                        /* every step at least this long */
-#define CAL_MAX_S   540                        /* and at most this: then its last minute is used as it is */
-#define CAL_WIN     90                         /* settled: the last 90 s within 0.2 C, and their two ends within 0.1 C */
+#define CAL_MIN_S   300                        /* every step at least 5 min: the sensor warms with a long tail (2.9.93) */
+#define CAL_MAX_S   780                        /* and at most 13 min: then its last minute is used as it is */
+#define CAL_WIN     120                        /* settled: the last 2 min within 0.15 C, and their two ends within 0.05 C */
 static volatile LONG g_calReq;                 /* 1 start, 2 cancel */
 static LkCalStatus g_calSt;                      /* under g_cs */
 static struct {
@@ -755,9 +755,9 @@ static int calTick(ULONGLONG tick, float raw, float cpu)
     if (g_c.nring >= CAL_WIN) {
         float mn = 1e9f, mx = -1e9f, a = 0, b = 0;
         for (int i = g_c.nring - CAL_WIN; i < g_c.nring; i++) { mn = fminf(mn, g_c.ring[i]); mx = fmaxf(mx, g_c.ring[i]); }
-        for (int i = 0; i < 20; i++) { a += g_c.ring[g_c.nring - CAL_WIN + i]; b += g_c.ring[g_c.nring - 20 + i]; }
+        for (int i = 0; i < 30; i++) { a += g_c.ring[g_c.nring - CAL_WIN + i]; b += g_c.ring[g_c.nring - 30 + i]; }
         spread = mx - mn;
-        settled = spread <= 0.21f && fabsf(b - a) / 20 <= 0.1f;
+        settled = spread <= 0.16f && fabsf(b - a) / 30 <= 0.05f;
     }
     EnterCriticalSection(&g_cs);
     g_calSt.step = g_c.step; g_calSt.nsteps = CAL_N; g_calSt.secs = (int)((tick - g_c.startAt) / 1000); g_calSt.stepSecs = secs;

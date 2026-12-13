@@ -376,3 +376,6 @@ v2.9.91
 v2.9.92
 - AIO > LED heat: "Calibrate heat" measures how much the pump cap LEDs warm the liquid sensor, by itself, at idle (~30 min): LEDs off, then red, green, blue alone at full and 50% white, each until the liquid settles, then off again (the two offs take the room drift out). Pump and fans are held steady meanwhile; it stops if the CPU heats up, iCUE starts, the PC sleeps or the hub stops answering.
 - From then on the liquid temperature has the LED heat taken off all the time (games too), worked out from the colours Panel sends (any colour, brightness or effect, averaged over ~2 min as the sensor warms slowly). The header, AIO, overlay, the Coolant sensor and the fan curves use it; the AIO Liquid row shows the sensor as read and what was taken off. The liquid safety limits still use the sensor as read.
+
+v2.9.93
+- LED heat test waits longer for the sensor: every step at least 5 min (was 2.5), settled only when the last 2 min stay within 0.15 C with their ends within 0.05 C (was 90 s, 0.2 / 0.1 C), at most 13 min. About 40 min in all.

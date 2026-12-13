@@ -1757,7 +1757,7 @@ static void paintPump(void)
         button(H_LEDCAL, R - 104, yy + (ROW - 30) / 2.0f, 104, 30, run ? L"Cancel" : L"Calibrate heat");
         yy += ROW; sep(x, yy);
         if (run) {                                       /* progress: the step, a bar over the six steps, the minutes */
-            float f = (cs.step + fminf(cs.stepSecs / 240.0f, 0.95f)) / (float)(cs.nsteps ? cs.nsteps : 6);
+            float f = (cs.step + fminf(cs.stepSecs / 420.0f, 0.95f)) / (float)(cs.nsteps ? cs.nsteps : 6);
             text(cs.msg, x + 16, yy + 6, COLW - 32, 20, 12, 1, T.text, 0);
             fillRR(x + 16, yy + 32, COLW - 32 - 70, 5, 2.5f, T.track);
             fillRR(x + 16, yy + 32, (COLW - 32 - 70) * f, 5, 2.5f, C_ACCENT());
@@ -1767,7 +1767,7 @@ static void paintPump(void)
         } else if (cs.state == CAL_DONE || cs.state == CAL_FAILED) {
             textWrap(cs.msg, x + 16, yy + 6, COLW - 32, ROW - 8, 11.5f, cs.state == CAL_FAILED ? C_AMBER : T.sub);
         } else {
-            textWrap(L"About 30 min with the PC idle. Panel switches the lights itself (off, red, green, blue, 50% white, off) "
+            textWrap(L"About 40 min with the PC idle. Panel switches the lights itself (off, red, green, blue, 50% white, off) "
                      L"and holds the pump and fans steady while it measures.", x + 16, yy + 6, COLW - 32, ROW - 8, 11, T.sub);
         }
     }
@@ -5252,7 +5252,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             lkCalGet(&cs);
             if (cs.state == CAL_RUNNING) lkCalCancel();
             else if (MessageBoxW(hwnd, L"Panel will measure how much the pump's LEDs warm the liquid sensor.\n\n"
-                                 L"Leave the PC idle for about 30 minutes (no games, no heavy work). Panel turns the LEDs off, "
+                                 L"Leave the PC idle for about 40 minutes (no games, no heavy work). Panel turns the LEDs off, "
                                  L"then red, green, blue and 50% white, waiting each time for the liquid to settle, "
                                  L"and holds the pump and fans steady meanwhile. Your lighting comes back at the end.\n\nStart now?",
                                  L"Calibrate LED heat", MB_OKCANCEL | MB_ICONINFORMATION) == IDOK) {
