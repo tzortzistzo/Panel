@@ -660,6 +660,7 @@ static int buildColors(const Settings *s, double t, BYTE *out)
  * give the heat of any colour and brightness. Panel draws every effect itself, so it knows the colours at every frame. */
 static LedCal g_cal;                           /* under g_cs */
 static int g_started;                          /* lkStart ran (g_cs exists) */
+static volatile LONG g_corrOn;                 /* take the LED heat off the liquid (the user's switch, off by default) */
 static float g_duty[3] = { NAN, NAN, NAN };     /* the pump LEDs' mean value per channel (0..1), averaged over ~2 min */
 static ULONGLONG g_dutyAt;
 
@@ -694,18 +695,27 @@ static float ledHeat(void)
     EnterCriticalSection(&g_cs);
     c = g_cal;
     LeaveCriticalSection(&g_cs);
-    if (!c.valid || isnan(g_duty[0])) return 0;
-    float h = 0;
-    for (int i = 0; i < 3; i++) if (g_duty[i] > 0.001f) h += c.k[i] * powf(g_duty[i], c.gamma);
-    return h;
+    if (!c.valid || c.ver != 2 || isnan(g_duty[0])) return 0;
+    /* measured, not assumed: heat against the total light T = R + G + B (0..3, each 0..1), through the measured points
+     * T 0 -> 0, T 1 -> one colour at full (the mean of the three), T 1.5 -> white 50%, T 3 -> white 100%, straight
+     * lines between them. Then weighted by which colours are lit (the three measured within a few tenths of each other). */
+    float T = g_duty[0] + g_duty[1] + g_duty[2];
+    if (T < 0.003f) return 0;
+    float km = (c.k[0] + c.k[1] + c.k[2]) / 3, t50 = 3 * 128.0f / 255.0f;
+    float h;
+    if (T <= 1) h = km * T;
+    else if (T <= t50) h = km + (c.h50 - km) * (T - 1) / (t50 - 1);
+    else h = c.h50 + (c.h100 - c.h50) * (T - t50) / (3 - t50);
+    if (km > 0.2f) h *= (c.k[0] * g_duty[0] + c.k[1] * g_duty[1] + c.k[2] * g_duty[2]) / (km * T);
+    return h > 0 ? h : 0;
 }
 
-/* the test: off, red, green, blue, 50% white, off again (the two offs give the room's drift, taken off the others) */
-#define CAL_N 6
-static const BYTE kCalRGB[CAL_N][3] = { { 0, 0, 0 }, { 255, 0, 0 }, { 0, 255, 0 }, { 0, 0, 255 }, { 128, 128, 128 }, { 0, 0, 0 } };
-static const wchar_t *const kCalName[CAL_N] = { L"LEDs off", L"Red", L"Green", L"Blue", L"White 50%", L"LEDs off again" };
+/* the test: off, red, green, blue, white 50%, white 100%, off again (the two offs give the room's drift, taken off the others) */
+#define CAL_N 7
+static const BYTE kCalRGB[CAL_N][3] = { { 0, 0, 0 }, { 255, 0, 0 }, { 0, 255, 0 }, { 0, 0, 255 }, { 128, 128, 128 }, { 255, 255, 255 }, { 0, 0, 0 } };
+static const wchar_t *const kCalName[CAL_N] = { L"LEDs off", L"Red", L"Green", L"Blue", L"White 50%", L"White 100%", L"LEDs off again" };
 #define CAL_MIN_S   300                        /* every step at least 5 min: the sensor warms with a long tail */
-#define CAL_MAX_S   1800                       /* a step that has not settled in 30 min stops the test (2.9.94) */
+#define CAL_MAX_S   3600                       /* a step still moving after 60 min: its end worked out from its curve (2.9.97) */
 #define CAL_WIN     240                        /* judged on the last 4 min: a least-squares line through every reading (2.9.96) */
 static volatile LONG g_calReq;                 /* 1 start, 2 cancel */
 static LkCalStatus g_calSt;                      /* under g_cs */
@@ -715,10 +725,69 @@ static struct {
     float ring[CAL_MAX_S + 8];
     int nring;
     float val[CAL_N];
-    ULONGLONG at[CAL_N];
+    ULONGLONG at[CAL_N];                         /* wall clock, ms (so a test can carry on after Panel restarts) */
+    int est[CAL_N];
     float pump, fan, cpu0, frozen, slope;
     int cpuHot;
 } g_c;
+
+static ULONGLONG wallMs(void)
+{
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    return (((ULONGLONG)ft.dwHighDateTime << 32) | ft.dwLowDateTime) / 10000;
+}
+
+/* where a step's reading is heading. A sensor warmed (or cooled) by a steady source approaches its end like
+ * y = end - B e^(-t/tau): with three averages a fixed time apart, end = y3 + (y3 - y2)^2 / ((y2 - y1) - (y3 - y2)).
+ * Used only on a clear, slowing curve; otherwise (or when it lands far off) the last minute as read. */
+static float calFinal(const float *r, int n, int *est)
+{
+    int m = n < 60 ? n : 60;
+    double last = 0;
+    for (int i = n - m; i < n; i++) last += r[i];
+    last /= m;
+    *est = 0;
+    if (n < 360) return (float)last;
+    int p1 = 120, p3 = n - 60, p2 = (p1 + p3) / 2;
+    double y[3] = { 0, 0, 0 };
+    int ps[3] = { p1, p2, p3 };
+    for (int k = 0; k < 3; k++) { for (int i = 0; i < 60; i++) y[k] += r[ps[k] + i]; y[k] /= 60; }
+    double d1 = y[1] - y[0], d2 = y[2] - y[1];
+    if (fabs(d1) < 0.15 || d1 * d2 <= 0 || fabs(d2) >= fabs(d1) * 0.75) return (float)last;   /* clearly slowing only */
+    double extra = d2 * d2 / (d1 - d2), cap = fabs(y[2] - y[0]);
+    if (cap > 1.5) cap = 1.5;                       /* never more than the step already moved (tested on noisy curves) */
+    if (fabs(extra) > cap || extra * d2 < 0) return (float)last;
+    if (fabs(extra) >= 0.05) *est = 1;
+    return (float)(y[2] + extra);
+}
+
+/* an unfinished test, kept in the registry after each step so it can carry on after Panel restarts (an update, a crash) */
+#define CAL_KEY L"Software\\TitanControl"
+typedef struct { unsigned ver; int step; float val[CAL_N]; ULONGLONG at[CAL_N]; int est[CAL_N]; float pump, fan; ULONGLONG savedAt; } CalSave;
+static void calSave(int keep)
+{
+    HKEY k;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, CAL_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) != ERROR_SUCCESS) return;
+    if (!keep) RegDeleteValueW(k, L"LedCalRun");
+    else {
+        CalSave c = { 2, g_c.step, { 0 }, { 0 }, { 0 }, g_c.pump, g_c.fan, wallMs() };
+        memcpy(c.val, g_c.val, sizeof c.val); memcpy(c.at, g_c.at, sizeof c.at); memcpy(c.est, g_c.est, sizeof c.est);
+        RegSetValueExW(k, L"LedCalRun", 0, REG_BINARY, (const BYTE *)&c, sizeof c);
+    }
+    RegCloseKey(k);
+}
+static int calLoad(CalSave *c)
+{
+    HKEY k;
+    DWORD type, sz = sizeof *c;
+    int ok = 0;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, CAL_KEY, 0, KEY_QUERY_VALUE, &k) != ERROR_SUCCESS) return 0;
+    ok = RegQueryValueExW(k, L"LedCalRun", NULL, &type, (BYTE *)c, &sz) == ERROR_SUCCESS && type == REG_BINARY && sz == sizeof *c &&
+         c->ver == 2 && c->step >= 1 && c->step < CAL_N && wallMs() - c->savedAt < 3ull * 3600 * 1000;   /* at most 3 h old */
+    RegCloseKey(k);
+    return ok;
+}
 
 static void calMsg(int state, const wchar_t *fmt, ...)
 {
@@ -733,6 +802,7 @@ static void calMsg(int state, const wchar_t *fmt, ...)
 
 static void calStop(int state, const wchar_t *why)
 {
+    if (state == CAL_DONE || state == CAL_IDLE) calSave(0);   /* finished or cancelled: nothing to carry on with */
     g_c.on = 0;
     calMsg(state, L"%ls", why);
     InterlockedExchange(&g_setDirty, 1);       /* the user's lighting back */
@@ -781,25 +851,19 @@ static int calTick(ULONGLONG tick, float raw, float cpu)
                  kCalName[g_c.step], raw, g_c.slope, secs < CAL_MIN_S ? L"" : settled ? L" \x00B7 settled" : L" \x00B7 waiting");
     else swprintf(g_calSt.msg, 120, L"Step %d of %d \x00B7 %ls \x00B7 sensor %.1f\x00B0", g_c.step + 1, CAL_N, kCalName[g_c.step], raw);
     LeaveCriticalSection(&g_cs);
-    if (secs < CAL_MIN_S || !settled) {
-        if (secs >= CAL_MAX_S) {
-            wchar_t w[120];
-            swprintf(w, 120, L"Stopped: %ls did not settle in 30 min (still moving %.2f\x00B0/min). Room temperature changing?",
-                     kCalName[g_c.step], g_c.slope);
-            calStop(CAL_FAILED, w);
-            return 0;
-        }
-        return 1;
-    }
+    if (secs < CAL_MIN_S || (!settled && secs < CAL_MAX_S)) return 1;
 
-    /* this step's value: its last minute */
-    int n = g_c.nring < 60 ? g_c.nring : 60;
-    double m = 0;
-    for (int i = g_c.nring - n; i < g_c.nring; i++) m += g_c.ring[i];
-    g_c.val[g_c.step] = (float)(m / n);
-    g_c.at[g_c.step] = tick;
+    /* this step's value: where its curve was heading (the last minute when the curve is not clear) */
+    g_c.val[g_c.step] = calFinal(g_c.ring, g_c.nring, &g_c.est[g_c.step]);
+    g_c.at[g_c.step] = wallMs();
     if (!settled) g_c.unsettled++;
+    EnterCriticalSection(&g_cs);
+    g_calSt.done = g_c.step + 1;
+    memcpy(g_calSt.val, g_c.val, sizeof g_calSt.val);
+    memcpy(g_calSt.estimated, g_c.est, sizeof g_calSt.estimated);
+    LeaveCriticalSection(&g_cs);
     if (++g_c.step < CAL_N) {
+        calSave(1);
         g_c.stepAt = tick;
         g_c.nring = 0;
         InterlockedExchange(&g_setDirty, 1);
@@ -808,30 +872,27 @@ static int calTick(ULONGLONG tick, float raw, float cpu)
 
     /* the result: each colour against the idle line between the two offs */
     double t0 = (double)g_c.at[0], t5 = (double)g_c.at[CAL_N - 1];
-    float off0 = g_c.val[0], off5 = g_c.val[CAL_N - 1], k[3], w;
+    float off0 = g_c.val[0], off5 = g_c.val[CAL_N - 1], k[3], w50, w100;
 #define BASE(i) (off0 + (off5 - off0) * (float)(((double)g_c.at[i] - t0) / (t5 - t0)))
     for (int c = 0; c < 3; c++) k[c] = g_c.val[1 + c] - BASE(1 + c);
-    w = g_c.val[4] - BASE(4);
+    w50 = g_c.val[4] - BASE(4);
+    w100 = g_c.val[5] - BASE(5);
 #undef BASE
     float drift = off5 - off0;
-    if (k[0] < -0.6f || k[1] < -0.6f || k[2] < -0.6f || fabsf(drift) > 2.5f) {
+    if (k[0] < -0.6f || k[1] < -0.6f || k[2] < -0.6f || w50 < -0.6f || w100 < -0.6f || fabsf(drift) > 2.5f) {
         calStop(CAL_FAILED, L"Stopped: the readings drifted too much (room temperature changing?). Run it again later.");
         return 0;
     }
     for (int c = 0; c < 3; c++) if (k[c] < 0) k[c] = 0;
-    float sum = k[0] + k[1] + k[2], gamma = 1.0f;
-    if (sum >= 0.8f && w > 0.05f) {                 /* 50% white against full: how heat scales with brightness */
-        gamma = logf(w / sum) / logf(128.0f / 255.0f);
-        if (gamma < 0.5f) gamma = 0.5f;
-        if (gamma > 2.0f) gamma = 2.0f;
-    }
-    LedCal c = { { k[0], k[1], k[2] }, gamma, g_c.pump, drift, 1 };
+    if (w50 < 0) w50 = 0;
+    if (w100 < 0) w100 = 0;
+    LedCal c = { 2, { k[0], k[1], k[2] }, w50, w100, g_c.pump, drift, 1 };
     EnterCriticalSection(&g_cs);
     g_cal = c;
     LeaveCriticalSection(&g_cs);
     wchar_t r[120];
-    swprintf(r, 120, L"Done: red +%.1f\x00B0, green +%.1f\x00B0, blue +%.1f\x00B0 \x00B7 white at full \x2248 +%.1f\x00B0%ls",
-             k[0], k[1], k[2], sum, g_c.unsettled ? L"" : L"");
+    swprintf(r, 120, L"Done: red +%.1f\x00B0, green +%.1f\x00B0, blue +%.1f\x00B0, white 50%% +%.1f\x00B0, white 100%% +%.1f\x00B0 \x00B7 room drift %+.1f\x00B0",
+             k[0], k[1], k[2], w50, w100, drift);
     calStop(CAL_DONE, r);
     return 0;
 }
@@ -1110,7 +1171,29 @@ static DWORD WINAPI worker(LPVOID unused)
         {
             LONG rq = InterlockedExchange(&g_calReq, 0);
             if (rq == 2 && g_c.on) calStop(CAL_IDLE, L"Cancelled");
+            if (rq == 4) calSave(0);
+            if (rq == 3 && !g_c.on) {
+                CalSave cv;
+                if (calLoad(&cv)) {
+                    memset(&g_c, 0, sizeof g_c);
+                    g_c.on = 1; g_c.startAt = g_c.stepAt = tick;
+                    g_c.step = cv.step; g_c.pump = cv.pump; g_c.fan = cv.fan; g_c.cpu0 = NAN;
+                    memcpy(g_c.val, cv.val, sizeof g_c.val); memcpy(g_c.at, cv.at, sizeof g_c.at); memcpy(g_c.est, cv.est, sizeof g_c.est);
+                    g_c.frozen = g_st.liquid;
+                    EnterCriticalSection(&g_cs);
+                    g_calSt.done = cv.step;
+                    memcpy(g_calSt.val, cv.val, sizeof g_calSt.val);
+                    memcpy(g_calSt.estimated, cv.est, sizeof g_calSt.estimated);
+                    LeaveCriticalSection(&g_cs);
+                    calMsg(CAL_RUNNING, L"Step %d of %d \x00B7 %ls \x00B7 carrying on", cv.step + 1, CAL_N, kCalName[cv.step]);
+                    InterlockedExchange(&g_setDirty, 1);
+                }
+            }
             if (rq == 1 && !g_c.on) {
+                calSave(0);
+                EnterCriticalSection(&g_cs);
+                g_calSt.done = 0;
+                LeaveCriticalSection(&g_cs);
                 memset(&g_c, 0, sizeof g_c);
                 g_c.on = 1; g_c.startAt = g_c.stepAt = tick;
                 g_c.pump = isnan(curPump) ? 70.0f : curPump; g_c.fan = curFan; g_c.cpu0 = NAN;
@@ -1143,7 +1226,7 @@ static DWORD WINAPI worker(LPVOID unused)
             /* the LEDs' heat taken off (2.9.92); during the test the curves see the liquid as it was when it began */
             int calOn = calTick(tick, raw, cpu);
             float heat = calOn || isnan(raw) ? 0 : ledHeat();
-            if (!isnan(raw)) liquid = raw - heat;
+            if (!isnan(raw)) liquid = g_corrOn ? raw - heat : raw;
             if (calOn && !isnan(g_c.frozen)) liquid = g_c.frozen;
             g_liqForFx = liquid;
 
@@ -1219,6 +1302,7 @@ static DWORD WINAPI worker(LPVOID unused)
             g_st.liquid = liquid;
             g_st.liquidRaw = raw;
             g_st.ledHeat = heat;
+            g_st.ledCorr = (int)g_corrOn;
             g_st.fanPct = (int)(curFan + 0.5f);
             g_st.pumpPct = (int)(curPump + 0.5f);
             g_st.sensorUsed = isnan(smooth) ? src : smooth;
@@ -1291,6 +1375,17 @@ void lkGetLedCal(LedCal *c)
     EnterCriticalSection(&g_cs); *c = g_cal; LeaveCriticalSection(&g_cs);
 }
 void lkCalStart(void) { InterlockedExchange(&g_calReq, 1); }
+void lkSetLedCorr(int on) { InterlockedExchange(&g_corrOn, on ? 1 : 0); }
+void lkCalResume(void) { InterlockedExchange(&g_calReq, 3); }
+void lkCalDiscard(void) { InterlockedExchange(&g_calReq, 4); }
+int lkCalSaved(int *step, int *ageMin)
+{
+    CalSave c;
+    if (g_c.on || !calLoad(&c)) return 0;
+    if (step) *step = c.step;
+    if (ageMin) *ageMin = (int)((wallMs() - c.savedAt) / 60000);
+    return 1;
+}
 void lkCalCancel(void) { InterlockedExchange(&g_calReq, 2); }
 void lkCalGet(LkCalStatus *st)
 {

@@ -107,7 +107,7 @@ static unsigned accentRgb(void) { return T.dark ? ACCENT_DARK : ACCENT_LIGHT; }
 enum { H_NONE, H_TAB, H_EXITINFO, H_PUMPMODE, H_THEME, H_TARGET, H_FX, H_FX2, H_FX3, H_FX4, H_GROUP, H_SLOT, H_SWATCH, H_PALETTE, H_BRIGHT, H_SPEED, H_SYNC, H_PROFILE, H_COPY,
        H_SENSOR, H_VIEW, H_CURVE, H_POINT, H_GRAPH, H_ADDPT, H_DELPT, H_AUTOSTART, H_QUITICUE, H_CPUINFO, H_TCSAVE, H_TCCHECK, H_TCINFO, H_FCOPY,
        H_FMASTER, H_FEN, H_FCURVE, H_FSENSOR, H_FSTEP, H_FSLIDER, H_FAUTO, H_FRPM, H_FGQUIET, H_SENSORDD, H_PUMPDD, H_FADV, H_RGBON, H_GOCURVES, H_RADROW, H_VERINST, H_THEMESEG,
-       H_GTSTEP, H_GTSLIDER, H_GTAPPLY, H_GTRESET, H_GTCUR, H_GTSTART, H_GTCOPY, H_GTSLOT, H_GTSAVE, H_GTCLEAR, H_OSDON, H_OSDITEM, H_GTAUTO, H_RTSSSTART, H_GTLOCK, H_STATUS, H_LOGS, H_CVEDIT, H_CVREVERT, H_CVDONE, H_UPDATE, H_UPDCHECK, H_UPDLOCK, H_UPDVERS, H_LEDCAL };
+       H_GTSTEP, H_GTSLIDER, H_GTAPPLY, H_GTRESET, H_GTCUR, H_GTSTART, H_GTCOPY, H_GTSLOT, H_GTSAVE, H_GTCLEAR, H_OSDON, H_OSDITEM, H_GTAUTO, H_RTSSSTART, H_GTLOCK, H_STATUS, H_LOGS, H_CVEDIT, H_CVREVERT, H_CVDONE, H_UPDATE, H_UPDCHECK, H_UPDLOCK, H_UPDVERS, H_LEDCAL, H_LEDCORR, H_REC };
 
 #define WM_X_STATUS (WM_APP + 1)
 #define WM_X_EDIT   (WM_APP + 2)
@@ -687,7 +687,8 @@ static void ledCalLoad(void)
     DWORD type, sz = sizeof c;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, KEY_QUERY_VALUE, &k) != ERROR_SUCCESS) return;
     if (RegQueryValueExW(k, L"LedCal", NULL, &type, (BYTE *)&c, &sz) == ERROR_SUCCESS && type == REG_BINARY && sz == sizeof c && c.valid &&
-        c.k[0] >= 0 && c.k[0] < 25 && c.k[1] >= 0 && c.k[1] < 25 && c.k[2] >= 0 && c.k[2] < 25 && c.gamma >= 0.5f && c.gamma <= 2.0f)
+        c.ver == 2 && c.k[0] >= 0 && c.k[0] < 25 && c.k[1] >= 0 && c.k[1] < 25 && c.k[2] >= 0 && c.k[2] < 25 &&
+        c.h50 >= 0 && c.h50 < 30 && c.h100 >= 0 && c.h100 < 30)
         lkSetLedCal(&c);
     RegCloseKey(k);
 }
@@ -1211,6 +1212,8 @@ static int layoutHeight(void)
     if (gpu > bottom) bottom = gpu;
     if (fans > bottom) bottom = fans;
     if (tune > bottom) bottom = tune;
+    float tests = G_Y + 2 * ROW + 50 + 40 + 16 * 19 + 10;   /* the Tests page with two SSDs */
+    if (tests > bottom) bottom = tests;
     return (int)(bottom + 14 + 46);
 }
 
@@ -1222,7 +1225,7 @@ static void paintHeader(void)
     wchar_t sub[160], v[24];
     fillRR(LCOL, HY, WIN_W - LCOL - RMARG, HH, 14, T.group);
     /* the page's name; the navigation is on the left now */
-    static const wchar_t *titles[6] = { L"AIO", L"Volts", L"Fans & Temps", L"GPU", L"Game Overlay", L"Settings" };   /* by g_tab */
+    static const wchar_t *titles[7] = { L"AIO", L"Volts", L"Fans & Temps", L"GPU", L"Game Overlay", L"Settings", L"Tests" };   /* by g_tab */
     float after = LCOL + 20;
     text(titles[g_tab], after, HY + 12, 300, 30, 20, 1, T.text, 0);
 
@@ -1241,6 +1244,8 @@ static void paintHeader(void)
         else swprintf(sub, 160, L"%ls \x00B7 %ls", gv->cur.name[0] ? gv->cur.name : L"Radeon", gtStatus(gv, &c));
     } else if (g_tab == 5) {
         swprintf(sub, 160, L"Panel %ls \x00B7 start-up and updates", PANEL_VERSION);
+    } else if (g_tab == 6) {
+        lstrcpyW(sub, L"Record everything while you play, then compare two runs");
     } else if (g_tab == 4) {
         const OsdView *ov = osdView();
         lstrcpyW(sub, !ov->ok ? L"Reading\x2026" : !ov->rtssProc ? L"RTSS is not running" : ov->rtss == RT_OK ? L"Showing in games through RTSS" :
@@ -1703,10 +1708,11 @@ static void paintPump(void)
         if (cst.state == CAL_RUNNING && !isnan(g_st.liquidRaw)) {   /* the shown value is held during the test: say what the sensor reads */
             wchar_t rv2[16]; fmtTemp(g_st.liquidRaw, rv2);
             swprintf(lsub, 64, L"held for the LED test \x00B7 sensor %ls", rv2);
-        } else if (g_st.ledHeat > 0.05f && !isnan(g_st.liquidRaw)) {
+        } else if (g_st.ledHeat > 0.05f && g_st.ledCorr && !isnan(g_st.liquidRaw)) {
             wchar_t rv2[16]; fmtTemp(g_st.liquidRaw, rv2);
             swprintf(lsub, 64, L"sensor %ls \x00B7 LED heat \x2212%.1f\x00B0", rv2, g_st.ledHeat);
-        } else lstrcpyW(lsub, L"the AIO's own sensor");
+        } else if (g_st.ledHeat > 0.05f) swprintf(lsub, 64, L"as read \x00B7 LED heat \x2248%.1f\x00B0, not taken off", g_st.ledHeat);
+        else lstrcpyW(lsub, L"the AIO's own sensor");
         rowLabel(x, y, ROW, L"Liquid", lsub, 240);
     }
     fmtTemp(g_st.liquid, v);
@@ -1753,12 +1759,17 @@ static void paintPump(void)
         float ty = G_Y + (4 + radRow) * ROW + 14 + 32 + 22, gy = ty + 30;
         sectionTitle(L"LED heat", x, ty);
         int run = cs.state == CAL_RUNNING;
-        group(x, gy, 2 * ROW);
+        group(x, gy, 3 * ROW);
         float yy = gy;
         wchar_t sb[96];
-        if (lc.valid) swprintf(sb, 96, L"red +%.1f\x00B0 \x00B7 green +%.1f\x00B0 \x00B7 blue +%.1f\x00B0 at full", lc.k[0], lc.k[1], lc.k[2]);
-        else lstrcpyW(sb, L"not measured: the liquid shows the sensor as read");
-        rowLabel(x, yy, ROW, L"Correction", sb, 300);
+        /* the switch: off by default, the liquid as read until the user turns it on */
+        rowLabel(x, yy, ROW, L"Take LED heat off the liquid", g_st.ledCorr ? L"on: the liquid without the LEDs' heat" : L"off: the liquid as the sensor reads it", 300);
+        toggle(H_LEDCORR, R, yy + ROW / 2.0f, g_st.ledCorr);
+        yy += ROW; sep(x, yy);
+        if (lc.valid && lc.ver == 2) swprintf(sb, 96, L"R +%.1f\x00B0 \x00B7 G +%.1f\x00B0 \x00B7 B +%.1f\x00B0 \x00B7 white 50%% +%.1f\x00B0 \x00B7 100%% +%.1f\x00B0",
+                                         lc.k[0], lc.k[1], lc.k[2], lc.h50, lc.h100);
+        else lstrcpyW(sb, L"not measured yet");
+        rowLabel(x, yy, ROW, L"Measured", sb, 300);
         button(H_LEDCAL, R - 104, yy + (ROW - 30) / 2.0f, 104, 30, run ? L"Cancel" : L"Calibrate heat");
         yy += ROW; sep(x, yy);
         if (run) {                                       /* progress: the step, a bar over the six steps, the minutes */
@@ -1772,7 +1783,7 @@ static void paintPump(void)
         } else if (cs.state == CAL_DONE || cs.state == CAL_FAILED) {
             textWrap(cs.msg, x + 16, yy + 6, COLW - 32, ROW - 8, 11.5f, cs.state == CAL_FAILED ? C_AMBER : T.sub);
         } else {
-            textWrap(L"40\x2013" L"60 min with the PC idle; each step waits until the liquid has settled. Panel switches the lights itself (off, red, green, blue, 50% white, off) "
+            textWrap(L"About 60\x2013" L"90 min with the PC idle; each step waits until the liquid has settled (it carries on by itself if Panel restarts). Panel switches the lights itself (off, red, green, blue, white 50%, white 100%, off) "
                      L"and holds the pump and fans steady while it measures.", x + 16, yy + 6, COLW - 32, ROW - 8, 11, T.sub);
         }
     }
@@ -3315,8 +3326,9 @@ static void lucide(const float *d, float cx, float cy, float size, ARGB c)
 
 /* the sidebar's icons: AIO, Volts, GPU, Fans & Temps, Game Overlay, Settings (Lucide: droplets, zap, gpu, fan,
  * gamepad-2, settings) */
-static void navIcon(int i, float cx, float cy, ARGB c) { if (i >= 0 && i < 6) lucide(kNavIco[i], cx, cy, 19, c); }
+static void navIcon(int i, float cx, float cy, ARGB c) { if (i >= 0 && i < 7) lucide(kNavIco[i], cx, cy, 19, c); }
 
+static int recOn(void);
 static void paintSidebar(void)
 {
     float x = 18, w = SIDE_W - 18, y = HY;
@@ -3340,6 +3352,19 @@ static void paintSidebar(void)
         text(names[i], x + 50, ry, w - 58, 36, 13, on, c, 0);
         zone(H_TAB, x + 8, ry, w - 16, 36, 0, i);
     }
+    {                                                    /* Tests (2.9.98), under the controls */
+        float ry = iy + 5 * 42 + 14;
+        int on = g_tab == 6, hot = g_hot == H_TAB && g_hotSeg == 6;
+        text(L"TOOLS", x + 16, ry - 18, w - 32, 16, 10, 1, T.faint, 0);
+        ry += 6;
+        if (on) { fillRR(x + 8, ry, w - 16, 36, 9, T.track); fillRR(x + 8, ry + 9, 3, 18, 1.5f, C_ACCENT()); }
+        else if (hot) fillRR(x + 8, ry, w - 16, 36, 9, T.hover);
+        ARGB c = on || hot ? T.text : T.sub;
+        navIcon(6, x + 32, ry + 18, on ? C_ACCENT() : c);
+        text(L"Tests", x + 50, ry, w - 58, 36, 13, on, c, 0);
+        if (recOn()) text(L"\x25CF", x + w - 34, ry, 16, 36, 11, 1, C_RED, 1);   /* recording */
+        zone(H_TAB, x + 8, ry, w - 16, 36, 0, 6);
+    }
     {                                                    /* Settings, at the bottom */
         float ry = g_winH - 18 - 14 - 36;
         int on = g_tab == 5, hot = g_hot == H_TAB && g_hotSeg == 5;
@@ -3353,6 +3378,308 @@ static void paintSidebar(void)
     }
 }
 
+static int pumpRpm(void);
+static int pctNow(int t);
+#ifndef C_GREEN
+#define C_GREEN ARGBC(0x10B981)
+#endif
+/* ------------------------------------------------------------------ Tests (2.9.98)
+ * Two recordings to compare (Test 1 with the top fans as intake, Test 2 as exhaust): Start, then play. Every second
+ * every reading goes to a CSV in %LOCALAPPDATA%\Panel\tests; it stops by itself 20 s after the game closes (or with
+ * Stop, or after 4 h). The page shows, per reading, where it started and ended, and its average and highest while a
+ * game ran (all of the test when no game ran), for both tests side by side with the difference. */
+enum { RC_CPU, RC_LIQ, RC_GEDGE, RC_GHOT, RC_GMEM, RC_GUSE, RC_GPWR, RC_GCLK, RC_MB, RC_SSD0, RC_SSD1, RC_SSD2, RC_SSD3,
+       RC_FRONT, RC_FRONTP, RC_TOP, RC_TOPP, RC_GFAN, RC_GFANP, RC_PUMP, RC_PUMPP, RC_FPS, RC_N };
+static const wchar_t *const kRcName[RC_N] = { L"CPU", L"Liquid", L"GPU", L"GPU hotspot", L"GPU memory", L"GPU load", L"GPU power",
+    L"GPU clock", L"Motherboard", L"SSD 1", L"SSD 2", L"SSD 3", L"SSD 4", L"Front fans", L"Front fans %", L"Top fans", L"Top fans %",
+    L"GPU fan", L"GPU fan %", L"Pump", L"Pump %", L"FPS" };
+enum { RU_TEMP, RU_PCT, RU_W, RU_MHZ, RU_RPM, RU_FPS };
+static const unsigned char kRcUnit[RC_N] = { RU_TEMP, RU_TEMP, RU_TEMP, RU_TEMP, RU_TEMP, RU_PCT, RU_W, RU_MHZ, RU_TEMP, RU_TEMP,
+    RU_TEMP, RU_TEMP, RU_TEMP, RU_RPM, RU_PCT, RU_RPM, RU_PCT, RU_RPM, RU_PCT, RU_RPM, RU_PCT, RU_FPS };
+typedef struct {
+    unsigned ver;                                         /* 1 */
+    int valid;
+    SYSTEMTIME at;                                        /* when it started (local) */
+    int secs, gameSecs;
+    float first[RC_N], last[RC_N];                        /* the first and last reading of each value */
+    float sumG[RC_N], maxG[RC_N]; int cntG[RC_N];         /* while a game ran */
+    float sumA[RC_N], maxA[RC_N]; int cntA[RC_N];         /* the whole test */
+    wchar_t ssd[4][32];
+    wchar_t file[200];
+} TestRes;
+static TestRes g_tr[2];
+static struct { int on, which, gameSeen; ULONGLONG at, noGameAt; HANDLE f; TestRes r; } g_rec;
+
+static void recRead(float *v, int *game)
+{
+    const FanView *fv = fanView();
+    const OsdView *ov = osdView();
+    for (int i = 0; i < RC_N; i++) v[i] = NAN;
+    v[RC_CPU] = g_st.cpu;
+    if (isnan(v[RC_CPU]) && fv->ok && fv->srcShow[FSRC_CPU]) v[RC_CPU] = fv->srcHold[FSRC_CPU];
+    if (g_st.state == LK_OK) v[RC_LIQ] = isnan(g_st.liquidRaw) ? g_st.liquid : g_st.liquidRaw;   /* as the sensor reads it */
+    if (fv->ok) {
+        if (fv->srcShow[FSRC_GEDGE]) v[RC_GEDGE] = fv->srcHold[FSRC_GEDGE];
+        if (fv->srcShow[FSRC_GHOT]) v[RC_GHOT] = fv->srcHold[FSRC_GHOT];
+        if (fv->srcShow[FSRC_GMEM]) v[RC_GMEM] = fv->srcHold[FSRC_GMEM];
+        if (fv->srcShow[FSRC_MB]) v[RC_MB] = fv->srcHold[FSRC_MB];
+        for (int i = 0; i < 4 && i < fv->nssd; i++) if (fv->srcShow[FSRC_SSD0 + i]) v[RC_SSD0 + i] = fv->srcHold[FSRC_SSD0 + i];
+        if (fv->gpuOk && fv->gRpm >= 0) v[RC_GFAN] = (float)fv->gRpm;
+    }
+    if (ov->ok && ov->gpuOk) {
+        if (ov->gHas & GO_USE) v[RC_GUSE] = (float)ov->gUse;
+        if (ov->gHas & GO_PWR) v[RC_GPWR] = (float)ov->gPwr;
+        if (ov->gHas & GO_CLK) v[RC_GCLK] = (float)ov->gClk;
+    }
+    int r;
+    if ((r = rpmNow(FT_CPU)) >= 0) v[RC_FRONT] = (float)r;
+    if ((r = pctNow(FT_CPU)) >= 0) v[RC_FRONTP] = (float)r;
+    if ((r = rpmNow(FT_CHASSIS)) >= 0) v[RC_TOP] = (float)r;
+    if ((r = pctNow(FT_CHASSIS)) >= 0) v[RC_TOPP] = (float)r;
+    if ((r = pctNow(FT_GPU)) >= 0) v[RC_GFANP] = (float)r;
+    if ((r = pumpRpm()) >= 0) v[RC_PUMP] = (float)r;
+    if (g_st.state == LK_OK) v[RC_PUMPP] = (float)g_st.pumpPct;
+    *game = ov->ok && ov->apps3d > 0;
+    if (*game && ov->ftMs > 0.5f) v[RC_FPS] = 1000.0f / ov->ftMs;
+}
+
+static void recPath(wchar_t *out, int n, const wchar_t *name)
+{
+    wchar_t dir[MAX_PATH];
+    DWORD k = GetEnvironmentVariableW(L"LOCALAPPDATA", dir, MAX_PATH);
+    if (!k || k >= MAX_PATH - 40) lstrcpyW(dir, L".");
+    swprintf(out, n, L"%ls\\Panel", dir); CreateDirectoryW(out, NULL);
+    swprintf(out, n, L"%ls\\Panel\\tests", dir); CreateDirectoryW(out, NULL);
+    swprintf(out, n, L"%ls\\Panel\\tests\\%ls", dir, name);
+}
+
+static void recWrite(HANDLE f, const wchar_t *s)
+{
+    char b[2048];
+    int k = WideCharToMultiByte(CP_UTF8, 0, s, -1, b, sizeof b, NULL, NULL);
+    DWORD w;
+    if (k > 1) WriteFile(f, b, (DWORD)(k - 1), &w, NULL);
+}
+
+static const wchar_t *recLabel(int which) { return which ? L"Test 2 \x00B7 top fans exhaust" : L"Test 1 \x00B7 top fans intake"; }
+
+static void recStart(int which)
+{
+    memset(&g_rec, 0, sizeof g_rec);
+    g_rec.on = 1; g_rec.which = which; g_rec.at = GetTickCount64();
+    TestRes *r = &g_rec.r;
+    r->ver = 1;
+    GetLocalTime(&r->at);
+    for (int i = 0; i < RC_N; i++) { r->first[i] = r->last[i] = NAN; r->maxG[i] = r->maxA[i] = -1e9f; }
+    const FanView *fv = fanView();
+    for (int i = 0; i < 4; i++) lstrcpynW(r->ssd[i], i < fv->nssd ? fv->srcName[FSRC_SSD0 + i] : L"", 32);
+    wchar_t nm[80];
+    swprintf(nm, 80, L"%04d-%02d-%02d_%02d-%02d_test%d-%ls.csv", r->at.wYear, r->at.wMonth, r->at.wDay, r->at.wHour, r->at.wMinute,
+             which + 1, which ? L"exhaust" : L"intake");
+    recPath(r->file, 200, nm);
+    g_rec.f = CreateFileW(r->file, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (g_rec.f != INVALID_HANDLE_VALUE) {
+        wchar_t h[1024];
+        int l = swprintf(h, 1024, L"\xFEFF# %ls, started %04d-%02d-%02d %02d:%02d:%02d\r\nseconds,game", recLabel(which), r->at.wYear, r->at.wMonth, r->at.wDay,
+                         r->at.wHour, r->at.wMinute, r->at.wSecond);
+        for (int i = 0; i < RC_N; i++) {
+            const wchar_t *nm2 = i >= RC_SSD0 && i <= RC_SSD3 && r->ssd[i - RC_SSD0][0] ? r->ssd[i - RC_SSD0] : kRcName[i];
+            l += swprintf(h + l, 1024 - l, L",%ls", nm2);
+        }
+        swprintf(h + l, 1024 - l, L"\r\n");
+        recWrite(g_rec.f, h);
+    }
+    logAdd(LG_INFO, L"Test: %ls started \x00B7 %ls", recLabel(which), r->file);
+}
+
+static void fmtRc(int i, float v, wchar_t *o, int n)
+{
+    if (isnan(v) || v < -1e8f) { lstrcpynW(o, L"\x2013", n); return; }
+    switch (kRcUnit[i]) {
+    case RU_TEMP: swprintf(o, n, L"%.1f\x00B0", v); break;
+    case RU_PCT: swprintf(o, n, L"%.0f%%", v); break;
+    case RU_W: swprintf(o, n, L"%.0f W", v); break;
+    case RU_MHZ: swprintf(o, n, L"%.0f", v); break;
+    case RU_RPM: swprintf(o, n, L"%.0f", v); break;
+    default: swprintf(o, n, L"%.0f", v); break;
+    }
+}
+
+static void testSave(int which)
+{
+    HKEY k;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) != ERROR_SUCCESS) return;
+    RegSetValueExW(k, which ? L"Test2" : L"Test1", 0, REG_BINARY, (const BYTE *)&g_tr[which], sizeof g_tr[which]);
+    RegCloseKey(k);
+}
+static void testLoad(void)
+{
+    HKEY k;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, KEY_QUERY_VALUE, &k) != ERROR_SUCCESS) return;
+    for (int w = 0; w < 2; w++) {
+        DWORD type, sz = sizeof g_tr[w];
+        if (RegQueryValueExW(k, w ? L"Test2" : L"Test1", NULL, &type, (BYTE *)&g_tr[w], &sz) != ERROR_SUCCESS || type != REG_BINARY ||
+            sz != sizeof g_tr[w] || g_tr[w].ver != 1) memset(&g_tr[w], 0, sizeof g_tr[w]);
+    }
+    RegCloseKey(k);
+}
+
+static void recStop(const wchar_t *why)
+{
+    if (!g_rec.on) return;
+    TestRes *r = &g_rec.r;
+    r->valid = r->secs >= 10;
+    int w = g_rec.which;
+    if (g_rec.f != INVALID_HANDLE_VALUE && g_rec.f) {
+        /* the summary at the end of the CSV too, for reading it anywhere */
+        wchar_t s[512];
+        swprintf(s, 512, L"# %ls \x00B7 %d s, %d s with a game running \x00B7 %ls\r\n# reading,start,end,average,highest (%ls)\r\n",
+                 recLabel(w), r->secs, r->gameSecs, why, r->gameSecs >= 30 ? L"while the game ran" : L"whole test");
+        recWrite(g_rec.f, s);
+        int g = r->gameSecs >= 30;
+        for (int i = 0; i < RC_N; i++) {
+            int c = g ? r->cntG[i] : r->cntA[i];
+            if (!c) continue;
+            float avg = (g ? r->sumG[i] : r->sumA[i]) / c, mx = g ? r->maxG[i] : r->maxA[i];
+            const wchar_t *nm = i >= RC_SSD0 && i <= RC_SSD3 && r->ssd[i - RC_SSD0][0] ? r->ssd[i - RC_SSD0] : kRcName[i];
+            swprintf(s, 512, L"# %ls,%.1f,%.1f,%.1f,%.1f\r\n", nm, r->first[i], r->last[i], avg, mx);
+            recWrite(g_rec.f, s);
+        }
+        CloseHandle(g_rec.f);
+    }
+    g_rec.on = 0;
+    if (r->valid) { g_tr[w] = *r; testSave(w); }
+    logAdd(LG_INFO, L"Test: %ls ended (%ls) \x00B7 %d min, %d min with a game", recLabel(w), why, r->secs / 60, r->gameSecs / 60);
+}
+
+/* every second (TIMER_STATUS) */
+static void recTick(void)
+{
+    if (!g_rec.on) return;
+    float v[RC_N];
+    int game;
+    recRead(v, &game);
+    TestRes *r = &g_rec.r;
+    r->secs = (int)((GetTickCount64() - g_rec.at) / 1000);
+    if (game) { r->gameSecs++; g_rec.gameSeen = 1; g_rec.noGameAt = 0; }
+    else if (g_rec.gameSeen && !g_rec.noGameAt) g_rec.noGameAt = GetTickCount64();
+    for (int i = 0; i < RC_N; i++) {
+        if (isnan(v[i])) continue;
+        if (isnan(r->first[i])) r->first[i] = v[i];
+        r->last[i] = v[i];
+        r->sumA[i] += v[i]; r->cntA[i]++; if (v[i] > r->maxA[i]) r->maxA[i] = v[i];
+        if (game) { r->sumG[i] += v[i]; r->cntG[i]++; if (v[i] > r->maxG[i]) r->maxG[i] = v[i]; }
+    }
+    if (g_rec.f != INVALID_HANDLE_VALUE && g_rec.f) {
+        wchar_t s[1024];
+        int l = swprintf(s, 1024, L"%d,%d", r->secs, game);
+        for (int i = 0; i < RC_N; i++) l += isnan(v[i]) ? swprintf(s + l, 1024 - l, L",") : swprintf(s + l, 1024 - l, L",%.1f", v[i]);
+        swprintf(s + l, 1024 - l, L"\r\n");
+        recWrite(g_rec.f, s);
+    }
+    if (g_rec.noGameAt && GetTickCount64() - g_rec.noGameAt >= 20000) recStop(L"the game closed");
+    else if (r->secs >= 4 * 3600) recStop(L"4 h reached");
+}
+
+/* the Tests page: two rows to run them, then a table of both */
+static const unsigned char kRcRows[] = { RC_CPU, RC_LIQ, RC_GEDGE, RC_GHOT, RC_GMEM, RC_GUSE, RC_GPWR, RC_GCLK, RC_MB, RC_SSD0, RC_SSD1,
+                                         RC_SSD2, RC_SSD3, RC_FRONT, RC_TOP, RC_GFAN, RC_PUMP, RC_FPS };
+static void paintTests(void)
+{
+    float x = LCOL, W = WIN_W - LCOL - RMARG, R = x + W - 16;
+    sectionTitle(L"Run", x, SEC_Y);
+    fillRR(x, G_Y, W, 2 * ROW, 12, T.group);
+    for (int w = 0; w < 2; w++) {
+        float y = G_Y + w * ROW;
+        if (w) line(x + 16, y, x + W - 16, y, 1, T.line);
+        int running = g_rec.on && g_rec.which == w;
+        wchar_t sb[160];
+        const TestRes *r = &g_tr[w];
+        if (running) {
+            const OsdView *ov = osdView();
+            swprintf(sb, 160, L"Recording \x00B7 %d:%02d \x00B7 %ls", g_rec.r.secs / 60, g_rec.r.secs % 60,
+                     ov->ok && ov->apps3d > 0 ? L"game running" : g_rec.gameSeen ? L"game closed, stopping in a few seconds" : L"waiting for a game");
+        } else if (r->valid)
+            swprintf(sb, 160, L"%02d/%02d %02d:%02d \x00B7 %d min, %d min in game", r->at.wDay, r->at.wMonth, r->at.wHour, r->at.wMinute,
+                     r->secs / 60, r->gameSecs / 60);
+        else lstrcpyW(sb, L"not run yet");
+        rowLabel(x, y, ROW, recLabel(w), sb, 520);
+        if (running) text(L"\x25CF", R - 120 - 22, y, 16, ROW, 12, 1, C_RED, 1);
+        if (!g_rec.on || running) {
+            button(H_REC, R - 120, y + (ROW - 30) / 2.0f, 120, 30, running ? L"Stop" : r->valid ? L"Run again" : L"Start");
+            g_z[g_nz - 1].val = running ? 9 : w + 1;
+        }
+    }
+    textWrap(L"Press Start, then open the game and play. It records every second and stops by itself 20 s after the game "
+             L"closes. Averages and highs are taken while the game ran. Files: %LOCALAPPDATA%\\Panel\\tests",
+             x + 16, G_Y + 2 * ROW + 8, W - 32, 34, 11, T.sub);
+
+    /* the table */
+    float ty = G_Y + 2 * ROW + 50;
+    sectionTitle(L"Results", x, ty - 30);
+    int rows = 0;
+    const FanView *fv = fanView();
+    for (unsigned i = 0; i < sizeof kRcRows; i++) {
+        int c = kRcRows[i];
+        if (c >= RC_SSD0 && c <= RC_SSD3 && c - RC_SSD0 >= (fv->nssd > 0 ? fv->nssd : 2)) continue;
+        rows++;
+    }
+    float rh = 19, hh = 40, th = hh + rows * rh + 10;
+    fillRR(x, ty, W, th, 12, T.group);
+    float c0 = x + 16, cw = (W - 32 - 150) / 9.0f, cx = c0 + 150;
+    static const wchar_t *sub[4] = { L"start", L"end", L"avg", L"high" };
+    for (int w = 0; w < 2; w++) {
+        float gx = cx + w * 4 * cw;
+        text(w ? L"Test 2 \x00B7 exhaust" : L"Test 1 \x00B7 intake", gx, ty + 4, 4 * cw, 18, 11.5f, 1, T.text, 1);
+        for (int k = 0; k < 4; k++) text(sub[k], gx + k * cw, ty + 20, cw, 16, 10.5f, 0, T.faint, 2);
+    }
+    text(L"\x0394 avg", cx + 8 * cw, ty + 4, cw, 18, 11.5f, 1, T.text, 2);
+    text(L"2 \x2212 1", cx + 8 * cw, ty + 20, cw, 16, 10.5f, 0, T.faint, 2);
+    line(x + 16, ty + hh, x + W - 16, ty + hh, 1, T.line);
+    float y = ty + hh + 4;
+    for (unsigned i = 0; i < sizeof kRcRows; i++) {
+        int c = kRcRows[i];
+        if (c >= RC_SSD0 && c <= RC_SSD3 && c - RC_SSD0 >= (fv->nssd > 0 ? fv->nssd : 2)) continue;
+        const wchar_t *nm = kRcName[c];
+        if (c >= RC_SSD0 && c <= RC_SSD3) {
+            const TestRes *rr = g_tr[0].valid ? &g_tr[0] : &g_tr[1];
+            if (rr->valid && rr->ssd[c - RC_SSD0][0]) nm = rr->ssd[c - RC_SSD0];
+            else if (c - RC_SSD0 < fv->nssd) nm = fv->srcName[FSRC_SSD0 + c - RC_SSD0];
+        }
+        if (c == RC_FRONT || c == RC_TOP || c == RC_GFAN || c == RC_PUMP) {
+            wchar_t nb[40];
+            swprintf(nb, 40, L"%ls (rpm)", nm);
+            text(nb, c0, y, 150, rh, 12, 0, T.text, 0);
+        } else text(nm, c0, y, 150, rh, 12, 0, T.text, 0);
+        float avg[2] = { NAN, NAN };
+        for (int w = 0; w < 2; w++) {
+            const TestRes *r = &g_tr[w];
+            if (!r->valid) continue;
+            int g = r->gameSecs >= 30, n = g ? r->cntG[c] : r->cntA[c];
+            float vv[4] = { r->first[c], r->last[c], n ? (g ? r->sumG[c] : r->sumA[c]) / n : NAN, n ? (g ? r->maxG[c] : r->maxA[c]) : NAN };
+            avg[w] = vv[2];
+            for (int k = 0; k < 4; k++) {
+                wchar_t o[24];
+                fmtRc(c, vv[k], o, 24);
+                text(o, cx + (w * 4 + k) * cw, y, cw, rh, 12, k >= 2, k >= 2 ? T.text : T.sub, 2);
+            }
+        }
+        if (!isnan(avg[0]) && !isnan(avg[1])) {
+            float d = avg[1] - avg[0];
+            wchar_t o[24];
+            int u = kRcUnit[c];
+            if (u == RU_TEMP) swprintf(o, 24, L"%+.1f\x00B0", d); else swprintf(o, 24, L"%+.0f", d);
+            /* better or worse: cooler is better, more FPS is better; fan speeds and the rest just differ */
+            ARGB dc = T.sub;
+            if (u == RU_TEMP || c == RC_GPWR) dc = d < -0.2f ? C_GREEN : d > 0.2f ? C_AMBER : T.sub;
+            if (c == RC_FPS) dc = d > 1 ? C_GREEN : d < -1 ? C_AMBER : T.sub;
+            text(o, cx + 8 * cw, y, cw, rh, 12, 1, dc, 2);
+        }
+        y += rh;
+    }
+}
+
+static int recOn(void) { return g_rec.on; }
 static void paintAll(void)
 {
     paintSidebar();
@@ -3367,6 +3694,8 @@ static void paintAll(void)
         paintGpuTune();
     } else if (g_tab == 5) {
         paintSettings();
+    } else if (g_tab == 6) {
+        paintTests();
     } else if (g_tab == 4) {
         paintOverlay();
     } else {
@@ -4975,10 +5304,25 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         int oldN = g_ntgt;
         lkGetStatus(&g_st);
         fanSetExternal(g_st.cpu, g_st.state == LK_OK ? g_st.liquid : NAN);
-        {                                                /* LED heat test: keep the result, log how it ended */
-            static int lastCal = -1;
+        {                                                /* LED heat test: keep the result, log every step and how it ended */
+            static int lastCal = -1, lastDone = 0, resumeChecked = 0;
+            static const wchar_t *const stepName[7] = { L"LEDs off", L"Red", L"Green", L"Blue", L"White 50%", L"White 100%", L"LEDs off again" };
             LkCalStatus cs;
+            if (!resumeChecked && g_st.state == LK_OK) {  /* a test cut short (an update, a crash): carry on by itself */
+                int st = 0, age = 0;
+                resumeChecked = 1;
+                if (lkCalSaved(&st, &age)) {
+                    lkCalResume();
+                    logAdd(LG_INFO, L"LED heat: carrying on with the test from step %d (%d min since it was cut short)", st + 1, age);
+                }
+            }
             lkCalGet(&cs);
+            if (cs.done > lastDone && cs.done <= 7) {
+                for (int i = lastDone; i < cs.done; i++)
+                    logAdd(LG_INFO, L"LED heat: step %d (%ls) %.2f\x00B0%ls", i + 1, stepName[i], cs.val[i], cs.estimated[i] ? L" (from its curve)" : L"");
+            }
+            lastDone = cs.state == CAL_RUNNING || cs.done > lastDone ? cs.done : lastDone;
+            if (cs.state != CAL_RUNNING && cs.state != lastCal && lastCal == CAL_RUNNING) lastDone = 0;
             if (cs.state != lastCal) {
                 if (lastCal == CAL_RUNNING && cs.state == CAL_DONE) {
                     LedCal lc;
@@ -5252,13 +5596,31 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             redraw();
             break;
         }
+        case H_REC:
+            if (val == 9) recStop(L"stopped by you");
+            else if ((val == 1 || val == 2) && !g_rec.on) {
+                if (g_tr[val - 1].valid && MessageBoxW(hwnd, L"Run this test again? Its earlier result is replaced.", L"Tests",
+                                                       MB_OKCANCEL | MB_ICONQUESTION) != IDOK) break;
+                recStart(val - 1);
+            }
+            redraw();
+            break;
+        case H_LEDCORR: {
+            int on = !g_st.ledCorr;
+            lkSetLedCorr(on);
+            g_st.ledCorr = on;
+            regSet(L"LedCorr", (DWORD)on);
+            logAdd(LG_INFO, L"LED heat: taken off the liquid %ls", on ? L"on" : L"off");
+            redraw();
+            break;
+        }
         case H_LEDCAL: {
             LkCalStatus cs;
             lkCalGet(&cs);
             if (cs.state == CAL_RUNNING) lkCalCancel();
             else if (MessageBoxW(hwnd, L"Panel will measure how much the pump's LEDs warm the liquid sensor.\n\n"
-                                 L"Leave the PC idle for about 40\x2013" L"60 minutes (no games, no heavy work); each step waits until the liquid has settled. Panel turns the LEDs off, "
-                                 L"then red, green, blue and 50% white, waiting each time for the liquid to settle, "
+                                 L"Leave the PC idle for about 60\x2013" L"90 minutes (no games, no heavy work); each step waits until the liquid has settled. Panel turns the LEDs off, "
+                                 L"then red, green, blue, white 50% and white 100%, waiting each time for the liquid to settle, "
                                  L"and holds the pump and fans steady meanwhile. Your lighting comes back at the end.\n\nStart now?",
                                  L"Calibrate LED heat", MB_OKCANCEL | MB_ICONINFORMATION) == IDOK) {
                 lkCalStart();
@@ -5455,6 +5817,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (loading || st != g_stLast || lstrcmpW(sm, g_stMsg)) { g_stLast = st; lstrcpynW(g_stMsg, sm, 80); redraw(); }   /* the text / colour next to the dot changed */
             else { RECT pr = pulseRect(); InvalidateRect(hwnd, &pr, FALSE); }
         } else if (wp == TIMER_STATUS) {
+            recTick();
+            if (g_tab == 6 && IsWindowVisible(hwnd) && !IsIconic(hwnd)) redraw();
             rpmTick();
             cpuFansCheck();
             statusTick();
@@ -5532,10 +5896,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_QUERYENDSESSION:
         return TRUE;
     case WM_ENDSESSION:
-        if (wp) { fanRestoreAll(1); gtStop(); osdStop(); saveSettings(); saveFanCfg(); lkStop(); }
+        if (wp) { recStop(L"Windows shut down"); fanRestoreAll(1); gtStop(); osdStop(); saveSettings(); saveFanCfg(); lkStop(); }
         return 0;
     case WM_DESTROY:
         KillTimer(hwnd, TIMER_SAVE);
+        recStop(L"Panel closed");
         fanRestoreAll(1);
         gtStop();
         osdStop();
@@ -5634,6 +5999,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
     lkSetSettings(&g_set);
     lkStart(g_hwnd, WM_X_STATUS);
     ledCalLoad();                                        /* after lkStart: it sets up the lock */
+    lkSetLedCorr(regGet(L"LedCorr", 0) != 0);           /* off unless the user turned it on */
+    testLoad();
     tcStart(g_hwnd, WM_X_TUNE);
     g_prevFilter = SetUnhandledExceptionFilter(fanCrash);   /* after lkStart: chains to its filter */
     SetConsoleCtrlHandler(fanCtrl, TRUE);

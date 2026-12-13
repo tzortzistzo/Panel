@@ -389,3 +389,11 @@ v2.9.95
 
 v2.9.96
 - LED heat test judges "settled" like a person would: a straight line through every reading of the last 4 min; the sensor jumping 0.1-0.3 C on its own is not a trend. Moves on when the trend is under 0.05 C/min (under 0.08 after 10 min in a step); a slow room drift is taken out by the two "off" steps. 2.9.95 waited forever on a normal 0.3 C jitter.
+
+v2.9.97
+- LED heat test, smarter: each step's value is where its warming (or cooling) curve is heading, worked out from three averages along the step (falls back to the last minute when the curve is not clear), so a slow tail no longer lowers the result. A step still moving after 60 min (was 30) takes that value and the test goes on instead of stopping.
+- The test is kept after every step: if Panel restarts (an update, a crash) it carries on by itself from the next step, if less than 3 h have passed.
+- Every finished step is written to the log with its value.
+- LED heat test measures white 50% and white 100% too (7 steps), and the correction is built only from measured points: heat against the total light through 0, one colour at full, white 50%, white 100%. Nothing is assumed to add up any more (2.9.96 added red + green + blue for white: 16.3 C, never measured). A test from an older version has to be run again.
+- AIO > LED heat: a switch "Take LED heat off the liquid", OFF by default: the liquid shows the sensor as read until you turn it on; the Liquid row says how much the LEDs add meanwhile.
+- New page Tests (left, under the controls): Test 1 (top fans intake) and Test 2 (top fans exhaust). Start, then play: every second CPU, liquid, GPU / hotspot / memory / load / power / clock, motherboard, SSDs, front / top / GPU fan RPM and %, pump RPM and %, and FPS (through RTSS) go to a CSV in %LOCALAPPDATA%\Panel\tests. It stops by itself 20 s after the game closes (or Stop, or 4 h, or when Panel closes). The page shows each reading at the start and the end, its average and highest while the game ran, for both tests side by side, with the difference (green: cooler / more FPS).
