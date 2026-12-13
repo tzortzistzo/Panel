@@ -706,7 +706,7 @@ static const BYTE kCalRGB[CAL_N][3] = { { 0, 0, 0 }, { 255, 0, 0 }, { 0, 255, 0 
 static const wchar_t *const kCalName[CAL_N] = { L"LEDs off", L"Red", L"Green", L"Blue", L"White 50%", L"LEDs off again" };
 #define CAL_MIN_S   300                        /* every step at least 5 min: the sensor warms with a long tail */
 #define CAL_MAX_S   1800                       /* a step that has not settled in 30 min stops the test (2.9.94) */
-#define CAL_WIN     180                        /* settled: the trend of the last 3 min (least squares) under 0.03 C/min */
+#define CAL_WIN     270                        /* settled: the last 4.5 min within 0.2 C and their trend (least squares) under 0.03 C/min (2.9.95) */
 static volatile LONG g_calReq;                 /* 1 start, 2 cancel */
 static LkCalStatus g_calSt;                      /* under g_cs */
 static struct {
@@ -763,7 +763,7 @@ static int calTick(ULONGLONG tick, float raw, float cpu)
         double den = CAL_WIN * sxx - sx * sx;
         float slope = den > 0 ? (float)((CAL_WIN * sxy - sx * sy) / den) * 60.0f : 0;   /* C per minute */
         spread = mx - mn;
-        settled = fabsf(slope) <= 0.03f && spread <= 0.3f;
+        settled = fabsf(slope) <= 0.03f && spread <= 0.21f;
         g_c.slope = slope;
     }
     EnterCriticalSection(&g_cs);
