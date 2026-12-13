@@ -594,7 +594,8 @@ static void saveSettings(void)
     }
 }
 
-/* Fans tab settings: HKCU\Software\TitanControl\FanCfg (binary FanCfg) */
+/* Fans tab settings: HKCU\Software\TitanControl\FanCfg (binary FanCfg), and the same in FanCfgBak (2.9.100) */
+static int g_fanCfgFromBak;
 static void loadFanCfg(void)
 {
     HKEY k;
@@ -603,6 +604,12 @@ static void loadFanCfg(void)
     if (RegOpenKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, KEY_READ, &k) == ERROR_SUCCESS) {
         ok = RegQueryValueExW(k, L"FanCfg", NULL, &type, (BYTE *)&g_fcfg, &sz) == ERROR_SUCCESS && type == REG_BINARY &&
              sz == sizeof g_fcfg && g_fcfg.version == FANCFG_VERSION && g_fcfg.size == sizeof g_fcfg;
+        if (!ok) {                                       /* 2.9.100: the copy kept beside it (an older Panel that ran once may have overwritten FanCfg) */
+            sz = sizeof g_fcfg;
+            ok = RegQueryValueExW(k, L"FanCfgBak", NULL, &type, (BYTE *)&g_fcfg, &sz) == ERROR_SUCCESS && type == REG_BINARY &&
+                 sz == sizeof g_fcfg && g_fcfg.version == FANCFG_VERSION && g_fcfg.size == sizeof g_fcfg;
+            if (ok) g_fanCfgFromBak = 1;
+        }
         if (!ok) {                                       /* before 2.9.47: two outputs; carry them over, CPU_FAN gets its default */
             FanCfgV1 o;
             DWORD s1 = sizeof o;
@@ -642,6 +649,7 @@ static void saveFanCfg(void)
     HKEY k;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) == ERROR_SUCCESS) {
         RegSetValueExW(k, L"FanCfg", 0, REG_BINARY, (const BYTE *)&g_fcfg, sizeof g_fcfg);
+        RegSetValueExW(k, L"FanCfgBak", 0, REG_BINARY, (const BYTE *)&g_fcfg, sizeof g_fcfg);
         RegCloseKey(k);
     }
 }
@@ -6136,6 +6144,20 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
         saveFanCfg();
         regSet(L"GpuQuiet2", 1);
         logAdd(LG_INFO, L"GPU fan: new Quiet curve in use (30/18 56/24 63/27 68/29 72/31 77/38 82/55 87/100); Normal kept as it was");
+    }
+    if (g_fanCfgFromBak) { logAdd(LG_WARN, L"Fan settings were unreadable (an older Panel ran?): restored from the backup copy"); saveFanCfg(); }
+    if (!regGet(L"FanFix100", 0)) {                      /* 2.9.100, once: an old Panel 2.9.7 ran on 13 Dec and the fan settings went back
+                                                          * to the defaults. The GPU curve in use was the Quiet one: put it back. */
+        static const unsigned char gx[8] = { 30, 56, 60, 65, 71, 76, 81, 86 }, gy[8] = { 21, 30, 33, 38, 45, 55, 70, 100 };
+        static const unsigned char qx[8] = { 30, 56, 63, 68, 72, 77, 82, 87 }, qy[8] = { 18, 24, 27, 29, 31, 38, 55, 100 };
+        Curve *g = &g_fcfg.c[FT_GPU].cv;
+        if (g_gpuQuiet && g->n == 8 && !memcmp(g->x, gx, 8) && !memcmp(g->y, gy, 8)) {
+            memcpy(g->x, qx, 8); memcpy(g->y, qy, 8);
+            fanSetCfg(&g_fcfg);
+            logAdd(LG_INFO, L"GPU fan: the Quiet curve is back (the fan settings had gone back to the defaults)");
+        }
+        saveFanCfg();                                    /* also writes the first backup copy */
+        regSet(L"FanFix100", 1);
     }
     fanSetCpuFans(g_cpuFansUi);
     pushAioCurve();
