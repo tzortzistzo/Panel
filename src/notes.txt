@@ -386,3 +386,6 @@ v2.9.94
 
 v2.9.95
 - LED heat test: a step moves on only when the liquid has stayed within 0.2 C for 4.5 min in a row with no upward or downward trend (under 0.03 C/min); still at least 5 min per step.
+
+v2.9.96
+- LED heat test judges "settled" like a person would: a straight line through every reading of the last 4 min; the sensor jumping 0.1-0.3 C on its own is not a trend. Moves on when the trend is under 0.05 C/min (under 0.08 after 10 min in a step); a slow room drift is taken out by the two "off" steps. 2.9.95 waited forever on a normal 0.3 C jitter.

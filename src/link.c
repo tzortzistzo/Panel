@@ -706,7 +706,7 @@ static const BYTE kCalRGB[CAL_N][3] = { { 0, 0, 0 }, { 255, 0, 0 }, { 0, 255, 0 
 static const wchar_t *const kCalName[CAL_N] = { L"LEDs off", L"Red", L"Green", L"Blue", L"White 50%", L"LEDs off again" };
 #define CAL_MIN_S   300                        /* every step at least 5 min: the sensor warms with a long tail */
 #define CAL_MAX_S   1800                       /* a step that has not settled in 30 min stops the test (2.9.94) */
-#define CAL_WIN     270                        /* settled: the last 4.5 min within 0.2 C and their trend (least squares) under 0.03 C/min (2.9.95) */
+#define CAL_WIN     240                        /* judged on the last 4 min: a least-squares line through every reading (2.9.96) */
 static volatile LONG g_calReq;                 /* 1 start, 2 cancel */
 static LkCalStatus g_calSt;                      /* under g_cs */
 static struct {
@@ -761,9 +761,16 @@ static int calTick(ULONGLONG tick, float raw, float cpu)
             sx += i; sy += v; sxx += (double)i * i; sxy += (double)i * v;
         }
         double den = CAL_WIN * sxx - sx * sx;
-        float slope = den > 0 ? (float)((CAL_WIN * sxy - sx * sy) / den) * 60.0f : 0;   /* C per minute */
+        double b1 = den > 0 ? (CAL_WIN * sxy - sx * sy) / den : 0, b0 = (sy - b1 * sx) / CAL_WIN;
+        float slope = (float)b1 * 60.0f;              /* C per minute */
+        double rss = 0;                               /* the sensor's own jitter around that line */
+        for (int i = 0; i < CAL_WIN; i++) { double e = g_c.ring[g_c.nring - CAL_WIN + i] - (b0 + b1 * i); rss += e * e; }
+        float noise = (float)sqrt(rss / CAL_WIN);
         spread = mx - mn;
-        settled = fabsf(slope) <= 0.03f && spread <= 0.21f;
+        /* settled: no real trend left. The sensor jumps by a step or two (0.1-0.3 C) on its own: that is not a trend.
+         * A slow drift of the room is fine too: the two "off" steps take it out. So: under 0.05 C/min, or, once a step has
+         * run 10 min, under 0.08 C/min (what is left of the warming then is a few tenths at most). */
+        settled = noise <= 0.2f && (fabsf(slope) <= 0.05f || (secs >= 600 && fabsf(slope) <= 0.08f));
         g_c.slope = slope;
     }
     EnterCriticalSection(&g_cs);
