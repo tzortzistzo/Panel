@@ -151,6 +151,7 @@ static UINT g_msgShow;
 
 static Settings g_set;
 static int g_tab;                              /* 0 Titan, 1 Tune Checker, 2 Fans */
+static int g_updNow;                            /* "Check for updates" clicked: install what it finds at once */
 static FanCfg g_fcfg;                          /* Fans tab: the two curves and the switches */
 static int g_gpuQuiet;                          /* the GPU fan curve in use is the Quiet one; the other is kept in GpuCurveAlt */
 static int g_cpuFansUi;                        /* fans on the board's CPU_FAN (the AIO hub has none): "Radiator Fans" */
@@ -3846,6 +3847,46 @@ static void logShow(void)
     redraw();
 }
 
+/* self-healing (2.9.103): a fan loop stuck for 20 s (a driver call that never returns) cannot be freed from inside
+ * Panel, so Panel restarts itself: the front and top fans go to the BIOS first, then a new Panel takes over (no start
+ * delay). At most 3 times in 30 minutes; after that the fans stay with the BIOS and the log says so. */
+static DWORD WINAPI healFans(LPVOID p) { (void)p; fanRestoreBoard(); return 0; }
+static void selfRestart(const wchar_t *why, const wchar_t *flag)
+{
+    logAdd(LG_ERR, L"%ls: restarting Panel", why);
+    HANDLE ft = CreateThread(NULL, 0, healFans, NULL, 0, NULL);   /* the stuck thread may hold the port lock: wait 2 s at most */
+    if (ft) { WaitForSingleObject(ft, 2000); CloseHandle(ft); }
+    wchar_t self[MAX_PATH], cl[MAX_PATH + 64];
+    if (GetModuleFileNameW(NULL, self, MAX_PATH)) {
+        swprintf(cl, MAX_PATH + 64, L"\"%ls\" %ls%ls", self, IsWindowVisible(g_hwnd) ? L"" : L"--tray ", flag);
+        STARTUPINFOW si;
+        PROCESS_INFORMATION pi;
+        memset(&si, 0, sizeof si);
+        si.cb = sizeof si;
+        if (CreateProcessW(self, cl, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
+    }
+    TerminateProcess(GetCurrentProcess(), 3);           /* not a normal exit: that would wait on the stuck call */
+}
+static int healAllowed(void)
+{
+    ULONGLONG nowMin = GetTickCount64() / 60000;        /* minutes since Windows started */
+    HKEY k;
+    DWORD t[3] = { 0 }, sz = sizeof t, type = 0;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, KEY_READ, &k) == ERROR_SUCCESS) {
+        if (RegQueryValueExW(k, L"HealTimes", NULL, &type, (BYTE *)t, &sz) != ERROR_SUCCESS || type != REG_BINARY || sz != sizeof t) memset(t, 0, sizeof t);
+        RegCloseKey(k);
+    }
+    int n = 0;
+    for (int i = 0; i < 3; i++) if (t[i] && t[i] <= nowMin + 1 && nowMin + 1 - t[i] <= 30) n++;
+    if (n >= 3) return 0;
+    t[0] = t[1]; t[1] = t[2]; t[2] = (DWORD)nowMin + 1;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) == ERROR_SUCCESS) {
+        RegSetValueExW(k, L"HealTimes", 0, REG_BINARY, (const BYTE *)t, sizeof t);
+        RegCloseKey(k);
+    }
+    return 1;
+}
+
 /* once a second, shown or not: changes of state become log lines */
 static void statusTick(void)
 {
@@ -3878,6 +3919,14 @@ static void statusTick(void)
             lastGl = fv->gpuGlitch;
         }
         int stalled = GetTickCount64() - fv->at > 8000;
+        static int healGaveUp;
+        if (GetTickCount64() - fv->at > 20000 && !healGaveUp) {
+            wchar_t why[120];
+            swprintf(why, 120, L"Fan loop stuck for 20 s in: %ls", fanLoopStep());
+            if (healAllowed()) selfRestart(why, L"--healed");
+            healGaveUp = 1;
+            logAdd(LG_ERR, L"%ls. Restarted 3 times in 30 minutes already: the front and top fans stay with the BIOS until Windows restarts", why);
+        }
         if (stalled != lastLoop) {
             if (stalled) logAdd(LG_ERR, L"Fan loop stopped answering \x00B7 stuck in: %ls", fanLoopStep());
             else logAdd(LG_INFO, L"Fan loop running again");
@@ -5263,6 +5312,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (us != lastSt) {
             if (us == UPD_AVAILABLE) {
                 logAdd(LG_INFO, L"Update available: %ls (now %ls)", uv, PANEL_VERSION);
+                if (g_updNow) {                             /* "Check for updates" was clicked: no second click */
+                    g_updNow = 0;
+                    logAdd(LG_INFO, L"Updating to %ls: downloading", uv);
+                    updInstall();
+                }
                 if (!IsWindowVisible(hwnd)) {               /* in the tray: say so once per version */
                     g_nid.uFlags = NIF_INFO;
                     swprintf(g_nid.szInfoTitle, 64, L"Panel %ls is available", uv);
@@ -5271,7 +5325,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     Shell_NotifyIconW(NIM_MODIFY, &g_nid);
                 }
             }
-            else if (us == UPD_LATEST) logAdd(LG_INFO, L"Checked for updates: %ls is the latest", PANEL_VERSION);
+            if (us == UPD_LATEST || us == UPD_CHECKFAIL) g_updNow = 0;
+            if (us == UPD_LATEST) logAdd(LG_INFO, L"Checked for updates: %ls is the latest", PANEL_VERSION);
             else if (us == UPD_CHECKFAIL) logAdd(LG_WARN, L"Couldn't check for updates: %ls", uw);
             else if (us == UPD_FAILED) logAdd(LG_WARN, L"Update to %ls failed: %ls", uv, uw);
             lastSt = us;
@@ -5280,7 +5335,12 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             /* the new exe is in place: start it (it waits for this one to exit), then exit, giving the fans and the
              * GPU back to BIOS / driver on the way out as on any exit */
             logAdd(LG_INFO, L"Updated to %ls: restarting", uv);
-            if (updRelaunch(IsWindowVisible(hwnd) ? L"--updated" : L"--tray --updated")) { DestroyWindow(hwnd); return 0; }
+            wchar_t ra[80];
+            RECT wr;
+            GetWindowRect(hwnd, &wr);
+            if (IsWindowVisible(hwnd) && !IsIconic(hwnd)) swprintf(ra, 80, L"--updated --tab=%d --at=%ld,%ld", g_tab, wr.left, wr.top);   /* same page, same place */
+            else lstrcpyW(ra, L"--tray --updated");
+            if (updRelaunch(ra)) { DestroyWindow(hwnd); return 0; }
             logAdd(LG_WARN, L"Updated to %ls, but it couldn't be started: start Panel again", uv);
         }
         if (IsWindowVisible(hwnd) && !IsIconic(hwnd)) redraw();
@@ -5505,7 +5565,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case H_GTAUTO: if (val >= 0 && val < GK_N) { gtEditSync(); g_gtEdit.cur.mask &= ~(1u << val); gtSetProfile(&g_gtEdit); redraw(); } break;
         case H_RTSSSTART: osdStartRtss(); break;
         case H_LOGS: logShow(); break;
-        case H_UPDCHECK: updCheckNow(); redraw(); break;
+        case H_UPDCHECK: g_updNow = 1; updCheckNow(); redraw(); break;   /* found: install at once (asked for by this click) */
         case H_UPDLOCK: {
             int on = !updLocked();
             updSetLocked(on);
@@ -5989,8 +6049,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
     g_msgShow = RegisterWindowMessageW(L"Panel_Show");
     int updated = cmd && wcsstr(cmd, L"--updated") != NULL;
     int afterCrash = cmd && wcsstr(cmd, L"--aftercrash") != NULL;
+    int healed = cmd && wcsstr(cmd, L"--healed") != NULL;
     HANDLE mtx = CreateMutexW(NULL, TRUE, L"Local\\Panel_SingleInstance");
-    if (GetLastError() == ERROR_ALREADY_EXISTS && (updated || afterCrash) && mtx) {
+    if (GetLastError() == ERROR_ALREADY_EXISTS && (updated || afterCrash || healed) && mtx) {
         DWORD w = WaitForSingleObject(mtx, 30000);       /* started by the old version: wait for it to exit */
         if (w == WAIT_OBJECT_0 || w == WAIT_ABANDONED) SetLastError(0);
     }
@@ -6000,7 +6061,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
     }
     (void)mtx;
     int startHidden = cmd && wcsstr(cmd, L"--tray") != NULL;
-    int startDelay = startHidden && !updated;           /* after an update: take the fans back at once, no start delay */
+    int startDelay = startHidden && !updated && !healed && !afterCrash;           /* after an update: take the fans back at once, no start delay */
     g_startAt = GetTickCount64();
 
     typedef BOOL (WINAPI *PFN_SetCtx)(HANDLE);
@@ -6071,6 +6132,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
     /* the status dot: red until the start delay (started with Windows) or a few seconds of readings have passed */
     g_checksAt = g_startAt + (ULONGLONG)(startDelay ? (g_fcfg.delay > 5 ? g_fcfg.delay : 5) : 5) * 1000;
     if (updated) logAdd(LG_INFO, L"Panel %ls started after an update", PANEL_VERSION);
+    else if (healed) logAdd(LG_WARN, L"Panel %ls started again by itself (self-healing): the fan loop had stopped", PANEL_VERSION);
     else if (afterCrash) logAdd(LG_WARN, L"Panel %ls started again after a crash (GPU tuning: not applied by itself; Apply when ready)", PANEL_VERSION);
     else logAdd(LG_INFO, L"Panel %ls started%ls", PANEL_VERSION, startHidden ? L" with Windows" : L"");
     updStart(g_hwnd, WM_X_UPD);
@@ -6210,6 +6272,18 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
     if (startDelay) SetTimer(g_hwnd, TIMER_TCSIGNIN, 60000, NULL);   /* Tune Check's "one minute after sign-in" check */
     autostartAsync(0);
 
+    if (updated && cmd) {                                /* after an update: the page and the place it was on */
+        const wchar_t *p = wcsstr(cmd, L"--tab=");
+        if (p) { int tb = _wtoi(p + 6); if (tb >= 0 && tb <= 6) g_tab = tb; }
+        p = wcsstr(cmd, L"--at=");
+        if (p) {
+            int ax = 0, ay = 0;
+            if (swscanf(p + 5, L"%d,%d", &ax, &ay) == 2) {
+                POINT pt = { ax + 40, ay + 20 };
+                if (MonitorFromPoint(pt, MONITOR_DEFAULTTONULL)) SetWindowPos(g_hwnd, NULL, ax, ay, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
+    }
     if (!startHidden) {
         ShowWindow(g_hwnd, nShow);
         UpdateWindow(g_hwnd);
