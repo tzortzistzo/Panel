@@ -1212,7 +1212,7 @@ static int layoutHeight(void)
     if (gpu > bottom) bottom = gpu;
     if (fans > bottom) bottom = fans;
     if (tune > bottom) bottom = tune;
-    float tests = G_Y + 2 * ROW + 50 + 40 + 16 * 19 + 10;   /* the Tests page with two SSDs */
+    float tests = G_Y + 2 * ROW + 68 + 40 + 16 * 19 + 10;   /* the Tests page with two SSDs */
     if (tests > bottom) bottom = tests;
     return (int)(bottom + 14 + 46);
 }
@@ -3612,10 +3612,10 @@ static void paintTests(void)
     }
     textWrap(L"Press Start, then open the game and play. It records every second and stops by itself 20 s after the game "
              L"closes. Averages and highs are taken while the game ran. Files: %LOCALAPPDATA%\\Panel\\tests",
-             x + 16, G_Y + 2 * ROW + 8, W - 32, 34, 11, T.sub);
+             x + 16, G_Y + 2 * ROW + 6, W - 32, 30, 11, T.sub);
 
     /* the table */
-    float ty = G_Y + 2 * ROW + 50;
+    float ty = G_Y + 2 * ROW + 68;
     sectionTitle(L"Results", x, ty - 30);
     int rows = 0;
     const FanView *fv = fanView();
@@ -3657,6 +3657,7 @@ static void paintTests(void)
             if (!r->valid) continue;
             int g = r->gameSecs >= 30, n = g ? r->cntG[c] : r->cntA[c];
             float vv[4] = { r->first[c], r->last[c], n ? (g ? r->sumG[c] : r->sumA[c]) / n : NAN, n ? (g ? r->maxG[c] : r->maxA[c]) : NAN };
+            if (c == RC_FPS) vv[3] = NAN;                 /* the highest FPS is a menu or a loading screen: meaningless */
             avg[w] = vv[2];
             for (int k = 0; k < 4; k++) {
                 wchar_t o[24];
@@ -6108,6 +6109,26 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
             gpuAltSave(&alt);
             logAdd(LG_INFO, L"GPU fan: Quiet curve added (30/18 56/24 60/26 65/29 71/35 76/44 81/62 86/100); Normal is the one you had");
         }
+    }
+    if (!regGet(L"GpuQuiet2", 0)) {                      /* 2.9.98, once: a quieter Quiet curve, for ~1,400-1,450 rpm while gaming
+                                                          * (GPU ~68-70 C, hotspot ~92 C with the top fans as exhaust). The curve in use
+                                                          * until now stays as Normal; Quiet becomes the one in use. */
+        static const unsigned char qx[8] = { 30, 56, 63, 68, 72, 77, 82, 87 }, qy[8] = { 18, 24, 27, 29, 31, 38, 55, 100 };
+        FanCurve q = g_fcfg.c[FT_GPU];
+        if (!g_gpuQuiet) {                                /* Normal in use: it stays; the new Quiet goes in its place */
+            FanCurve normal = g_fcfg.c[FT_GPU];
+            q.cv.n = 8; memcpy(q.cv.x, qx, 8); memcpy(q.cv.y, qy, 8);
+            g_fcfg.c[FT_GPU] = q;
+            gpuAltSave(&normal);
+        } else {                                          /* Quiet in use already: Normal (in GpuCurveAlt) stays */
+            g_fcfg.c[FT_GPU].cv.n = 8; memcpy(g_fcfg.c[FT_GPU].cv.x, qx, 8); memcpy(g_fcfg.c[FT_GPU].cv.y, qy, 8);
+        }
+        g_gpuQuiet = 1;
+        regSet(L"GpuQuiet", 1);
+        fanSetCfg(&g_fcfg);
+        saveFanCfg();
+        regSet(L"GpuQuiet2", 1);
+        logAdd(LG_INFO, L"GPU fan: new Quiet curve in use (30/18 56/24 63/27 68/29 72/31 77/38 82/55 87/100); Normal kept as it was");
     }
     fanSetCpuFans(g_cpuFansUi);
     pushAioCurve();
