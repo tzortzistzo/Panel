@@ -30,7 +30,7 @@ static DWORD g_lastInit;
 static int g_reinits, g_staleAfterReinit;
 static wchar_t g_writeDiag[200];
 static int tuneReadLocked(GpuTune *t);
-static int g_fmaxWrote = -99999, g_fmaxBack = -99999;   /* the last Max core clock written through ADLX, and read back at once */
+static int g_fmaxWrote = -99999, g_fmaxBack = -99999, g_fmaxRetry = -99999;   /* the last Max core clock written through ADLX, and read back at once */
 static int g_writes, g_writeFails;
 static AdlOd8 g_od;                 /* the last ADL reading, for Copy diagnostics */
 static int g_odHave;
@@ -173,7 +173,7 @@ void gpuTuneDiag(wchar_t *out, int cap)
         static GpuTune ct;
         AcquireSRWLockExclusive(&g_lock);
         int okc = tuneReadLocked(&ct);
-        int fw = g_fmaxWrote, fb = g_fmaxBack;
+        int fw = g_fmaxWrote, fb = g_fmaxBack, fr = g_fmaxRetry;
         ReleaseSRWLockExclusive(&g_lock);
         if (okc) {
             dcat(out, cap, L"ADLX: max core clock %d (has %d, range %d to %d, default %d), min core clock %d (has %d, range %d to %d, default %d)",
@@ -183,6 +183,7 @@ void gpuTuneDiag(wchar_t *out, int cap)
                  ct.val[GK_TDC], ct.min[GK_TDC], ct.max[GK_TDC]);
         }
         if (fw != -99999) dcat(out, cap, L"Last max core clock write: %d, the same session read back %d", fw, fb);
+        if (fr != -99999) dcat(out, cap, L"  then voltage again + clock again: read back %d", fr);
     }
     dcat(out, cap, L"ADLX session reopens: %d", re);
     dcat(out, cap, L"Times a fresh ADLX session was still stale: %d", stale);
@@ -838,6 +839,17 @@ static int applyAdlx(const int *val, unsigned mask, int reset)
                 adlx_int rb = 0;                            /* 2.9.112: what the same session reads right after (diagnostics) */
                 g_fmaxWrote = want[GK_FMAX];
                 g_fmaxBack = ADLX_SUCCEEDED(m2->pVtbl->GetGPUMaxFrequency(m2, &rb)) ? rb : -99999;
+                g_fmaxRetry = -99999;
+                /* 2.9.113: on a 9070 XT a Max core clock past -400 read back -400, while Adrenalin (which writes the
+                 * voltage together with it) can set -500. So when it did not stay: the voltage offset again, then the clock again. */
+                if (ok[GK_FMAX] == 1 && g_fmaxBack != -99999 && (g_fmaxBack - want[GK_FMAX] > 15 || want[GK_FMAX] - g_fmaxBack > 15)) {
+                    adlx_int vcur = 0;
+                    int vw = ok[GK_VOLT] < 0 ? want[GK_VOLT] : (ADLX_SUCCEEDED(m2->pVtbl->GetGPUVoltage(m2, &vcur)) ? vcur : t.val[GK_VOLT]);
+                    if (t.has[GK_VOLT]) { ADLX_RESULT vr = m2->pVtbl->SetGPUVoltage(m2, vw); if (ok[GK_VOLT] < 0) ok[GK_VOLT] = ADLX_SUCCEEDED(vr); }
+                    m2->pVtbl->SetGPUMaxFrequency(m2, want[GK_FMAX]);
+                    rb = 0;
+                    g_fmaxRetry = ADLX_SUCCEEDED(m2->pVtbl->GetGPUMaxFrequency(m2, &rb)) ? rb : -99998;
+                }
             }
             if (ok[GK_FMIN] < 0) ok[GK_FMIN] = ADLX_SUCCEEDED(m2->pVtbl->SetGPUMinFrequency(m2, want[GK_FMIN]));
             if (ok[GK_VOLT] < 0) ok[GK_VOLT] = ADLX_SUCCEEDED(m2->pVtbl->SetGPUVoltage(m2, want[GK_VOLT]));
