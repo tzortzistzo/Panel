@@ -30,7 +30,20 @@ static DWORD g_lastInit;
 static int g_reinits, g_staleAfterReinit;
 static wchar_t g_writeDiag[200];
 static int tuneReadLocked(GpuTune *t);
-static int g_fmaxWrote = -99999, g_fmaxBack = -99999, g_fmaxRetry = -99999;   /* the last Max core clock written through ADLX, and read back at once */
+static int g_fmaxWrote = -99999, g_fmaxBack = -99999, g_fmaxRetry = -99999;
+
+/* the lowest Max core clock offset that stays when Panel writes it (learned; 0x7FFFFFFF = none known) */
+int gpuFmaxFloor(void)
+{
+    HKEY k;
+    DWORD v = 0, sz = sizeof v, type = 0;
+    int r = 0x7FFFFFFF;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\TitanControl\\GpuTune", 0, KEY_QUERY_VALUE, &k) == ERROR_SUCCESS) {
+        if (RegQueryValueExW(k, L"FmaxFloor", NULL, &type, (BYTE *)&v, &sz) == ERROR_SUCCESS && type == REG_DWORD) r = (int)v;
+        RegCloseKey(k);
+    }
+    return r;
+}   /* the last Max core clock written through ADLX, and read back at once */
 static int g_writes, g_writeFails;
 static AdlOd8 g_od;                 /* the last ADL reading, for Copy diagnostics */
 static int g_odHave;
@@ -849,6 +862,16 @@ static int applyAdlx(const int *val, unsigned mask, int reset)
                     m2->pVtbl->SetGPUMaxFrequency(m2, want[GK_FMAX]);
                     rb = 0;
                     g_fmaxRetry = ADLX_SUCCEEDED(m2->pVtbl->GetGPUMaxFrequency(m2, &rb)) ? rb : -99998;
+                    /* 2.9.114: it stayed at -400 that way too: the lowest Panel can set on this card. Kept, so the slider
+                     * stops there (Adrenalin itself can go lower). */
+                    if (g_fmaxRetry > want[GK_FMAX] + 15 && g_fmaxRetry > -99998) {
+                        HKEY k;
+                        DWORD fl = (DWORD)g_fmaxRetry;
+                        if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\TitanControl\\GpuTune", 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) == ERROR_SUCCESS) {
+                            RegSetValueExW(k, L"FmaxFloor", 0, REG_DWORD, (const BYTE *)&fl, sizeof fl);
+                            RegCloseKey(k);
+                        }
+                    }
                 }
             }
             if (ok[GK_FMIN] < 0) ok[GK_FMIN] = ADLX_SUCCEEDED(m2->pVtbl->SetGPUMinFrequency(m2, want[GK_FMIN]));

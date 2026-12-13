@@ -2892,7 +2892,8 @@ static const wchar_t *gtStatus(const GtView *v, ARGB *c)
         static wchar_t b[96];
         static const wchar_t *const kn[GK_N] = { L"Core voltage", L"Power limit", L"Max core clock", L"Min core clock", L"VRAM clock", L"TDC" };
         *c = C_AMBER;
-        if (v->rejKey >= 0 && v->rejKey < GK_N) swprintf(b, 96, L"The card didn't take %ls %+d (kept %+d)", kn[v->rejKey], v->rejWant, v->rejHave);
+        if (v->rejKey == GK_FMAX && v->rejHave > v->rejWant) swprintf(b, 96, L"Max core clock: %+d is the lowest Panel can set (Adrenalin goes lower)", v->rejHave);
+        else if (v->rejKey >= 0 && v->rejKey < GK_N) swprintf(b, 96, L"The card didn't take %ls %+d (kept %+d)", kn[v->rejKey], v->rejWant, v->rejHave);
         else lstrcpyW(b, L"The card didn't take the profile");
         return b;
     }
@@ -2905,6 +2906,12 @@ static void gtRange(int k, int *lo, int *hi, int *def)
     const GpuTune *t = &gtView()->cur;
     *lo = t->min[k]; *hi = t->max[k];
     *def = t->hasDef[k] ? t->def[k] : t->val[k];
+    if (k == GK_FMAX) {                                  /* 2.9.114: below what stays when Panel writes it (-400 on a 9070 XT): not offered */
+        static int floorV = 0x7FFFFFFF;
+        static ULONGLONG at;
+        if (!at || GetTickCount64() - at > 5000) { floorV = gpuFmaxFloor(); at = GetTickCount64(); }
+        if (floorV != 0x7FFFFFFF && floorV > *lo && floorV < *hi) *lo = floorV;
+    }
 }
 
 static void gtEditSync(void)

@@ -449,3 +449,6 @@ v2.9.112
 
 v2.9.113
 - GPU tuning: when a Max core clock write does not stay (past -400 on a 9070 XT), Panel writes the voltage offset again and then the clock again, as Adrenalin writes them together; Copy diagnostics shows what that read back.
+
+v2.9.114
+- GPU tab: Max core clock stops at the lowest value that stays when Panel writes it (-400 on RX 9070 / 9060 XT: AMD's ADLX takes -500 without an error but the driver keeps -400; only Adrenalin itself can go lower). Learned on the first try and remembered.
