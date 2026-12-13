@@ -434,3 +434,6 @@ v2.9.107
 
 v2.9.108
 - Tests: "Copy results" under the table copies every test (its setup, how long it ran, and per reading the average, last 4 minutes and highest) as plain text, to paste anywhere.
+
+v2.9.109
+- Tests: each test has its own Copy button on its row; it copies that test alone, tidy: its setup, how long it ran, and a line per reading (average, last 4 minutes, highest).
