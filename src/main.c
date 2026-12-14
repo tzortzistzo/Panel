@@ -6355,6 +6355,18 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
         saveSettings();
         regSet(L"NoctuaCurves4", 1);
     }
+    if (!regGet(L"RadCurve5", 0)) {                     /* 2.9.115, once: the front fans (radiator curve) +5% at every point under 100%
+                                                          * (the user asked: a bit more air into the case, for the SSDs too) */
+        Curve *c = &curProf()->fan;
+        wchar_t was[120] = L"", now[120] = L"", p[16];
+        for (int i = 0; i < c->n; i++) { swprintf(p, 16, L"%d/%d ", c->x[i], c->y[i]); lstrcatW(was, p); }
+        for (int i = 0; i < c->n; i++) if (c->y[i] < 100) c->y[i] = (unsigned char)(c->y[i] + 5 > 100 ? 100 : c->y[i] + 5);
+        for (int i = 0; i < c->n; i++) { swprintf(p, 16, L"%d/%d ", c->x[i], c->y[i]); lstrcatW(now, p); }
+        logAdd(LG_INFO, L"Radiator curve (profile %d) +5%%: was %ls\x2192 now %ls", g_set.active + 1, was, now);
+        lkSetSettings(&g_set);
+        saveSettings();
+        regSet(L"RadCurve5", 1);
+    }
     g_gpuQuiet = regGet(L"GpuQuiet", 0) != 0;
     {
         FanCurve alt;
