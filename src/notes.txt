@@ -473,3 +473,6 @@ v2.9.120
 
 v2.9.121
 - Simulate: Reset also empties the fields; an empty field shows a dash.
+
+v2.9.122
+- Fans & Temps: the rings around the fan percentages fill smoothly to a new value instead of jumping (repaints only while a ring moves, on the Fans page, window shown).

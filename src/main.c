@@ -1086,17 +1086,24 @@ static void hueRing(float cx, float cy, float r, float pw, unsigned a)
 }
 
 /* a ring gauge: a 270 degree track open at the bottom and the value along it */
+static float g_gaugeF = -1;                         /* set just before gauge(): the ring's fill as shown (animated), else pct */
+static int g_gaugeMoving;                           /* a ring is still on its way: the pulse timer repaints (2.9.122) */
 static void gauge(float cx, float cy, float r, float pw, int pct, ARGB c)
 {
+    float pf = g_gaugeF >= 0 ? g_gaugeF : (float)pct;
+    g_gaugeF = -1;
     GpPen *pen = NULL;
     GdipCreatePen1(T.track, pw * S, UnitPixel, &pen);
     GdipSetPenStartCap(pen, LineCapRound);
     GdipSetPenEndCap(pen, LineCapRound);
     GdipDrawEllipse(G, pen, (cx - r) * S, (cy - r) * S, 2 * r * S, 2 * r * S);   /* a full ring, as circle-progress */
     GdipDeletePen(pen);
-    if (pct <= 0) return;
+    if (pct <= 0 && pf < 0.5f) return;
     if (pct > 100) pct = 100;
-    float sweep = 360.0f * pct / 100;
+    if (pf > 100) pf = 100;
+    if (pf < 0) pf = 0;
+    float sweep = 360.0f * pf / 100;
+    if (sweep < 0.5f) return;
     if (c == C_ACCENT())                                 /* by how hard it runs: green, amber from 70%, red from 90% */
         c = ARGBC(pct < 70 ? 0x10B981 : pct < 90 ? 0xF59E0B : 0xEF4444);
     if (0) {                                             /* (the 2.9.67 neon arc, unused) */
@@ -2361,7 +2368,24 @@ static void fanRow(float x, float y, float w, const wchar_t *name, const wchar_t
         else swprintf(ttb, 64, L"Manual \x00B7 target %d RPM", g_rpmTgt[tgt]);
         tag = ttb; tagC = C_AMBER;
     }
-    /* the ring (green, amber from 70%, red from 90%) with the % inside */
+    /* the ring (green, amber from 70%, red from 90%) with the % inside; it fills smoothly to a new value (~0.4 s) */
+    {
+        static float shown[8] = { -1, -1, -1, -1, -1, -1, -1, -1 };
+        static ULONGLONG last[8];
+        int k = tgt + 1 >= 0 && tgt + 1 < 8 ? tgt + 1 : 7;
+        float want = pct >= 0 ? (float)pct : 0;
+        ULONGLONG now = GetTickCount64();
+        if (shown[k] < 0 || !last[k]) shown[k] = want;
+        else {
+            float dt = (float)(now - last[k]) / 1000.0f;
+            if (dt > 0.5f) dt = 0.5f;
+            shown[k] = want + (shown[k] - want) * expf(-dt / 0.12f);
+            if (fabsf(shown[k] - want) < 0.15f) shown[k] = want;
+            else g_gaugeMoving = 1;
+        }
+        last[k] = now;
+        g_gaugeF = shown[k];
+    }
     gauge(x + 46, cy, 27, 4, pct, dim ? T.faint : C_ACCENT());
     if (pct >= 0) wsprintfW(pv, L"%d%%", pct); else lstrcpyW(pv, L"\x2013");
     text(pv, x + 16, cy - 12, 60, 24, pct >= 100 ? 13 : 14.5f, 2, dim ? T.faint : T.text, 1);
@@ -6131,7 +6155,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             int st = statusEval(sm, 80);
             static unsigned ticks;
             int loading = g_tab == 0 && !g_set.sync && g_ntgt == 0 && (++ticks % 5 == 0);   /* the "Connecting" dots, ~5 fps */
-            if (loading || st != g_stLast || lstrcmpW(sm, g_stMsg)) { g_stLast = st; lstrcpynW(g_stMsg, sm, 80); redraw(); }   /* the text / colour next to the dot changed */
+            int anim = g_gaugeMoving && g_tab == 2;           /* a fan ring still filling: one more frame */
+            g_gaugeMoving = 0;
+            if (loading || anim || st != g_stLast || lstrcmpW(sm, g_stMsg)) { g_stLast = st; lstrcpynW(g_stMsg, sm, 80); redraw(); }   /* the text / colour next to the dot changed */
             else { RECT pr = pulseRect(); InvalidateRect(hwnd, &pr, FALSE); }
         } else if (wp == TIMER_STATUS) {
             recTick();
