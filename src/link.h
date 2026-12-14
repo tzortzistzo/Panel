@@ -102,6 +102,7 @@ void lkSetLedCal(const LedCal *c);
 void lkGetLedCal(LedCal *c);
 void lkCalStart(void);
 void lkCalCancel(void);
+void lkSimulateLiquid(float t);                   /* the simulator: the pump / AIO fan curves see the liquid at least at t (NAN: off) */
 void lkSetLedCorr(int on);                     /* take the LED heat off the liquid reading (0: show the sensor as read) */
 void lkCalGet(LkCalStatus *st);
 

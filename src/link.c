@@ -27,6 +27,7 @@ const unsigned char LK_PUMP_FIXED[4] = { 0, 50, 70, 100 };
 #define CRIT_LIQ  ((float)LK_CRIT_LIQ)
 
 /* ------------------------------------------------------------------ shared state */
+static volatile float g_simLiq = NAN;                 /* the simulator: the pump / AIO curves see the liquid at least at this (NAN: off) */
 static CRITICAL_SECTION g_cs;
 static Settings g_set;
 static LkStatus g_st;
@@ -1234,6 +1235,7 @@ static DWORD WINAPI worker(LPVOID unused)
             int sensor = p->sensor ? SENS_CPU : SENS_LIQUID, fallback = 0;
             if (sensor != lastSensor) { smooth = NAN; lastSensor = sensor; }
             float src = sensor == SENS_CPU ? cpu : liquid;
+            { float sl = g_simLiq; if (sensor == SENS_LIQUID && !isnan(sl) && !isnan(src) && sl > src) src = sl; }   /* the simulator (2.9.118) */
             if (sensor == SENS_CPU && isnan(cpu)) {
                 if (!cpuMissingSince) cpuMissingSince = tick;
                 if (tick - cpuMissingSince > 5000) fallback = 1;
@@ -1376,6 +1378,7 @@ void lkGetLedCal(LedCal *c)
 }
 void lkCalStart(void) { InterlockedExchange(&g_calReq, 1); }
 void lkSetLedCorr(int on) { InterlockedExchange(&g_corrOn, on ? 1 : 0); }
+void lkSimulateLiquid(float t) { g_simLiq = t; }
 void lkCalResume(void) { InterlockedExchange(&g_calReq, 3); }
 void lkCalDiscard(void) { InterlockedExchange(&g_calReq, 4); }
 int lkCalSaved(int *step, int *ageMin)

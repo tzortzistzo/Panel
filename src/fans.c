@@ -652,17 +652,33 @@ static int evalCurve(const FanCurve *f, float t)
     return c->y[n - 1];
 }
 
+/* the simulator (2.9.118): the curves see the GPU / coolant at least at these (NAN: off); the readings stay real */
+static volatile float g_simGpu = NAN, g_simCool = NAN;
+void fanSimulate(float gpu, float coolant) { g_simGpu = gpu; g_simCool = coolant; }
+static float simSrc(const FanView *v, int i)
+{
+    float r = v->src[i], sg = g_simGpu, sc = g_simCool;
+    if (isnan(r)) return r;
+    if (!isnan(sg) && (i == FSRC_GEDGE || i == FSRC_GHOT || i == FSRC_GMEM)) {
+        float d = sg - v->src[FSRC_GEDGE];              /* the hotspot and memory move with the GPU, as they would */
+        if (!isnan(d) && d > 0) r += d;
+    }
+    if (!isnan(sc) && i == FSRC_COOL && sc > r) r = sc;
+    return r;
+}
+
 /* a sensor that is gone (or a mix with one of its sensors gone) is a failure: the fan goes to 100% after 3 s */
 static float curveInput(const FanView *v, const FanCurve *f)
 {
-    if (f->mix == FMIX_ONE) return f->src >= 0 && f->src < FSRC_N ? v->src[f->src] : NAN;
+    if (f->mix == FMIX_ONE) return f->src >= 0 && f->src < FSRC_N ? simSrc(v, f->src) : NAN;
     float mx = -1000, sum = 0;
     int n = 0;
     for (int i = 0; i < FSRC_N; i++) {
         if (!(f->mask & (1u << i))) continue;
-        if (isnan(v->src[i])) return NAN;
-        if (v->src[i] > mx) mx = v->src[i];
-        sum += v->src[i];
+        float s = simSrc(v, i);
+        if (isnan(s)) return NAN;
+        if (s > mx) mx = s;
+        sum += s;
         n++;
     }
     if (!n) return NAN;

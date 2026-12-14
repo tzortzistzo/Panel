@@ -461,3 +461,6 @@ v2.9.116
 
 v2.9.117
 - Fans & Temps: the curve tabs in the order Front Fans, Top Fans, GPU Fans, Pump.
+
+v2.9.118
+- Fans & Temps: Simulate. Set a GPU or liquid temperature and turn it on: the fans (and the pump, for the liquid) run as they would at that temperature, to hear them. Never slower than the real temperature needs; stops by itself after 3 minutes or when a game starts. The readings stay real.
