@@ -1230,7 +1230,7 @@ static int layoutHeight(void)
     if (gpu > bottom) bottom = gpu;
     if (fans > bottom) bottom = fans;
     if (tune > bottom) bottom = tune;
-    float tests = G_Y + 3 * ROW + 68 + 46 + 16 * 19 + 10;   /* the Tests page (three tests) with two SSDs */
+    float tests = G_Y + 3 * ROW + 68 + 66 + 16 * 25 + 4 * 8 + 14;   /* the Tests page (three tests) with two SSDs */
     if (tests > bottom) bottom = tests;
     return (int)(bottom + 14 + 46);
 }
@@ -3813,37 +3813,43 @@ static void paintTests(void)
              L"Compare \"last 4 min\": the steady state under load. Green: the best of the tests. Files: %LOCALAPPDATA%\\Panel\\tests",
              x + 16, G_Y + TEST_N * ROW + 6, W - 32, 30, 11, T.sub);
 
-    /* the table: the readings, then a column group per test (avg under load, last 4 min under load, highest) */
+    /* the table (roomier since 2.9.126): the readings in four blocks (temperatures, GPU work, board and drives,
+     * fans, FPS), then a band per test with its time and setup over avg / last 4 min / high */
     float ty = G_Y + TEST_N * ROW + 68;
     sectionTitle(L"Results", x, ty - 30);
-    int rows = 0;
     const FanView *fv = fanView();
+    int rows = 0, gaps = 0;
     for (unsigned i = 0; i < sizeof kRcRows; i++) {
         int c = kRcRows[i];
         if (c >= RC_SSD0 && c <= RC_SSD3 && c - RC_SSD0 >= (fv->nssd > 0 ? fv->nssd : 2)) continue;
         rows++;
     }
-    float rh = 19, hh = 46, th = hh + rows * rh + 10;
+    gaps = 4;
+    const float rh = 25, hh = 66, gapH = 8;
+    float th = hh + rows * rh + gaps * gapH + 14;
     fillRR(x, ty, W, th, 12, T.group);
-    float c0 = x + 16, nameW = 140, gap = 10, gw = (W - 32 - nameW - (TEST_N - 1) * gap) / TEST_N, cw = gw / 3.0f;
+    float c0 = x + 20, nameW = 150, gap = 12, gw = (W - 40 - nameW - (TEST_N - 1) * gap) / TEST_N, cw = gw / 3.0f;
     static const wchar_t *sub[3] = { L"avg", L"last 4 min", L"high" };
     for (int w = 0; w < TEST_N; w++) {
         float gx = c0 + nameW + w * (gw + gap);
-        fillRR(gx - 2, ty + 6, gw + 4, th - 12, 8, w == 1 ? alpha(T.text, 0x0C) : alpha(T.text, 0x06));   /* each test its own band */
         const TestRes *r = &g_tr[w];
+        fillRR(gx - 6, ty + 8, gw + 12, th - 16, 10, alpha(T.text, r->valid ? 0x08 : 0x04));   /* each test its own band */
         wchar_t hd[40];
         if (r->valid) swprintf(hd, 40, L"%ls \x00B7 %02d/%02d %02d:%02d", recLabel(w), r->at.wDay, r->at.wMonth, r->at.wHour, r->at.wMinute);
-        else swprintf(hd, 40, L"%ls \x00B7 empty", recLabel(w));
-        text(hd, gx, ty + 8, gw, 18, 11.5f, 1, r->valid ? T.text : T.faint, 1);
-        for (int k = 0; k < 3; k++) text(sub[k], gx + k * cw, ty + 26, cw, 16, 10.5f, 0, k == 1 ? T.sub : T.faint, 2);
+        else swprintf(hd, 40, L"%ls", recLabel(w));
+        text(hd, gx, ty + 12, gw, 20, 12.5f, 1, r->valid ? T.text : T.faint, 1);
+        text(r->valid ? r->setup : L"empty", gx + 4, ty + 31, gw - 8, 16, 10.5f, 0, T.faint, 1);
+        if (r->valid) for (int k = 0; k < 3; k++) text(sub[k], gx + k * cw, ty + 46, cw - 8, 16, 10.5f, k == 1, k == 1 ? T.sub : T.faint, 2);
     }
     line(x + 16, ty + hh, x + W - 16, ty + hh, 1, T.line);
-    float y = ty + hh + 4;
-    int nValid = 0;
+    float y = ty + hh + 6;
+    int nValid = 0, zebra = 0;
     for (int w = 0; w < TEST_N; w++) nValid += g_tr[w].valid;
     for (unsigned i = 0; i < sizeof kRcRows; i++) {
         int c = kRcRows[i];
         if (c >= RC_SSD0 && c <= RC_SSD3 && c - RC_SSD0 >= (fv->nssd > 0 ? fv->nssd : 2)) continue;
+        if (c == RC_GUSE || c == RC_MB || c == RC_FRONT || c == RC_FPS) { y += gapH; zebra = 0; }   /* a new block */
+        if (zebra++ & 1) fillRR(x + 10, y, W - 20, rh, 6, alpha(T.text, 0x05));
         const wchar_t *nm = kRcName[c];
         if (c >= RC_SSD0 && c <= RC_SSD3) {
             nm = NULL;
@@ -3852,9 +3858,10 @@ static void paintTests(void)
         }
         if (c == RC_FRONT || c == RC_TOP || c == RC_GFAN || c == RC_PUMP) {
             wchar_t nb[40];
-            swprintf(nb, 40, L"%ls (rpm)", nm);
-            text(nb, c0, y, nameW, rh, 12, 0, T.text, 0);
-        } else text(nm, c0, y, nameW, rh, 12, 0, T.text, 0);
+            swprintf(nb, 40, L"%ls", nm);
+            text(nb, c0, y, nameW, rh, 12.5f, 0, T.text, 0);
+            text(L"rpm", c0 + textW(nb, 12.5f, 0) + 6, y, 40, rh, 10.5f, 0, T.faint, 0);
+        } else text(nm, c0, y, nameW, rh, 12.5f, 0, T.text, 0);
         /* the best "last 4 min" (else avg) of the tests: lowest temperature / power, highest FPS */
         int better = kRcUnit[c] == RU_TEMP || c == RC_GPWR ? -1 : c == RC_FPS ? 1 : 0;
         float key[TEST_N];
@@ -3881,8 +3888,8 @@ static void paintTests(void)
             for (int k = 0; k < 3; k++) {
                 wchar_t o[24];
                 fmtRc(c, vv[k], o, 24);
-                ARGB col = k == 1 ? (w == best ? C_GREEN : T.text) : k == 0 ? T.text : T.sub;
-                text(o, gx + k * cw, y, cw, rh, 12, k == 1, col, 2);
+                ARGB col = k == 1 ? (w == best ? C_GREEN : T.text) : k == 0 ? T.sub : T.faint;
+                text(o, gx + k * cw, y, cw - 8, rh, k == 1 ? 13 : 12, k == 1, col, 2);
             }
         }
         y += rh;

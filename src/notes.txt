@@ -485,3 +485,6 @@ v2.9.124
 
 v2.9.125
 - Updates: the new version is downloaded from its own file (releases/Panel-x.exe), which never changes, instead of Panel.exe. Right after a release, with GitHub's API out of requests, the fallback server could still give the previous Panel.exe for a few minutes and the update failed its SHA-256 check.
+
+v2.9.126
+- Tests: a roomier results table: taller rows with soft stripes, the readings in blocks (temperatures, GPU work, board and drives, fans, FPS), each test's band with its time and setup on top, "last 4 min" stands out, rpm as a small unit.
