@@ -464,3 +464,6 @@ v2.9.117
 
 v2.9.118
 - Fans & Temps: Simulate. Set a GPU or liquid temperature and turn it on: the fans (and the pump, for the liquid) run as they would at that temperature, to hear them. Never slower than the real temperature needs; stops by itself after 3 minutes or when a game starts. The readings stay real.
+
+v2.9.119
+- Simulate: type a GPU and/or liquid temperature (blank fields are left alone), Apply, listen; Reset puts the fans back on the real temperatures. No time limit and no stop when a 3D app runs (that is what cut it short).

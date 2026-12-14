@@ -107,7 +107,7 @@ static unsigned accentRgb(void) { return T.dark ? ACCENT_DARK : ACCENT_LIGHT; }
 enum { H_NONE, H_TAB, H_EXITINFO, H_PUMPMODE, H_THEME, H_TARGET, H_FX, H_FX2, H_FX3, H_FX4, H_GROUP, H_SLOT, H_SWATCH, H_PALETTE, H_BRIGHT, H_SPEED, H_SYNC, H_PROFILE, H_COPY,
        H_SENSOR, H_VIEW, H_CURVE, H_POINT, H_GRAPH, H_ADDPT, H_DELPT, H_AUTOSTART, H_QUITICUE, H_CPUINFO, H_TCSAVE, H_TCCHECK, H_TCINFO, H_FCOPY,
        H_FMASTER, H_FEN, H_FCURVE, H_FSENSOR, H_FSTEP, H_FSLIDER, H_FAUTO, H_FRPM, H_FGQUIET, H_SENSORDD, H_PUMPDD, H_FADV, H_RGBON, H_GOCURVES, H_RADROW, H_VERINST, H_THEMESEG,
-       H_GTSTEP, H_GTSLIDER, H_GTAPPLY, H_GTRESET, H_GTCUR, H_GTSTART, H_GTCOPY, H_GTSLOT, H_GTSAVE, H_GTCLEAR, H_OSDON, H_OSDITEM, H_GTAUTO, H_RTSSSTART, H_GTLOCK, H_STATUS, H_LOGS, H_CVEDIT, H_CVREVERT, H_CVDONE, H_UPDATE, H_UPDCHECK, H_UPDLOCK, H_UPDVERS, H_LEDCAL, H_LEDCORR, H_REC, H_TESTCOPY, H_SIMGPU, H_SIMLIQ, H_SIMSTEP };
+       H_GTSTEP, H_GTSLIDER, H_GTAPPLY, H_GTRESET, H_GTCUR, H_GTSTART, H_GTCOPY, H_GTSLOT, H_GTSAVE, H_GTCLEAR, H_OSDON, H_OSDITEM, H_GTAUTO, H_RTSSSTART, H_GTLOCK, H_STATUS, H_LOGS, H_CVEDIT, H_CVREVERT, H_CVDONE, H_UPDATE, H_UPDCHECK, H_UPDLOCK, H_UPDVERS, H_LEDCAL, H_LEDCORR, H_REC, H_TESTCOPY, H_SIMBOX, H_SIMAPPLY, H_SIMRESET };
 
 #define WM_X_STATUS (WM_APP + 1)
 #define WM_X_EDIT   (WM_APP + 2)
@@ -2223,50 +2223,52 @@ static float fansSensTop(const FanView *v)
 #define FAN_RESERVE_CARDS 3
 #define FAN_RESERVE_WARN  2
 #define FAN_RESERVE_SENS  11        /* CPU, coolant, GPU x3, motherboard (+ optional), 4 NVMe */
-/* ---- the simulator (2.9.118): to hear the fans as they would run at a GPU / liquid temperature. The curves see the
- * set value only when it is above the real one (never slower than real), for 3 minutes at most, and it ends when a
- * game starts. The readings stay real. */
-static int g_simOn[2], g_simVal[2] = { 70, 40 };     /* 0: GPU, 1: liquid */
-static ULONGLONG g_simUntil;
-#define SIM_MS 180000
+/* ---- the simulator (2.9.118; typed values and Apply / Reset since 2.9.119): to hear the fans as they would run at a
+ * GPU / liquid temperature. Type a temperature (either or both), Apply: the curves see it, if above the real one
+ * (never slower than real). Reset: back to the real temperatures. The readings stay real. */
+static int g_simOn[2], g_simVal[2] = { -1, -1 };    /* 0: GPU, 1: liquid; -1: blank */
+static float g_simBox[2][4];                         /* the typed fields (x0, y0, x1, y1) */
 static void simPush(void)
 {
     float g = g_simOn[0] ? (float)g_simVal[0] : NAN, l = g_simOn[1] ? (float)g_simVal[1] : NAN;
     fanSimulate(g, l);
     lkSimulateLiquid(l);
 }
-static void simStop(const wchar_t *why)
-{
-    if (!g_simOn[0] && !g_simOn[1]) return;
-    g_simOn[0] = g_simOn[1] = 0;
-    simPush();
-    logAdd(LG_INFO, L"Simulator: off (%ls)", why);
-}
-#define SIM_H (28 + 2 * ROW + 34)
-static void stepperW(int id, int code, float right, float cy, const wchar_t *val, float w);
+#define SIM_H (28 + 3 * ROW + 34)
+static HWND g_rpmEdit;
+static int g_rpmEditT = -1;
 static void paintSim(float x, float y)
 {
     float R = x + COLW - 16;
     sectionTitle(L"Simulate", x, y);
     y += 28;
-    group(x, y, 2 * ROW);
+    group(x, y, 3 * ROW);
     static const wchar_t *lab[2] = { L"GPU temp", L"Liquid temp" };
-    static const int ids[2] = { H_SIMGPU, H_SIMLIQ };
-    ULONGLONG now = GetTickCount64();
-    int left = g_simUntil > now ? (int)((g_simUntil - now) / 1000) : 0;
+    static const wchar_t *sub[2] = { L"Top fans and GPU fans", L"Front fans and pump" };
     for (int i = 0; i < 2; i++) {
         float ry = y + i * ROW;
         if (i) sep(x, ry);
         wchar_t sb[96], vs[16];
-        if (g_simOn[i]) swprintf(sb, 96, L"Fans run as at %d\x00B0 \x00B7 %d:%02d left", g_simVal[i], left / 60, left % 60);
-        else lstrcpyW(sb, i ? L"Front fans and pump" : L"Top fans and GPU fans");
-        rowLabel(x, ry, ROW, lab[i], sb, COLW - 32 - 104 - 42 - 24);
-        swprintf(vs, 16, L"%d\x00B0", g_simVal[i]);
-        stepperW(H_SIMSTEP, i, R - 42 - 14, ry + ROW / 2.0f, vs, 104);
-        toggle(ids[i], R, ry + ROW / 2.0f, g_simOn[i]);
+        if (g_simOn[i]) swprintf(sb, 96, L"Running as at %d\x00B0", g_simVal[i]);
+        else lstrcpyW(sb, sub[i]);
+        rowLabel(x, ry, ROW, lab[i], sb, COLW - 32 - 110);
+        float bx = R - 96, by = ry + ROW / 2.0f - 15;
+        g_simBox[i][0] = bx; g_simBox[i][1] = by; g_simBox[i][2] = bx + 96; g_simBox[i][3] = by + 30;
+        fillRR(bx, by, 96, 30, 8, g_hot == H_SIMBOX && g_hotSeg == i ? T.hover : T.track);
+        if (!(g_rpmEdit && g_rpmEditT == 100 + i)) {
+            if (g_simVal[i] >= 0) swprintf(vs, 16, L"%d \x00B0C", g_simVal[i]); else lstrcpyW(vs, L"\x00B0C");
+            text(vs, bx, by, 96 - 12, 30, 12.5f, g_simVal[i] >= 0, g_simVal[i] >= 0 ? (g_simOn[i] ? C_ACCENT() : T.text) : T.faint, 2);
+        }
+        zone(H_SIMBOX, bx, by, 96, 30, 0, i);
     }
-    textWrap(L"To hear the fans at a temperature: they never run slower than the real one needs. Stops by itself after 3 min or when a game starts.",
-             x + 16, y + 2 * ROW + 4, COLW - 32, 30, 11, T.sub);
+    float ry = y + 2 * ROW;
+    sep(x, ry);
+    int on = g_simOn[0] || g_simOn[1];
+    text(on ? L"Simulating" : L"Off: the fans follow the real temperatures", x + 16, ry, COLW - 32 - 2 * 96 - 20, ROW, 12, on, on ? C_ACCENT() : T.sub, 0);
+    button(H_SIMRESET, R - 96, ry + (ROW - 30) / 2.0f, 96, 30, L"Reset");
+    button(H_SIMAPPLY, R - 2 * 96 - 10, ry + (ROW - 30) / 2.0f, 96, 30, L"Apply");
+    textWrap(L"Type a temperature, Apply, and listen. The fans never run slower than the real temperature needs. Reset: back to the curves.",
+             x + 16, y + 3 * ROW + 4, COLW - 32, 30, 11, T.sub);
 }
 
 static float fansBottomReserved(void)
@@ -2310,9 +2312,7 @@ static DWORD g_fmanAt;
 static int g_rpmTgt[FAN_NT + 1], g_rpmCmd[FAN_NT + 1], g_rpmP0[FAN_NT + 1], g_rpmR0[FAN_NT + 1];   /* P0/R0: the last settled point */
 static ULONGLONG g_rpmAt[FAN_NT + 1];
 static float g_rpmBox[FAN_NT + 1][4];              /* where each card's RPM figure is, as last drawn */
-static HWND g_rpmEdit;
 static int rpmNow(int t);
-static int g_rpmEditT = -1;
 static WNDPROC g_rpmEditOld;
 
 /* slider: -1 a plain bar; else the knob's %, and the card gets the manual override slider (Titan style) */
@@ -4063,12 +4063,6 @@ static int healAllowed(void)
 /* once a second, shown or not: changes of state become log lines */
 static void statusTick(void)
 {
-    if (g_simOn[0] || g_simOn[1]) {                      /* the simulator: 3 minutes at most, and not while a game runs */
-        const OsdView *ov = osdView();
-        if (GetTickCount64() >= g_simUntil) simStop(L"3 min");
-        else if (ov->ok && ov->apps3d > 0) simStop(L"a game started");
-        if (g_tab == 2) redraw();
-    }
     static int lastHub = -1, lastCtl[FAN_NT] = { -1, -1 }, lastGt = -1, lastTcBad = -1, lastRt = -1, lastNcf = -1, lastSt = -1, lastLoop = 0;
     static wchar_t lastMsg[80];
     const FanView *fv = fanView();
@@ -5082,10 +5076,47 @@ static void openRpmEdit(int t)
     redraw();
 }
 
+/* a simulator field: an edit box over it; Enter / leaving keeps the number (empty: blank) */
+static void openSimEdit(int i)
+{
+    if (g_rpmEdit || i < 0 || i > 1) return;
+    float *b = g_simBox[i];
+    wchar_t init[16] = L"";
+    if (g_simVal[i] >= 0) wsprintfW(init, L"%d", g_simVal[i]);
+    g_rpmEdit = CreateWindowExW(0, L"EDIT", init, WS_CHILD | WS_VISIBLE | ES_NUMBER | ES_CENTER | ES_AUTOHSCROLL,
+                                (int)((b[0] + 8) * S), (int)((b[1] + 6) * S), (int)((b[2] - b[0] - 36) * S), (int)((b[3] - b[1] - 12) * S),
+                                g_hwnd, (HMENU)102, g_inst, NULL);
+    if (!g_rpmEdit) return;
+    g_rpmEditT = 100 + i;
+    SendMessageW(g_rpmEdit, WM_SETFONT, (WPARAM)uiFont((int)(12.5f * S + 0.5f), FW_SEMIBOLD), 0);
+    SendMessageW(g_rpmEdit, EM_SETLIMITTEXT, 3, 0);
+    SendMessageW(g_rpmEdit, EM_SETSEL, 0, -1);
+    g_rpmEditOld = (WNDPROC)SetWindowLongPtrW(g_rpmEdit, GWLP_WNDPROC, (LONG_PTR)RpmEditProc);
+    SetFocus(g_rpmEdit);
+    redraw();
+}
+
 static void closeRpmEdit(int commit)
 {
     if (!g_rpmEdit) return;
     int t = g_rpmEditT;
+    if (t >= 100) {                                      /* a simulator field */
+        if (commit) {
+            wchar_t b[8];
+            GetWindowTextW(g_rpmEdit, b, 8);
+            int v = b[0] ? _wtoi(b) : -1, i = t - 100, lo = i ? 20 : 25, hi = i ? 60 : 100;
+            if (v >= 0 && v < lo) v = lo;
+            if (v > hi) v = hi;
+            g_simVal[i] = v;
+        }
+        HWND e = g_rpmEdit;
+        g_rpmEdit = NULL;
+        g_rpmEditT = -1;
+        DestroyWindow(e);
+        SetFocus(g_hwnd);
+        redraw();
+        return;
+    }
     if (commit) {
         wchar_t b[8];
         GetWindowTextW(g_rpmEdit, b, 8);
@@ -5821,24 +5852,26 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             break;
         }
         case H_TESTCOPY: testCopy(hwnd, val); redraw(); break;
-        case H_SIMGPU: case H_SIMLIQ: {
-            int i = h == H_SIMLIQ;
-            g_simOn[i] = !g_simOn[i];
-            if (g_simOn[i]) { g_simUntil = GetTickCount64() + SIM_MS; logAdd(LG_INFO, L"Simulator: %ls at %d\x00B0", i ? L"liquid" : L"GPU", g_simVal[i]); }
+        case H_SIMBOX: if (val == 0 || val == 1) openSimEdit(val); break;
+        case H_SIMAPPLY: {
+            if (g_rpmEdit && g_rpmEditT >= 100) closeRpmEdit(1);
+            wchar_t m[80] = L"";
+            for (int i = 0; i < 2; i++) {
+                g_simOn[i] = g_simVal[i] >= 0;
+                if (g_simOn[i]) { wchar_t p[32]; swprintf(p, 32, L"%ls%ls %d\x00B0", m[0] ? L", " : L"", i ? L"liquid" : L"GPU", g_simVal[i]); lstrcatW(m, p); }
+            }
             simPush();
-            if (!g_simOn[0] && !g_simOn[1]) logAdd(LG_INFO, L"Simulator: off");
+            if (m[0]) logAdd(LG_INFO, L"Simulator: %ls", m);
             redraw();
             break;
         }
-        case H_SIMSTEP: if (val >= 0) {
-            int i = (val / 2) & 1, d = val % 2 ? 1 : -1;
-            int lo = i ? 25 : 30, hi = i ? 50 : 95;
-            g_simVal[i] += d;
-            if (g_simVal[i] < lo) g_simVal[i] = lo;
-            if (g_simVal[i] > hi) g_simVal[i] = hi;
-            if (g_simOn[i]) { g_simUntil = GetTickCount64() + SIM_MS; simPush(); }
+        case H_SIMRESET:
+            if (g_rpmEdit && g_rpmEditT >= 100) closeRpmEdit(0);
+            if (g_simOn[0] || g_simOn[1]) logAdd(LG_INFO, L"Simulator: reset, the fans follow the real temperatures");
+            g_simOn[0] = g_simOn[1] = 0;
+            simPush();
             redraw();
-        } break;
+            break;
         case H_GTCOPY: {
             static wchar_t dg[2560];
             gpuTuneDiag(dg, 2048);
