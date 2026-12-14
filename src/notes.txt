@@ -482,3 +482,6 @@ v2.9.123
 
 v2.9.124
 - Fans & Temps: the fan rings now really move smoothly: 0.45 s from the old value to the new one (ease-out), about 60 frames a second, and only while a ring moves.
+
+v2.9.125
+- Updates: the new version is downloaded from its own file (releases/Panel-x.exe), which never changes, instead of Panel.exe. Right after a release, with GitHub's API out of requests, the fallback server could still give the previous Panel.exe for a few minutes and the update failed its SHA-256 check.

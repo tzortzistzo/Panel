@@ -195,7 +195,10 @@ static void check(void)
         int st = g_state, busy = st == UPD_BUSY || st == UPD_READY;
         int newer = verNum(ver) > verNum(PANEL_VERSION);
         if (!busy) {
-            lstrcpyW(g_exePath, UPD_EXE);
+            /* 2.9.125: the copy kept for this version (releases/Panel-x.exe), not Panel.exe: that one changes with every
+             * release, and when the API is out of requests the fallback server can still hand out the previous one for
+             * a few minutes (the SHA-256 check then failed: "Update failed"). A versioned file never changes. */
+            StringCchPrintfW(g_exePath, ARRAYSIZE(g_exePath), L"/repos/tzortzistzo/panel/contents/releases/Panel-%ls.exe?ref=main", ver);
             lstrcpyW(g_ver, ver);
             lstrcpyA(g_sha, sha);
             g_size = size;
