@@ -2648,7 +2648,7 @@ static void paintFans(void)
                 tag = tb; tc = C_AMBER;
             }
         }
-        fanCard(cx, cy, cw, L"GPU Fan", tag, tc, v->gPct, v->gRpm, !v->gpuOk || v->gRpm <= 0, ctl ? FT_GPU : -1, g_fcfg.en[FT_GPU], sl, man, 0);
+        fanCard(cx, cy, cw, L"GPU Fans", tag, tc, v->gPct, v->gRpm, !v->gpuOk || v->gRpm <= 0, ctl ? FT_GPU : -1, g_fcfg.en[FT_GPU], sl, man, 0);
         k++;
     }
     float wy = G_Y + k * FROW_H + 8;
@@ -2687,7 +2687,7 @@ static void paintFans(void)
     /* 1: whose curve is shown: the two board / GPU fans, the radiator (or the hub's own) fans, the pump */
     rowLabel(x, y, ROW, L"Curve", NULL, 60);
     {
-        const wchar_t *c4[4] = { L"Top", L"GPU Fan", g_cpuFansUi ? L"Radiator" : L"AIO Fans", L"Pump" };
+        const wchar_t *c4[4] = { L"Top Fans", L"GPU Fan", g_cpuFansUi ? L"Front Fans" : L"AIO Fans", L"Pump" };
         seg(H_FCURVE, R, y + ROW / 2.0f, 80, c4, 4, g_fcurve, 0xFF);
     }
 

@@ -455,3 +455,6 @@ v2.9.114
 
 v2.9.115
 - Front fans (radiator curve): +5% at every point under 100%, once (asked for: a bit more air into the case). The log shows the curve before and after.
+
+v2.9.116
+- Fans & Temps: the curve tabs read Top Fans / GPU Fan / Front Fans / Pump; the GPU card reads GPU Fans.
