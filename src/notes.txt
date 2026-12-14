@@ -476,3 +476,6 @@ v2.9.121
 
 v2.9.122
 - Fans & Temps: the rings around the fan percentages fill smoothly to a new value instead of jumping (repaints only while a ring moves, on the Fans page, window shown).
+
+v2.9.123
+- Top fans curve: +2% at every point under 100%, once (asked for; after the -4% of 2.9.120).

@@ -6504,6 +6504,17 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
         saveFanCfg();
         regSet(L"TopCurveM4", 1);
     }
+    if (!regGet(L"TopCurveP2", 0)) {                    /* 2.9.123, once: the top fans +2% at every point under 100% (after the -4%: net -2%) */
+        Curve *c = &g_fcfg.c[FT_CHASSIS].cv;
+        wchar_t was[120] = L"", now[120] = L"", p[16];
+        for (int i = 0; i < c->n; i++) { swprintf(p, 16, L"%d/%d ", c->x[i], c->y[i]); lstrcatW(was, p); }
+        for (int i = 0; i < c->n; i++) if (c->y[i] < 100) c->y[i] = (unsigned char)(c->y[i] + 2 > 100 ? 100 : c->y[i] + 2);
+        for (int i = 0; i < c->n; i++) { swprintf(p, 16, L"%d/%d ", c->x[i], c->y[i]); lstrcatW(now, p); }
+        logAdd(LG_INFO, L"Top fans curve +2%%: was %ls\x2192 now %ls", was, now);
+        fanSetCfg(&g_fcfg);
+        saveFanCfg();
+        regSet(L"TopCurveP2", 1);
+    }
     if (!regGet(L"RadCurve5", 0)) {                     /* 2.9.115, once: the front fans (radiator curve) +5% at every point under 100%
                                                           * (the user asked: a bit more air into the case, for the SSDs too) */
         Curve *c = &curProf()->fan;
