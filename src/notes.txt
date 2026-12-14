@@ -470,3 +470,6 @@ v2.9.119
 
 v2.9.120
 - Top fans curve: 4% lower at every point under 100%, once (asked for). The log shows the curve before and after.
+
+v2.9.121
+- Simulate: Reset also empties the fields; an empty field shows a dash.

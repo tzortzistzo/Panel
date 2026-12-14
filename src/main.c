@@ -2256,8 +2256,8 @@ static void paintSim(float x, float y)
         g_simBox[i][0] = bx; g_simBox[i][1] = by; g_simBox[i][2] = bx + 96; g_simBox[i][3] = by + 30;
         fillRR(bx, by, 96, 30, 8, g_hot == H_SIMBOX && g_hotSeg == i ? T.hover : T.track);
         if (!(g_rpmEdit && g_rpmEditT == 100 + i)) {
-            if (g_simVal[i] >= 0) swprintf(vs, 16, L"%d \x00B0C", g_simVal[i]); else lstrcpyW(vs, L"\x00B0C");
-            text(vs, bx, by, 96 - 12, 30, 12.5f, g_simVal[i] >= 0, g_simVal[i] >= 0 ? (g_simOn[i] ? C_ACCENT() : T.text) : T.faint, 2);
+            if (g_simVal[i] >= 0) swprintf(vs, 16, L"%d \x00B0C", g_simVal[i]); else lstrcpyW(vs, L"\x2013");
+            text(vs, bx, by, g_simVal[i] >= 0 ? 96 - 12 : 96, 30, 12.5f, g_simVal[i] >= 0, g_simVal[i] >= 0 ? (g_simOn[i] ? C_ACCENT() : T.text) : T.faint, g_simVal[i] >= 0 ? 2 : 1);
         }
         zone(H_SIMBOX, bx, by, 96, 30, 0, i);
     }
@@ -5869,6 +5869,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (g_rpmEdit && g_rpmEditT >= 100) closeRpmEdit(0);
             if (g_simOn[0] || g_simOn[1]) logAdd(LG_INFO, L"Simulator: reset, the fans follow the real temperatures");
             g_simOn[0] = g_simOn[1] = 0;
+            g_simVal[0] = g_simVal[1] = -1;                  /* the fields empty again */
             simPush();
             redraw();
             break;
