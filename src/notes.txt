@@ -458,3 +458,6 @@ v2.9.115
 
 v2.9.116
 - Fans & Temps: the curve tabs read Top Fans / GPU Fan / Front Fans / Pump; the GPU card reads GPU Fans.
+
+v2.9.117
+- Fans & Temps: the curve tabs in the order Front Fans, Top Fans, GPU Fans, Pump.

@@ -151,7 +151,8 @@ static UINT g_msgShow;
 
 static Settings g_set;
 static int g_tab;                              /* 0 Titan, 1 Tune Checker, 2 Fans */
-static int g_updNow;                            /* "Check for updates" clicked: install what it finds at once */
+static int g_updNow;
+static const int kCurveOrder[4] = { 2, 0, 1, 3 };   /* the curve tabs left to right: Front, Top, GPU, Pump (g_fcurve values) */                            /* "Check for updates" clicked: install what it finds at once */
 static FanCfg g_fcfg;                          /* Fans tab: the two curves and the switches */
 static int g_gpuQuiet;                          /* the GPU fan curve in use is the Quiet one; the other is kept in GpuCurveAlt */
 static int g_cpuFansUi;                        /* fans on the board's CPU_FAN (the AIO hub has none): "Radiator Fans" */
@@ -2687,8 +2688,11 @@ static void paintFans(void)
     /* 1: whose curve is shown: the two board / GPU fans, the radiator (or the hub's own) fans, the pump */
     rowLabel(x, y, ROW, L"Curve", NULL, 60);
     {
-        const wchar_t *c4[4] = { L"Top Fans", L"GPU Fan", g_cpuFansUi ? L"Front Fans" : L"AIO Fans", L"Pump" };
-        seg(H_FCURVE, R, y + ROW / 2.0f, 80, c4, 4, g_fcurve, 0xFF);
+        /* shown as Front, Top, GPU, Pump (2.9.117); g_fcurve keeps its values (0 top, 1 GPU, 2 front/AIO, 3 pump) */
+        const wchar_t *c4[4] = { g_cpuFansUi ? L"Front Fans" : L"AIO Fans", L"Top Fans", L"GPU Fans", L"Pump" };
+        int shown = 0;
+        for (int i = 0; i < 4; i++) if (kCurveOrder[i] == g_fcurve) shown = i;
+        seg(H_FCURVE, R, y + ROW / 2.0f, 80, c4, 4, shown, 0xFF);
     }
 
     /* 2: the temperature it follows; for the GPU fan also Normal / Quiet */
@@ -5723,7 +5727,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                             L"Panel", MB_OKCANCEL | MB_ICONQUESTION) == IDOK) gtResetStock();
             break;
         case H_FEN: if (val >= 0 && val < FAN_NT) { g_fcfg.en[val] = !g_fcfg.en[val]; changed(); } break;
-        case H_FCURVE: if (val >= 0 && val <= FC_PUMP && val != g_fcurve) { SetFocus(hwnd); g_fcurve = val; redraw(); } break;
+        case H_FCURVE: if (val >= 0 && val < 4) val = kCurveOrder[val]; else break;
+            if (val >= 0 && val <= FC_PUMP && val != g_fcurve) { SetFocus(hwnd); g_fcurve = val; redraw(); } break;
         case H_FSENSOR: fanSensorMenu(hwnd); break;
         case H_FADV: {                                   /* hysteresis, response, max, start delay */
             if (g_fcurve >= FAN_NT) break;
