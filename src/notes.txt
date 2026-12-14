@@ -467,3 +467,6 @@ v2.9.118
 
 v2.9.119
 - Simulate: type a GPU and/or liquid temperature (blank fields are left alone), Apply, listen; Reset puts the fans back on the real temperatures. No time limit and no stop when a 3D app runs (that is what cut it short).
+
+v2.9.120
+- Top fans curve: 4% lower at every point under 100%, once (asked for). The log shows the curve before and after.
