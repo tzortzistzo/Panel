@@ -126,6 +126,7 @@ enum { H_NONE, H_TAB, H_EXITINFO, H_PUMPMODE, H_THEME, H_TARGET, H_FX, H_FX2, H_
 #define TIMER_TCSAVED 4
 #define TIMER_TCSIGNIN 5
 #define TIMER_FSAVE 6
+#define TIMER_RING 21                  /* 2.9.124: ~60 fps only while a fan ring moves */
 #define TIMER_STATUS 7                 /* every second, window shown or not: status changes go to the log */
 
 static const unsigned SWATCH[8] = { 0xFFFFFF, 0xFF2D2D, 0xFF8A00, 0xFFD400, 0x30D158, 0x00D4FF, 0x2F6BFF, 0xA855F7 };
@@ -2370,20 +2371,23 @@ static void fanRow(float x, float y, float w, const wchar_t *name, const wchar_t
     }
     /* the ring (green, amber from 70%, red from 90%) with the % inside; it fills smoothly to a new value (~0.4 s) */
     {
-        static float shown[8] = { -1, -1, -1, -1, -1, -1, -1, -1 };
-        static ULONGLONG last[8];
+        /* 2.9.124: from where it was to the new value over 0.45 s (ease-out), timed from when the value changed:
+         * before, the time since the last repaint (~1 s) made the first frame do nearly all of it */
+        static float from[8], to[8] = { -1, -1, -1, -1, -1, -1, -1, -1 }, shown[8];
+        static ULONGLONG at[8];
         int k = tgt + 1 >= 0 && tgt + 1 < 8 ? tgt + 1 : 7;
         float want = pct >= 0 ? (float)pct : 0;
         ULONGLONG now = GetTickCount64();
-        if (shown[k] < 0 || !last[k]) shown[k] = want;
+        if (to[k] < 0) { from[k] = to[k] = shown[k] = want; at[k] = now; }
+        else if (want != to[k]) { from[k] = shown[k]; to[k] = want; at[k] = now; }
+        float t = (float)(now - at[k]) / 450.0f;
+        if (t >= 1) shown[k] = to[k];
         else {
-            float dt = (float)(now - last[k]) / 1000.0f;
-            if (dt > 0.5f) dt = 0.5f;
-            shown[k] = want + (shown[k] - want) * expf(-dt / 0.12f);
-            if (fabsf(shown[k] - want) < 0.15f) shown[k] = want;
-            else g_gaugeMoving = 1;
+            float e = 1 - (1 - t) * (1 - t) * (1 - t);   /* ease-out cubic */
+            shown[k] = from[k] + (to[k] - from[k]) * e;
+            if (!g_gaugeMoving) SetTimer(g_hwnd, TIMER_RING, 16, NULL);
+            g_gaugeMoving = 1;
         }
-        last[k] = now;
         g_gaugeF = shown[k];
     }
     gauge(x + 46, cy, 27, 4, pct, dim ? T.faint : C_ACCENT());
@@ -6155,10 +6159,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             int st = statusEval(sm, 80);
             static unsigned ticks;
             int loading = g_tab == 0 && !g_set.sync && g_ntgt == 0 && (++ticks % 5 == 0);   /* the "Connecting" dots, ~5 fps */
-            int anim = g_gaugeMoving && g_tab == 2;           /* a fan ring still filling: one more frame */
-            g_gaugeMoving = 0;
-            if (loading || anim || st != g_stLast || lstrcmpW(sm, g_stMsg)) { g_stLast = st; lstrcpynW(g_stMsg, sm, 80); redraw(); }   /* the text / colour next to the dot changed */
+            if (loading || st != g_stLast || lstrcmpW(sm, g_stMsg)) { g_stLast = st; lstrcpynW(g_stMsg, sm, 80); redraw(); }   /* the text / colour next to the dot changed */
             else { RECT pr = pulseRect(); InvalidateRect(hwnd, &pr, FALSE); }
+        } else if (wp == TIMER_RING) {                 /* the next frame of a moving fan ring; stops once none moves */
+            if (!g_gaugeMoving || g_tab != 2 || !IsWindowVisible(hwnd) || IsIconic(hwnd)) { KillTimer(hwnd, TIMER_RING); g_gaugeMoving = 0; }
+            else { g_gaugeMoving = 0; redraw(); }
         } else if (wp == TIMER_STATUS) {
             recTick();
             if (g_tab == 6 && IsWindowVisible(hwnd) && !IsIconic(hwnd)) redraw();

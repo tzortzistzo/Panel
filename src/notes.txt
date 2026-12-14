@@ -479,3 +479,6 @@ v2.9.122
 
 v2.9.123
 - Top fans curve: +2% at every point under 100%, once (asked for; after the -4% of 2.9.120).
+
+v2.9.124
+- Fans & Temps: the fan rings now really move smoothly: 0.45 s from the old value to the new one (ease-out), about 60 frames a second, and only while a ring moves.
