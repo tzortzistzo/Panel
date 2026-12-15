@@ -492,3 +492,6 @@ v2.9.126
 v2.9.127
 - GPU page: Hotspot. The gap between the hotspot and the GPU temperature: now, today (under load, scaled to 250 W so different games compare), the reference from the first days, the change, and a line of the last 30 days. Collected by itself once the GPU has run 200 W+ for 4 minutes; nothing extra is read.
 - If a day comes out 5 degrees above the reference, or 30+, the log says so and Logs pulses amber until opened.
+
+v2.9.128
+- GPU hotspot watch: each GPU tuning (voltage, max clock, power limit) is counted on its own and only ever compared with itself: its own reference from its first days, its own line. A month at stock and a month at -400 MHz never mix. The log names the tuning.

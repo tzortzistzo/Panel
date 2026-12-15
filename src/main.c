@@ -3099,7 +3099,7 @@ static void gtSummary(const GtValues *g, wchar_t *out, int n)
  * day's average gap, scaled to 250 W (the gap grows with power, so days of different games compare). The first days
  * are the reference; a day 5 degrees above it, or 30+, is logged as a warning and Logs pulses amber until opened.
  * Nothing extra is read: the same readings the fans and overlay already have. */
-typedef struct { DWORD day; float sumD, sumP; DWORD n; } HdDay;
+typedef struct { DWORD day; short volt, fmax, pwr, has; float sumD, sumP; DWORD n; } HdDay;   /* has: the tuning was known */
 #define HD_N 120
 #define HD_MIN 180                                       /* seconds under load before a day counts */
 static HdDay g_hd[HD_N];
@@ -3120,7 +3120,7 @@ static void hdLoad(void)
     g_hdN = 0;
     DWORD type = 0, sz = sizeof g_hd;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, KEY_QUERY_VALUE, &k) == ERROR_SUCCESS) {
-        if (RegQueryValueExW(k, L"HotDelta", NULL, &type, (BYTE *)g_hd, &sz) == ERROR_SUCCESS && type == REG_BINARY && sz % sizeof(HdDay) == 0)
+        if (RegQueryValueExW(k, L"HotDelta2", NULL, &type, (BYTE *)g_hd, &sz) == ERROR_SUCCESS && type == REG_BINARY && sz % sizeof(HdDay) == 0)
             g_hdN = (int)(sz / sizeof(HdDay));
         RegCloseKey(k);
     }
@@ -3130,31 +3130,54 @@ static void hdSave(void)
 {
     HKEY k;
     if (g_hdN > 0 && RegCreateKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) == ERROR_SUCCESS) {
-        RegSetValueExW(k, L"HotDelta", 0, REG_BINARY, (const BYTE *)g_hd, g_hdN * (DWORD)sizeof(HdDay));
+        RegSetValueExW(k, L"HotDelta2", 0, REG_BINARY, (const BYTE *)g_hd, g_hdN * (DWORD)sizeof(HdDay));
         RegCloseKey(k);
     }
 }
 static float hdNorm(const HdDay *d) { return d->n && d->sumP > 0 ? (d->sumD / d->n) * 250.0f / (d->sumP / d->n) : NAN; }
-/* the reference: the first three days that counted (not today) */
-static float hdBase(void)
+/* the GPU tuning now (2.9.128: each entry keeps the tuning it ran with: a day's entry is per day and per tuning) */
+static void hdTuning(short *volt, short *fmax, short *pwr, short *has)
+{
+    const GtView *gv = gtView();
+    *volt = *fmax = *pwr = 0; *has = 0;
+    if (gv->ok && gv->cur.ok) {
+        *has = 1;
+        if (gv->cur.has[GK_VOLT]) *volt = (short)gv->cur.val[GK_VOLT];
+        if (gv->cur.has[GK_FMAX]) *fmax = (short)gv->cur.val[GK_FMAX];
+        if (gv->cur.has[GK_POWER]) *pwr = (short)gv->cur.val[GK_POWER];
+    }
+}
+static int hdSame(const HdDay *a, const HdDay *b) { return a->has && b->has && a->volt == b->volt && a->fmax == b->fmax && a->pwr == b->pwr; }
+static void hdTuneText(const HdDay *d, wchar_t *o, int n)
+{
+    if (d->has) swprintf(o, n, L"%+d mV \x00B7 %+d MHz \x00B7 %+d%%", d->volt, d->fmax, d->pwr); else lstrcpynW(o, L"tuning unknown", n);
+}
+/* the reference for an entry: the first three days that counted with the same tuning (not today). Different tunings
+ * are never compared: a month at stock and a month at -400 MHz each get their own reference. */
+static float hdBaseFor(const HdDay *ref, int *same)
 {
     DWORD today = hdToday();
     float s = 0; int n = 0;
-    for (int i = 0; i < g_hdN && n < 3; i++) if (g_hd[i].n >= HD_MIN && g_hd[i].day != today) { s += hdNorm(&g_hd[i]); n++; }
+    for (int i = 0; i < g_hdN && n < 3; i++)
+        if (g_hd[i].n >= HD_MIN && g_hd[i].day != today && ref && hdSame(&g_hd[i], ref)) { s += hdNorm(&g_hd[i]); n++; }
+    if (same) *same = n > 0;
     return n ? s / n : NAN;
 }
 static void hdCheck(const HdDay *t)
 {
-    float now = hdNorm(t), base = hdBase();
+    int same = 0;
+    float now = hdNorm(t), base = hdBaseFor(t, &same);
     if (isnan(now)) return;
-    int high = now >= 30.0f, up = !isnan(base) && now >= base + 5.0f;
+    wchar_t tt[64];
+    hdTuneText(t, tt, 64);
+    int high = now >= 30.0f, up = same && !isnan(base) && now >= base + 5.0f;
     if ((high || up) && regGet(L"HotAlertDay", 0) != t->day) {
         regSet(L"HotAlertDay", t->day);
         g_hotAlert = 1;
         regSet(L"HotAlertOn", 1);
-        if (up) logAdd(LG_WARN, L"GPU hotspot: %.1f\x00B0 above the GPU today (at 250 W), %.1f\x00B0 more than at the start (%.1f\x00B0). The paste under the cooler may be ageing: see the GPU page",
-                       now, now - base, base);
-        else logAdd(LG_WARN, L"GPU hotspot: %.1f\x00B0 above the GPU today (at 250 W): high. See the GPU page", now);
+        if (up) logAdd(LG_WARN, L"GPU hotspot: %.1f\x00B0 above the GPU today (at 250 W, %ls), %.1f\x00B0 more than the first days with the same tuning (%.1f\x00B0). The paste under the cooler may be ageing: see the GPU page",
+                       now, tt, now - base, base);
+        else logAdd(LG_WARN, L"GPU hotspot: %.1f\x00B0 above the GPU today (at 250 W, %ls): high. See the GPU page", now, tt);
         if (g_hwnd) redraw();
     }
 }
@@ -3171,15 +3194,19 @@ static void hdTick(void)
     if (!isnan(p) && p >= 200.0f && !isnan(g_hdLive)) loadS++; else loadS = 0;
     if (loadS < 240) return;
     DWORD d = hdToday();
-    if (!g_hdN || g_hd[g_hdN - 1].day != d) {
+    HdDay cur;
+    memset(&cur, 0, sizeof cur);
+    cur.day = d;
+    hdTuning(&cur.volt, &cur.fmax, &cur.pwr, &cur.has);
+    if (!g_hdN || g_hd[g_hdN - 1].day != d || !(hdSame(&g_hd[g_hdN - 1], &cur) || (!cur.has && !g_hd[g_hdN - 1].has))) {
         if (g_hdN == HD_N) { memmove(g_hd + 3, g_hd + 4, (HD_N - 4) * sizeof(HdDay)); g_hdN--; }   /* full: keep the first 3 (the reference) */
-        memset(&g_hd[g_hdN], 0, sizeof g_hd[g_hdN]);
-        g_hd[g_hdN++].day = d;
+        g_hd[g_hdN++] = cur;                             /* a new day, or a new tuning the same day: its own entry */
+        if (g_hdN > 1 && g_hd[g_hdN - 2].day == d) { wchar_t tt[64]; hdTuneText(&cur, tt, 64); logAdd(LG_INFO, L"GPU hotspot: new tuning (%ls), counted on its own", tt); }
     }
     HdDay *t = &g_hd[g_hdN - 1];
     t->sumD += g_hdLive; t->sumP += p; t->n++;
     if (++sinceSave >= 60) { sinceSave = 0; hdSave(); }
-    if (t->n == HD_MIN) logAdd(LG_INFO, L"GPU hotspot today: %.1f\x00B0 above the GPU (at 250 W)", hdNorm(t));
+    if (t->n == HD_MIN) { wchar_t tt[64]; hdTuneText(t, tt, 64); logAdd(LG_INFO, L"GPU hotspot today: %.1f\x00B0 above the GPU (at 250 W, %ls)", hdNorm(t), tt); }
     if (t->n == HD_MIN || (t->n > HD_MIN && t->n % 600 == 0)) hdCheck(t);
 }
 
@@ -3189,13 +3216,31 @@ static void paintHotspot(float y)
 {
     if (g_hdN < 0) hdLoad();
     float x = LCOL, W = WIN_W - LCOL - RMARG;
-    sectionTitleSub(L"Hotspot", L"how much hotter the hottest spot is than the GPU", x, y);
+    {
+        wchar_t st[120], tt[64];
+        HdDay c;
+        memset(&c, 0, sizeof c);
+        hdTuning(&c.volt, &c.fmax, &c.pwr, &c.has);
+        hdTuneText(&c, tt, 64);
+        swprintf(st, 120, L"hotspot minus GPU \x00B7 each tuning on its own \x00B7 now: %ls", tt);
+        sectionTitleSub(L"Hotspot", st, x, y);
+    }
     y += 28;
     fillRR(x, y, W, 230, 12, T.group);
     DWORD today = hdToday();
-    const HdDay *td = g_hdN && g_hd[g_hdN - 1].day == today ? &g_hd[g_hdN - 1] : NULL;
-    float tv = td && td->n >= 60 ? hdNorm(td) : NAN, base = hdBase();
-    if (isnan(base)) for (int i = 0; i < g_hdN; i++) if (g_hd[i].n >= HD_MIN) { base = hdNorm(&g_hd[i]); break; }   /* only today so far */
+    const HdDay *td = NULL;                              /* today's entry with the tuning in use now, if any */
+    {
+        HdDay c;
+        memset(&c, 0, sizeof c);
+        hdTuning(&c.volt, &c.fmax, &c.pwr, &c.has);
+        for (int i = g_hdN - 1; i >= 0 && g_hd[i].day == today; i--) if (hdSame(&g_hd[i], &c) || (!c.has && !g_hd[i].has)) { td = &g_hd[i]; break; }
+    }
+    int same = 0;
+    HdDay curT;
+    memset(&curT, 0, sizeof curT);
+    hdTuning(&curT.volt, &curT.fmax, &curT.pwr, &curT.has);
+    float tv = td && td->n >= 60 ? hdNorm(td) : NAN, base = hdBaseFor(td ? td : &curT, &same);
+    (void)same;
     /* four figures */
     const wchar_t *lab[4] = { L"Now", L"Today, under load", L"At the start", L"Change" };
     wchar_t val[4][24], sub[4][48];
@@ -3204,14 +3249,14 @@ static void paintHotspot(float y)
     lstrcpyW(sub[0], L"hotspot \x2212 GPU");
     if (!isnan(tv)) { swprintf(val[1], 24, L"%.1f\x00B0", tv); swprintf(sub[1], 48, L"at 250 W \x00B7 %u min", td->n / 60); }
     else { lstrcpyW(val[1], L"\x2013"); lstrcpyW(sub[1], L"after 4 min at 200 W+"); }
-    if (!isnan(base)) { swprintf(val[2], 24, L"%.1f\x00B0", base); lstrcpyW(sub[2], L"the first days, at 250 W"); }
-    else { lstrcpyW(val[2], L"\x2013"); lstrcpyW(sub[2], L"set by the first games"); }
+    if (!isnan(base)) { swprintf(val[2], 24, L"%.1f\x00B0", base); lstrcpyW(sub[2], L"first days with this tuning"); }
+    else { lstrcpyW(val[2], L"\x2013"); lstrcpyW(sub[2], L"set by the first days of play"); }
     if (!isnan(tv) && !isnan(base)) {
         float d = tv - base;
         swprintf(val[3], 24, L"%+.1f\x00B0", d);
         lstrcpyW(sub[3], tv >= 30 ? L"high" : d >= 5 ? L"going up: worth a look" : d >= 3 ? L"a little higher" : L"steady");
         vc[3] = tv >= 30 || d >= 5 ? C_RED : d >= 3 ? C_AMBER : ARGBC(0x10B981);
-    } else { lstrcpyW(val[3], L"\x2013"); lstrcpyW(sub[3], L"needs a day under load"); }
+    } else { lstrcpyW(val[3], L"\x2013"); lstrcpyW(sub[3], L"from the second day on"); }
     if (!isnan(g_hdLive)) vc[0] = g_hdLive >= 30 ? C_AMBER : T.text;
     float tw = (W - 32) / 4;
     for (int i = 0; i < 4; i++) {
@@ -3230,13 +3275,13 @@ static void paintHotspot(float y)
         swprintf(l, 8, L"%d\x00B0", t);
         text(l, x + 16, ly - 8, 28, 16, 10, 0, t == 30 ? C_RED : T.faint, 0);
     }
-    int idx[30], n = 0;
-    for (int i = g_hdN - 1; i >= 0 && n < 30; i--) if (g_hd[i].n >= 60) idx[n++] = i;
+    int idx[30], n = 0;                                  /* only the days with the tuning in use now */
+    for (int i = g_hdN - 1; i >= 0 && n < 30; i--) if (g_hd[i].n >= 60 && (hdSame(&g_hd[i], &curT) || (!curT.has && !g_hd[i].has))) idx[n++] = i;
     if (!isnan(base)) {
         float by = gy + gh - (base - lo) / (hi - lo) * gh;
         for (float dx = 0; dx < gw; dx += 10) line(gx + dx, by, gx + (dx + 5 < gw ? dx + 5 : gw), by, 1, T.sub);
     }
-    if (!n) text(L"No days yet: it fills in as you play (each day once the GPU has run 200 W+ for 4 minutes)", gx, gy, gw, gh, 11.5f, 0, T.faint, 1);
+    if (!n) text(L"No days with this tuning yet: it fills in as you play (each day once the GPU has run 200 W+ for 4 minutes)", gx, gy, gw, gh, 11.5f, 0, T.faint, 1);
     else {
         float px = 0, py = 0;
         for (int j = n - 1, k = 0; j >= 0; j--, k++) {
