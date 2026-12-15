@@ -495,3 +495,10 @@ v2.9.127
 
 v2.9.128
 - GPU hotspot watch: each GPU tuning (voltage, max clock, power limit) is counted on its own and only ever compared with itself: its own reference from its first days, its own line. A month at stock and a month at -400 MHz never mix. The log names the tuning.
+
+v2.9.129
+- GPU page: per tuning, the hours played with it and its driver crashes; after two, the log suggests 10 mV less undervolt.
+- Cooling watch: per tuning, how far the GPU and the liquid sit above the case air at the same power and fan speeds, against the first days; 4 / 3 degrees warmer: the log says to check for dust (once a week at most), Logs pulses amber.
+- Once a week the log sums up the week before: hours played, GPU / hotspot / liquid / CPU averages and highs, the hotspot gap, SSD high, crashes.
+- Fans & Temps: the sensor names and values are larger and easier to read.
+- The log keeps longer lines (they were cut at 128 characters).

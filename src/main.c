@@ -1892,7 +1892,7 @@ static __attribute__((unused)) void paintCooling(void)
  * Kept in memory (the last 300 lines) and appended to %LOCALAPPDATA%\\Panel\\panel.log (cut back to its newest 128 KB past 256 KB). */
 enum { LG_INFO, LG_WARN, LG_ERR };
 #define LOG_N 300
-static struct { SYSTEMTIME t; int lvl; wchar_t s[128]; } g_log[LOG_N];
+static struct { SYSTEMTIME t; int lvl; wchar_t s[320]; } g_log[LOG_N];   /* 320 since 2.9.129 (128 cut the longer warnings) */
 static int g_hotAlert;                          /* the GPU hotspot gap went up: Logs blinks amber until they are opened (2.9.127) */
 static int g_logHead, g_logCount, g_logUnseen;     /* unseen: warnings / errors since the log window was last opened */
 static HWND g_logWnd, g_logEdit;
@@ -1945,11 +1945,11 @@ static void logAdd(int lvl, const wchar_t *fmt, ...)
     g_log[i].lvl = lvl;
     va_list a;
     va_start(a, fmt);
-    vswprintf(g_log[i].s, 128, fmt, a);
+    vswprintf(g_log[i].s, 320, fmt, a);
     va_end(a);
     if (lvl != LG_INFO && !(g_logWnd && IsWindowVisible(g_logWnd))) g_logUnseen++;
-    wchar_t line[200];
-    swprintf(line, 200, L"%04d-%02d-%02d %02d:%02d:%02d  %ls  %ls", g_log[i].t.wYear, g_log[i].t.wMonth, g_log[i].t.wDay,
+    wchar_t line[400];
+    swprintf(line, 400, L"%04d-%02d-%02d %02d:%02d:%02d  %ls  %ls", g_log[i].t.wYear, g_log[i].t.wMonth, g_log[i].t.wDay,
              g_log[i].t.wHour, g_log[i].t.wMinute, g_log[i].t.wSecond, lvl == LG_ERR ? L"ERROR" : lvl == LG_WARN ? L"WARN " : L"info ", g_log[i].s);
     logFile(line);
     if (g_logWnd) logRefresh();
@@ -2611,13 +2611,13 @@ static void sensorRow(float x, float y, const wchar_t *label, const wchar_t *sub
 {
     float R = x + COLW - 16;
     if (!first) sep(x, y);
-    if (sub && sub[0]) {
-        text(label, x + 16, y + FS_ROW / 2.0f - 17, 250, 17, 12.5f, 0, T.text, 0);
-        text(sub, x + 16, y + FS_ROW / 2.0f + 1, 270, 15, 10.5f, 0, T.faint, 0);
-    } else text(label, x + 16, y, 250, FS_ROW, 12.5f, 0, T.text, 0);
+    if (sub && sub[0]) {                                 /* 2.9.129: larger and easier to read */
+        text(label, x + 16, y + FS_ROW / 2.0f - 18, 250, 19, 14, 1, T.text, 0);
+        text(sub, x + 16, y + FS_ROW / 2.0f + 1, 270, 16, 11.5f, 0, T.sub, 0);
+    } else text(label, x + 16, y, 250, FS_ROW, 14, 1, T.text, 0);
     wchar_t v[16];
     fmtTemp(t, v);
-    text(v, R - 120, y, 120, FS_ROW, 13.5f, 1, T.text, 2);
+    text(v, R - 120, y, 120, FS_ROW, 16.5f, 1, T.text, 2);
 }
 
 static const wchar_t *sioHint(int s)
@@ -3099,7 +3099,11 @@ static void gtSummary(const GtValues *g, wchar_t *out, int n)
  * day's average gap, scaled to 250 W (the gap grows with power, so days of different games compare). The first days
  * are the reference; a day 5 degrees above it, or 30+, is logged as a warning and Logs pulses amber until opened.
  * Nothing extra is read: the same readings the fans and overlay already have. */
-typedef struct { DWORD day; short volt, fmax, pwr, has; float sumD, sumP; DWORD n; } HdDay;   /* has: the tuning was known */
+typedef struct {
+    DWORD day; short volt, fmax, pwr, has;              /* has: the tuning was known */
+    float sumD, sumP; DWORD n;                          /* the hotspot gap, the power */
+    float sumGm, sumLm, sumGr, sumFr; DWORD nC;         /* 2.9.129, cooling: GPU - board, liquid - board, GPU fan rpm, front fans rpm */
+} HdDay;
 #define HD_N 120
 #define HD_MIN 180                                       /* seconds under load before a day counts */
 static HdDay g_hd[HD_N];
@@ -3120,7 +3124,7 @@ static void hdLoad(void)
     g_hdN = 0;
     DWORD type = 0, sz = sizeof g_hd;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, KEY_QUERY_VALUE, &k) == ERROR_SUCCESS) {
-        if (RegQueryValueExW(k, L"HotDelta2", NULL, &type, (BYTE *)g_hd, &sz) == ERROR_SUCCESS && type == REG_BINARY && sz % sizeof(HdDay) == 0)
+        if (RegQueryValueExW(k, L"HotDelta3", NULL, &type, (BYTE *)g_hd, &sz) == ERROR_SUCCESS && type == REG_BINARY && sz % sizeof(HdDay) == 0)
             g_hdN = (int)(sz / sizeof(HdDay));
         RegCloseKey(k);
     }
@@ -3130,7 +3134,7 @@ static void hdSave(void)
 {
     HKEY k;
     if (g_hdN > 0 && RegCreateKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) == ERROR_SUCCESS) {
-        RegSetValueExW(k, L"HotDelta2", 0, REG_BINARY, (const BYTE *)g_hd, g_hdN * (DWORD)sizeof(HdDay));
+        RegSetValueExW(k, L"HotDelta3", 0, REG_BINARY, (const BYTE *)g_hd, g_hdN * (DWORD)sizeof(HdDay));
         RegCloseKey(k);
     }
 }
@@ -3181,6 +3185,191 @@ static void hdCheck(const HdDay *t)
         if (g_hwnd) redraw();
     }
 }
+/* ---- cooling watch (2.9.129): dust in the filters, the radiator or the GPU cooler shows as the GPU and the liquid
+ * sitting further above the case air at the same power and the same fan speeds. Compared, per tuning, with the first
+ * days; once a week at most it says so. */
+static float hdCool(const HdDay *d, int which) { return d->nC ? (which ? d->sumLm : d->sumGm) / d->nC : NAN; }
+static int hdCoolRef(const HdDay *ref, float *g, float *l, float *gr, float *fr)
+{
+    float sg = 0, sl = 0, sgr = 0, sfr = 0; int n = 0;
+    DWORD today = hdToday();
+    for (int i = 0; i < g_hdN && n < 3; i++)
+        if (g_hd[i].nC >= HD_MIN && g_hd[i].day != today && hdSame(&g_hd[i], ref)) {
+            sg += hdCool(&g_hd[i], 0); sl += hdCool(&g_hd[i], 1); sgr += g_hd[i].sumGr / g_hd[i].nC; sfr += g_hd[i].sumFr / g_hd[i].nC; n++;
+        }
+    if (!n) return 0;
+    *g = sg / n; *l = sl / n; *gr = sgr / n; *fr = sfr / n;
+    return 1;
+}
+static void coolCheck(const HdDay *t)
+{
+    float g, l, gr, fr;
+    if (t->nC < HD_MIN || !hdCoolRef(t, &g, &l, &gr, &fr)) return;
+    float tg = hdCool(t, 0), tl = hdCool(t, 1), tgr = t->sumGr / t->nC, tfr = t->sumFr / t->nC;
+    DWORD wk = t->day / 7;
+    if (regGet(L"DustWeek", 0) == wk) return;
+    /* same fans (within 10%): warmer means the air does not get through as well */
+    int gpuDust = tg >= g + 4.0f && fabsf(tgr - gr) <= gr * 0.10f;
+    int radDust = tl >= l + 3.0f && fabsf(tfr - fr) <= fr * 0.10f;
+    if (!gpuDust && !radDust) return;
+    regSet(L"DustWeek", wk);
+    g_hotAlert = 1;
+    regSet(L"HotAlertOn", 1);
+    if (gpuDust) logAdd(LG_WARN, L"Cooling: the GPU runs %.1f\x00B0 warmer over the case air than in the first days (same power, same fan speed). Dust on the GPU cooler or the case filters?", tg - g);
+    if (radDust) logAdd(LG_WARN, L"Cooling: the liquid runs %.1f\x00B0 warmer over the case air than in the first days (same fan speed). Dust on the radiator or the front filter?", tl - l);
+}
+
+/* ---- stability per GPU tuning (2.9.129): hours played with it, and its crashes (a driver reset to stock, seen by
+ * Panel). Two crashes with one tuning: the log suggests 10 mV less undervolt. */
+typedef struct { short volt, fmax, pwr, has; DWORD playS, firstDay, lastCrashDay; WORD crashes, pad; } TlRec;
+#define TL_N 16
+static TlRec g_tl[TL_N];
+static int g_tlN = -1;
+static void tlLoad(void)
+{
+    HKEY k;
+    DWORD type = 0, sz = sizeof g_tl;
+    g_tlN = 0;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, KEY_QUERY_VALUE, &k) == ERROR_SUCCESS) {
+        if (RegQueryValueExW(k, L"TuneLog", NULL, &type, (BYTE *)g_tl, &sz) == ERROR_SUCCESS && type == REG_BINARY && sz % sizeof(TlRec) == 0)
+            g_tlN = (int)(sz / sizeof(TlRec));
+        RegCloseKey(k);
+    }
+}
+static void tlSave(void)
+{
+    HKEY k;
+    if (g_tlN > 0 && RegCreateKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) == ERROR_SUCCESS) {
+        RegSetValueExW(k, L"TuneLog", 0, REG_BINARY, (const BYTE *)g_tl, g_tlN * (DWORD)sizeof(TlRec));
+        RegCloseKey(k);
+    }
+}
+/* the tuning in force: what Panel applied last (after a driver reset the card itself reads stock), else what it reads */
+static void tlTuning(short *volt, short *fmax, short *pwr, short *has)
+{
+    const GtView *gv = gtView();
+    if (gv->ok && gv->applied.mask) {
+        *has = 1;
+        *volt = gv->applied.mask & (1u << GK_VOLT) ? (short)gv->applied.val[GK_VOLT] : 0;
+        *fmax = gv->applied.mask & (1u << GK_FMAX) ? (short)gv->applied.val[GK_FMAX] : 0;
+        *pwr = gv->applied.mask & (1u << GK_POWER) ? (short)gv->applied.val[GK_POWER] : 0;
+    } else hdTuning(volt, fmax, pwr, has);
+}
+static TlRec *tlCur(void)
+{
+    if (g_tlN < 0) tlLoad();
+    TlRec c;
+    memset(&c, 0, sizeof c);
+    tlTuning(&c.volt, &c.fmax, &c.pwr, &c.has);
+    if (!c.has) return NULL;
+    for (int i = 0; i < g_tlN; i++) if (g_tl[i].volt == c.volt && g_tl[i].fmax == c.fmax && g_tl[i].pwr == c.pwr) return &g_tl[i];
+    if (g_tlN == TL_N) { memmove(g_tl, g_tl + 1, (TL_N - 1) * sizeof(TlRec)); g_tlN--; }
+    c.firstDay = hdToday();
+    g_tl[g_tlN] = c;
+    return &g_tl[g_tlN++];
+}
+static void weekCrash(void);
+static void tlCrash(void)
+{
+    TlRec *r = tlCur();
+    weekCrash();
+    if (!r) return;
+    r->crashes++;
+    r->lastCrashDay = hdToday();
+    tlSave();
+    logAdd(LG_WARN, L"GPU tuning %+d mV \x00B7 %+d MHz \x00B7 %+d%%: a driver crash, #%u with it, after %.1f h of play with it",
+           r->volt, r->fmax, r->pwr, r->crashes, r->playS / 3600.0f);
+    if (r->crashes >= 2 && r->volt < 0)
+        logAdd(LG_WARN, L"GPU tuning: it crashed %u times with %+d mV. Try %+d mV (10 less undervolt), the rest the same", r->crashes, r->volt, r->volt + 10 > 0 ? 0 : r->volt + 10);
+    g_hotAlert = 1;
+    regSet(L"HotAlertOn", 1);
+}
+
+/* ---- the week in one line (2.9.129): at the first second of a new week, last week's play time, temperatures,
+ * hotspot gap and crashes go to the log */
+typedef struct { DWORD start, playS, n, nD; float sumG, sumH, sumL, sumC, sumD, maxG, maxH, maxL, maxC, maxS; WORD crashes, pad; } WkSum;
+static WkSum g_wk;
+static int g_wkLoaded;
+static DWORD weekOf(DWORD day) { return day - (day + 0) % 7; }   /* day 0 (1 Jan 1601) was a Monday: weeks from Monday */
+static void wkSave(void)
+{
+    HKEY k;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) == ERROR_SUCCESS) {
+        RegSetValueExW(k, L"WeekSum", 0, REG_BINARY, (const BYTE *)&g_wk, sizeof g_wk);
+        RegCloseKey(k);
+    }
+}
+static void wkLoad(void)
+{
+    HKEY k;
+    DWORD type = 0, sz = sizeof g_wk;
+    g_wkLoaded = 1;
+    memset(&g_wk, 0, sizeof g_wk);
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, KEY_QUERY_VALUE, &k) == ERROR_SUCCESS) {
+        if (RegQueryValueExW(k, L"WeekSum", NULL, &type, (BYTE *)&g_wk, &sz) != ERROR_SUCCESS || type != REG_BINARY || sz != sizeof g_wk) memset(&g_wk, 0, sizeof g_wk);
+        RegCloseKey(k);
+    }
+}
+static void wkDate(DWORD day, wchar_t *o)
+{
+    ULARGE_INTEGER u; FILETIME ft; SYSTEMTIME st;
+    u.QuadPart = (ULONGLONG)day * 864000000000ULL;
+    ft.dwLowDateTime = u.LowPart; ft.dwHighDateTime = u.HighPart;
+    FileTimeToSystemTime(&ft, &st);
+    swprintf(o, 8, L"%02d/%02d", st.wDay, st.wMonth);
+}
+static void wkRoll(DWORD today)
+{
+    if (!g_wkLoaded) wkLoad();
+    DWORD ws = weekOf(today);
+    if (g_wk.start == ws) return;
+    if (g_wk.start && g_wk.n) {
+        wchar_t a[8], b[8], l[640];
+        wkDate(g_wk.start, a);
+        wkDate(g_wk.start + 6, b);
+        float n = (float)g_wk.n;
+        swprintf(l, 640, L"Week %ls\x2013%ls: %.1f h played \x00B7 GPU avg %.0f\x00B0 max %.0f\x00B0 \x00B7 hotspot avg %.0f\x00B0 max %.0f\x00B0",
+                 a, b, g_wk.playS / 3600.0f, g_wk.sumG / n, g_wk.maxG, g_wk.sumH / n, g_wk.maxH);
+        wchar_t m[240], gp[40] = L"";
+        if (g_wk.nD) swprintf(gp, 40, L" \x00B7 hotspot gap %.1f\x00B0 (at 250 W)", g_wk.sumD / g_wk.nD);
+        swprintf(m, 240, L"%ls \x00B7 liquid avg %.1f\x00B0 max %.1f\x00B0 \x00B7 CPU avg %.0f\x00B0 max %.0f\x00B0 \x00B7 SSD max %.0f\x00B0 \x00B7 %u crash%ls",
+                 gp, g_wk.sumL / n, g_wk.maxL, g_wk.sumC / n, g_wk.maxC, g_wk.maxS, g_wk.crashes, g_wk.crashes == 1 ? L"" : L"es");
+        lstrcatW(l, m);
+        logAdd(LG_INFO, L"%ls", l);
+    }
+    memset(&g_wk, 0, sizeof g_wk);
+    g_wk.start = ws;
+    g_wk.maxG = g_wk.maxH = g_wk.maxL = g_wk.maxC = g_wk.maxS = -1000;
+    wkSave();
+}
+static void weekCrash(void) { wkRoll(hdToday()); g_wk.crashes++; wkSave(); }
+
+/* every second (from hdTick): play time per tuning, and the week's numbers while playing (GPU at 120 W+) */
+static void playTick(float p, float gEdge, float gHot)
+{
+    static int sinceSave;
+    DWORD today = hdToday();
+    wkRoll(today);
+    if (isnan(p) || p < 120.0f) return;
+    TlRec *r = tlCur();
+    if (r) r->playS++;
+    const FanView *fv = fanView();
+    float lq = g_st.state == LK_OK ? (isnan(g_st.liquidRaw) ? g_st.liquid : g_st.liquidRaw) : NAN;
+    float cpu = !isnan(g_st.cpu) ? g_st.cpu : fv->ok && fv->srcShow[FSRC_CPU] ? fv->srcHold[FSRC_CPU] : NAN;
+    g_wk.playS++;
+    if (!isnan(gEdge) && !isnan(gHot) && !isnan(lq) && !isnan(cpu)) {
+        g_wk.n++;
+        g_wk.sumG += gEdge; g_wk.sumH += gHot; g_wk.sumL += lq; g_wk.sumC += cpu;
+        if (gEdge > g_wk.maxG) g_wk.maxG = gEdge;
+        if (gHot > g_wk.maxH) g_wk.maxH = gHot;
+        if (lq > g_wk.maxL) g_wk.maxL = lq;
+        if (cpu > g_wk.maxC) g_wk.maxC = cpu;
+    }
+    for (int i = 0; i < 4 && i < fv->nssd; i++)
+        if (fv->srcShow[FSRC_SSD0 + i] && fv->srcHold[FSRC_SSD0 + i] > g_wk.maxS) g_wk.maxS = fv->srcHold[FSRC_SSD0 + i];
+    if (++sinceSave >= 300) { sinceSave = 0; tlSave(); wkSave(); }
+}
+
 static void hdTick(void)
 {
     if (g_hdN < 0) hdLoad();
@@ -3190,6 +3379,7 @@ static void hdTick(void)
     float h = fv->ok && fv->srcShow[FSRC_GHOT] ? fv->srcHold[FSRC_GHOT] : NAN;
     g_hdLive = !isnan(e) && !isnan(h) ? h - e : NAN;
     float p = ov->ok && ov->gpuOk && (ov->gHas & GO_PWR) ? (float)ov->gPwr : NAN;
+    playTick(p, e, h);
     static int loadS, sinceSave;
     if (!isnan(p) && p >= 200.0f && !isnan(g_hdLive)) loadS++; else loadS = 0;
     if (loadS < 240) return;
@@ -3205,9 +3395,18 @@ static void hdTick(void)
     }
     HdDay *t = &g_hd[g_hdN - 1];
     t->sumD += g_hdLive; t->sumP += p; t->n++;
+    {   /* cooling: how far above the case air (the board sensor) the GPU and the liquid sit, and at what fan speeds */
+        float mb = fv->ok && fv->srcShow[FSRC_MB] ? fv->srcHold[FSRC_MB] : NAN;
+        float lq = g_st.state == LK_OK ? (isnan(g_st.liquidRaw) ? g_st.liquid : g_st.liquidRaw) : NAN;
+        int gr = fv->gpuOk ? fv->gRpm : -1, fr = rpmNow(FT_CPU);
+        if (!isnan(mb) && !isnan(lq) && gr >= 0 && fr >= 0) {
+            t->sumGm += (e - mb) * 250.0f / p; t->sumLm += lq - mb; t->sumGr += (float)gr; t->sumFr += (float)fr; t->nC++;
+        }
+    }
     if (++sinceSave >= 60) { sinceSave = 0; hdSave(); }
     if (t->n == HD_MIN) { wchar_t tt[64]; hdTuneText(t, tt, 64); logAdd(LG_INFO, L"GPU hotspot today: %.1f\x00B0 above the GPU (at 250 W, %ls)", hdNorm(t), tt); }
-    if (t->n == HD_MIN || (t->n > HD_MIN && t->n % 600 == 0)) hdCheck(t);
+    if (t->n == HD_MIN || (t->n > HD_MIN && t->n % 600 == 0)) { hdCheck(t); coolCheck(t); }
+    if (p > 0) { g_wk.sumD += g_hdLive * 250.0f / p; g_wk.nD++; }
 }
 
 /* the GPU page's Hotspot section: the gap now, today's (at 250 W), the reference, and the days as a line */
@@ -3226,7 +3425,27 @@ static void paintHotspot(float y)
         sectionTitleSub(L"Hotspot", st, x, y);
     }
     y += 28;
-    fillRR(x, y, W, 230, 12, T.group);
+    fillRR(x, y, W, 262, 12, T.group);
+    {   /* 2.9.129: stability of this tuning and cooling against its first days, one line at the bottom */
+        TlRec *r = tlCur();
+        wchar_t ln[220] = L"", part[120];
+        if (r) {
+            swprintf(part, 120, L"This tuning: %.1f h played \x00B7 %u crash%ls", r->playS / 3600.0f, r->crashes, r->crashes == 1 ? L"" : L"es");
+            lstrcatW(ln, part);
+        }
+        HdDay c;
+        memset(&c, 0, sizeof c);
+        hdTuning(&c.volt, &c.fmax, &c.pwr, &c.has);
+        float g, l, gr, fr;
+        const HdDay *last = NULL;
+        for (int i = g_hdN - 1; i >= 0; i--) if (hdSame(&g_hd[i], &c) && g_hd[i].nC >= HD_MIN) { last = &g_hd[i]; break; }
+        if (last && hdCoolRef(last, &g, &l, &gr, &fr) && last->day != g_hd[0].day) {
+            swprintf(part, 120, L"   \x00B7   Cooling vs first days: GPU %+.1f\x00B0, liquid %+.1f\x00B0", hdCool(last, 0) - g, hdCool(last, 1) - l);
+            lstrcatW(ln, part);
+        } else lstrcatW(ln, L"   \x00B7   Cooling: compared once there are days to compare");
+        ARGB lc = r && r->crashes >= 2 ? C_AMBER : T.sub;
+        text(ln, x + 16, y + 232, W - 32, 20, 11.5f, 0, lc, 0);
+    }
     DWORD today = hdToday();
     const HdDay *td = NULL;                              /* today's entry with the tuning in use now, if any */
     {
@@ -4205,13 +4424,13 @@ static int statusEval(wchar_t *msg, int n)
 static void logRefresh(void)
 {
     if (!g_logEdit) return;
-    static wchar_t buf[LOG_N * 180];
+    static wchar_t buf[LOG_N * 360];
     buf[0] = 0;
     size_t len = 0;
     for (int k = g_logCount - 1; k >= 0; k--) {               /* newest first */
         int i = (g_logHead + k) % LOG_N;
-        wchar_t line[200];
-        int n = swprintf(line, 200, L"%02d:%02d:%02d   %ls%ls\r\n", g_log[i].t.wHour, g_log[i].t.wMinute, g_log[i].t.wSecond,
+        wchar_t line[360];
+        int n = swprintf(line, 360, L"%02d:%02d:%02d   %ls%ls\r\n", g_log[i].t.wHour, g_log[i].t.wMinute, g_log[i].t.wSecond,
                          g_log[i].lvl == LG_ERR ? L"ERROR  " : g_log[i].lvl == LG_WARN ? L"WARN   " : L"", g_log[i].s);
         if (n <= 0 || len + (size_t)n + 1 >= sizeof buf / sizeof buf[0]) break;
         memcpy(buf + len, line, (size_t)n * sizeof(wchar_t));
@@ -4374,6 +4593,11 @@ static void statusTick(void)
                                              L"paused: changed from outside 3 times in a minute", L"apply failed (Copy diagnostics on the GPU tab)", L"no Radeon with manual tuning",
                                              L"not taken by the card (a value past what the driver allows): not applied again" };
         int s = gv->state;
+        if (s == GT_CRASH) {                             /* 2.9.129: counted for the tuning that was in force */
+            if (GetTickCount64() > 90000) { tlCrash(); regSet(L"TlCounted", 1); }   /* seen live */
+            else if (regGet(L"TlCounted", 0)) regSet(L"TlCounted", 0);              /* at start: counted when it happened */
+            else tlCrash();                                                         /* at start, not seen then (the PC froze) */
+        } else if (s == GT_APPLIED) regSet(L"TlCounted", 0);
         if (s == GT_REJECTED) { ARGB cc; logAdd(LG_WARN, L"GPU tuning: %ls", gtStatus(gv, &cc)); }
         else if (s >= 0 && s <= GT_NA)
             logAdd(s == GT_CRASH || s == GT_ERROR ? LG_ERR : s == GT_BLOCKED || s == GT_PAUSED || s == GT_REAPPLIED ? LG_WARN : LG_INFO, L"GPU tuning: %ls", gn[s]);
