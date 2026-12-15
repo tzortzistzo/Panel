@@ -1893,6 +1893,7 @@ static __attribute__((unused)) void paintCooling(void)
 enum { LG_INFO, LG_WARN, LG_ERR };
 #define LOG_N 300
 static struct { SYSTEMTIME t; int lvl; wchar_t s[128]; } g_log[LOG_N];
+static int g_hotAlert;                          /* the GPU hotspot gap went up: Logs blinks amber until they are opened (2.9.127) */
 static int g_logHead, g_logCount, g_logUnseen;     /* unseen: warnings / errors since the log window was last opened */
 static HWND g_logWnd, g_logEdit;
 static void logRefresh(void);
@@ -2015,7 +2016,11 @@ static void paintFooter(void)
         wchar_t lb[24];
         if (g_logUnseen) swprintf(lb, 24, L"Logs %d", g_logUnseen); else lstrcpyW(lb, L"Logs");
         float lw = g_logUnseen ? 50 : 36, lx = dx - 4 - lw;
-        text(lb, lx, fy + 6, lw, 28, 11.5f, 0, g_logUnseen ? C_AMBER : (g_hot == H_LOGS ? T.text : T.sub), 2);
+        if (g_hotAlert) {                                /* the GPU hotspot gap went up: an amber pill that pulses until the log is opened */
+            int on = (GetTickCount() / 600) & 1;
+            fillRR(lx - 8, fy + 9, lw + 14, 22, 11, alpha(C_AMBER, on ? 0x55 : 0x1C));
+        }
+        text(lb, lx, fy + 6, lw, 28, 11.5f, g_hotAlert, g_logUnseen || g_hotAlert ? C_AMBER : (g_hot == H_LOGS ? T.text : T.sub), 2);
         zone(H_LOGS, lx - 4, fy + 8, lw + 8, 24, 0, 0);
     }
     themeButton(WIN_W - RMARG - 20, fy + 20);
@@ -3089,6 +3094,175 @@ static void gtSummary(const GtValues *g, wchar_t *out, int n)
     if (!out[0]) lstrcpynW(out, L"Stock", n);
 }
 
+/* ---- GPU hotspot gap watch (2.9.127). The gap hotspot - GPU grows when the paste / pads under the cooler age (reported
+ * on Gigabyte RX 9070 XT cards). Each day, once the card has run 200 W+ for 4 minutes, every second of it adds to that
+ * day's average gap, scaled to 250 W (the gap grows with power, so days of different games compare). The first days
+ * are the reference; a day 5 degrees above it, or 30+, is logged as a warning and Logs pulses amber until opened.
+ * Nothing extra is read: the same readings the fans and overlay already have. */
+typedef struct { DWORD day; float sumD, sumP; DWORD n; } HdDay;
+#define HD_N 120
+#define HD_MIN 180                                       /* seconds under load before a day counts */
+static HdDay g_hd[HD_N];
+static int g_hdN = -1;
+static float g_hdLive = NAN;
+static DWORD hdToday(void)
+{
+    SYSTEMTIME st; FILETIME ft; ULARGE_INTEGER u;
+    GetLocalTime(&st);
+    st.wHour = st.wMinute = st.wSecond = st.wMilliseconds = 0;
+    SystemTimeToFileTime(&st, &ft);
+    u.LowPart = ft.dwLowDateTime; u.HighPart = ft.dwHighDateTime;
+    return (DWORD)(u.QuadPart / 864000000000ULL);
+}
+static void hdLoad(void)
+{
+    HKEY k;
+    g_hdN = 0;
+    DWORD type = 0, sz = sizeof g_hd;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, KEY_QUERY_VALUE, &k) == ERROR_SUCCESS) {
+        if (RegQueryValueExW(k, L"HotDelta", NULL, &type, (BYTE *)g_hd, &sz) == ERROR_SUCCESS && type == REG_BINARY && sz % sizeof(HdDay) == 0)
+            g_hdN = (int)(sz / sizeof(HdDay));
+        RegCloseKey(k);
+    }
+    g_hotAlert = regGet(L"HotAlertOn", 0) != 0;
+}
+static void hdSave(void)
+{
+    HKEY k;
+    if (g_hdN > 0 && RegCreateKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) == ERROR_SUCCESS) {
+        RegSetValueExW(k, L"HotDelta", 0, REG_BINARY, (const BYTE *)g_hd, g_hdN * (DWORD)sizeof(HdDay));
+        RegCloseKey(k);
+    }
+}
+static float hdNorm(const HdDay *d) { return d->n && d->sumP > 0 ? (d->sumD / d->n) * 250.0f / (d->sumP / d->n) : NAN; }
+/* the reference: the first three days that counted (not today) */
+static float hdBase(void)
+{
+    DWORD today = hdToday();
+    float s = 0; int n = 0;
+    for (int i = 0; i < g_hdN && n < 3; i++) if (g_hd[i].n >= HD_MIN && g_hd[i].day != today) { s += hdNorm(&g_hd[i]); n++; }
+    return n ? s / n : NAN;
+}
+static void hdCheck(const HdDay *t)
+{
+    float now = hdNorm(t), base = hdBase();
+    if (isnan(now)) return;
+    int high = now >= 30.0f, up = !isnan(base) && now >= base + 5.0f;
+    if ((high || up) && regGet(L"HotAlertDay", 0) != t->day) {
+        regSet(L"HotAlertDay", t->day);
+        g_hotAlert = 1;
+        regSet(L"HotAlertOn", 1);
+        if (up) logAdd(LG_WARN, L"GPU hotspot: %.1f\x00B0 above the GPU today (at 250 W), %.1f\x00B0 more than at the start (%.1f\x00B0). The paste under the cooler may be ageing: see the GPU page",
+                       now, now - base, base);
+        else logAdd(LG_WARN, L"GPU hotspot: %.1f\x00B0 above the GPU today (at 250 W): high. See the GPU page", now);
+        if (g_hwnd) redraw();
+    }
+}
+static void hdTick(void)
+{
+    if (g_hdN < 0) hdLoad();
+    const FanView *fv = fanView();
+    const OsdView *ov = osdView();
+    float e = fv->ok && fv->srcShow[FSRC_GEDGE] ? fv->srcHold[FSRC_GEDGE] : NAN;
+    float h = fv->ok && fv->srcShow[FSRC_GHOT] ? fv->srcHold[FSRC_GHOT] : NAN;
+    g_hdLive = !isnan(e) && !isnan(h) ? h - e : NAN;
+    float p = ov->ok && ov->gpuOk && (ov->gHas & GO_PWR) ? (float)ov->gPwr : NAN;
+    static int loadS, sinceSave;
+    if (!isnan(p) && p >= 200.0f && !isnan(g_hdLive)) loadS++; else loadS = 0;
+    if (loadS < 240) return;
+    DWORD d = hdToday();
+    if (!g_hdN || g_hd[g_hdN - 1].day != d) {
+        if (g_hdN == HD_N) { memmove(g_hd + 3, g_hd + 4, (HD_N - 4) * sizeof(HdDay)); g_hdN--; }   /* full: keep the first 3 (the reference) */
+        memset(&g_hd[g_hdN], 0, sizeof g_hd[g_hdN]);
+        g_hd[g_hdN++].day = d;
+    }
+    HdDay *t = &g_hd[g_hdN - 1];
+    t->sumD += g_hdLive; t->sumP += p; t->n++;
+    if (++sinceSave >= 60) { sinceSave = 0; hdSave(); }
+    if (t->n == HD_MIN) logAdd(LG_INFO, L"GPU hotspot today: %.1f\x00B0 above the GPU (at 250 W)", hdNorm(t));
+    if (t->n == HD_MIN || (t->n > HD_MIN && t->n % 600 == 0)) hdCheck(t);
+}
+
+/* the GPU page's Hotspot section: the gap now, today's (at 250 W), the reference, and the days as a line */
+static float g_gtLeftBottom;
+static void paintHotspot(float y)
+{
+    if (g_hdN < 0) hdLoad();
+    float x = LCOL, W = WIN_W - LCOL - RMARG;
+    sectionTitleSub(L"Hotspot", L"how much hotter the hottest spot is than the GPU", x, y);
+    y += 28;
+    fillRR(x, y, W, 230, 12, T.group);
+    DWORD today = hdToday();
+    const HdDay *td = g_hdN && g_hd[g_hdN - 1].day == today ? &g_hd[g_hdN - 1] : NULL;
+    float tv = td && td->n >= 60 ? hdNorm(td) : NAN, base = hdBase();
+    if (isnan(base)) for (int i = 0; i < g_hdN; i++) if (g_hd[i].n >= HD_MIN) { base = hdNorm(&g_hd[i]); break; }   /* only today so far */
+    /* four figures */
+    const wchar_t *lab[4] = { L"Now", L"Today, under load", L"At the start", L"Change" };
+    wchar_t val[4][24], sub[4][48];
+    ARGB vc[4] = { T.text, T.text, T.text, T.text };
+    if (!isnan(g_hdLive)) swprintf(val[0], 24, L"%.1f\x00B0", g_hdLive); else lstrcpyW(val[0], L"\x2013");
+    lstrcpyW(sub[0], L"hotspot \x2212 GPU");
+    if (!isnan(tv)) { swprintf(val[1], 24, L"%.1f\x00B0", tv); swprintf(sub[1], 48, L"at 250 W \x00B7 %u min", td->n / 60); }
+    else { lstrcpyW(val[1], L"\x2013"); lstrcpyW(sub[1], L"after 4 min at 200 W+"); }
+    if (!isnan(base)) { swprintf(val[2], 24, L"%.1f\x00B0", base); lstrcpyW(sub[2], L"the first days, at 250 W"); }
+    else { lstrcpyW(val[2], L"\x2013"); lstrcpyW(sub[2], L"set by the first games"); }
+    if (!isnan(tv) && !isnan(base)) {
+        float d = tv - base;
+        swprintf(val[3], 24, L"%+.1f\x00B0", d);
+        lstrcpyW(sub[3], tv >= 30 ? L"high" : d >= 5 ? L"going up: worth a look" : d >= 3 ? L"a little higher" : L"steady");
+        vc[3] = tv >= 30 || d >= 5 ? C_RED : d >= 3 ? C_AMBER : ARGBC(0x10B981);
+    } else { lstrcpyW(val[3], L"\x2013"); lstrcpyW(sub[3], L"needs a day under load"); }
+    if (!isnan(g_hdLive)) vc[0] = g_hdLive >= 30 ? C_AMBER : T.text;
+    float tw = (W - 32) / 4;
+    for (int i = 0; i < 4; i++) {
+        float tx = x + 16 + i * tw;
+        text(lab[i], tx, y + 12, tw - 8, 16, 11, 0, T.sub, 0);
+        text(val[i], tx, y + 28, tw - 8, 30, 22, 1, vc[i], 0);
+        text(sub[i], tx, y + 58, tw - 8, 16, 10.5f, 0, T.faint, 0);
+    }
+    /* the days: one point per day that counted, the reference dashed, 30 degrees in red */
+    float gx = x + 16 + 30, gy = y + 86, gw = W - 32 - 30, gh = 120;
+    const float lo = 10, hi = 40;
+    for (int t = 10; t <= 40; t += 10) {
+        float ly = gy + gh - (t - lo) / (hi - lo) * gh;
+        line(gx, ly, gx + gw, ly, 1, t == 30 ? alpha(C_RED, 0x80) : T.line);
+        wchar_t l[8];
+        swprintf(l, 8, L"%d\x00B0", t);
+        text(l, x + 16, ly - 8, 28, 16, 10, 0, t == 30 ? C_RED : T.faint, 0);
+    }
+    int idx[30], n = 0;
+    for (int i = g_hdN - 1; i >= 0 && n < 30; i--) if (g_hd[i].n >= 60) idx[n++] = i;
+    if (!isnan(base)) {
+        float by = gy + gh - (base - lo) / (hi - lo) * gh;
+        for (float dx = 0; dx < gw; dx += 10) line(gx + dx, by, gx + (dx + 5 < gw ? dx + 5 : gw), by, 1, T.sub);
+    }
+    if (!n) text(L"No days yet: it fills in as you play (each day once the GPU has run 200 W+ for 4 minutes)", gx, gy, gw, gh, 11.5f, 0, T.faint, 1);
+    else {
+        float px = 0, py = 0;
+        for (int j = n - 1, k = 0; j >= 0; j--, k++) {
+            float v = hdNorm(&g_hd[idx[j]]);
+            if (v < lo) v = lo;
+            if (v > hi) v = hi;
+            float cx = n == 1 ? gx + gw / 2 : gx + 6 + k * (gw - 12) / (n - 1), cy = gy + gh - (v - lo) / (hi - lo) * gh;
+            if (k) line(px, py, cx, cy, 2, C_ACCENT());
+            fillRR(cx - 3.5f, cy - 3.5f, 7, 7, 3.5f, v >= 30 || (!isnan(base) && v >= base + 5) ? C_RED : C_ACCENT());
+            px = cx; py = cy;
+        }
+        /* the first and last day under the line */
+        for (int e = 0; e < 2 && n; e++) {
+            const HdDay *dd = &g_hd[idx[e ? 0 : n - 1]];
+            ULARGE_INTEGER u; FILETIME ft; SYSTEMTIME st;
+            u.QuadPart = (ULONGLONG)dd->day * 864000000000ULL;
+            ft.dwLowDateTime = u.LowPart; ft.dwHighDateTime = u.HighPart;
+            FileTimeToSystemTime(&ft, &st);
+            wchar_t l[16];
+            swprintf(l, 16, L"%02d/%02d", st.wDay, st.wMonth);
+            text(l, e ? gx + gw - 60 : gx, gy + gh + 4, 60, 14, 10, 0, T.faint, e ? 2 : 0);
+            if (n == 1) break;
+        }
+    }
+}
+
 static void paintGpuTune(void)
 {
     const GtView *v = gtView();
@@ -3120,7 +3294,9 @@ static void paintGpuTune(void)
         zone(H_GTLOCK, x, y, COLW, 44, 0, 0);
         y += 44 + 8;
         if (!v->cur.viaAdl) text(L"Through ADLX (AMD's driver API, as Adrenalin)", x + 16, y, COLW - 32, 18, 11, 0, T.faint, 0);
+        y += 20;
     }
+    g_gtLeftBottom = y;
 
     x = RCOL;
     float R = x + COLW - 16;
@@ -3196,6 +3372,8 @@ static void paintGpuTune(void)
         text(copied ? L"Copied \x2713" : L"Copy diagnostics", R - 110, ny, 110, 26, 11, 0, copied ? C_ACCENT() : T.sub, 1);
         zone(H_GTCOPY, R - 110, ny, 110, 26, 0, 0);
     }
+    float yb = g_gtLeftBottom > ny + 64 ? g_gtLeftBottom : ny + 64;
+    paintHotspot(yb + 30);
 }
 
 /* ------------------------------------------------------------------ Game Overlay tab (osd.c) */
@@ -4098,6 +4276,7 @@ static int healAllowed(void)
 /* once a second, shown or not: changes of state become log lines */
 static void statusTick(void)
 {
+    hdTick();
     static int lastHub = -1, lastCtl[FAN_NT] = { -1, -1 }, lastGt = -1, lastTcBad = -1, lastRt = -1, lastNcf = -1, lastSt = -1, lastLoop = 0;
     static wchar_t lastMsg[80];
     const FanView *fv = fanView();
@@ -5811,7 +5990,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case H_GTAPPLY: gtEditSync(); gtSetProfile(&g_gtEdit); gtApplyNow(); break;
         case H_GTAUTO: if (val >= 0 && val < GK_N) { gtEditSync(); g_gtEdit.cur.mask &= ~(1u << val); gtSetProfile(&g_gtEdit); redraw(); } break;
         case H_RTSSSTART: osdStartRtss(); break;
-        case H_LOGS: logShow(); break;
+        case H_LOGS:
+            if (g_hotAlert) { g_hotAlert = 0; regSet(L"HotAlertOn", 0); redraw(); }
+            logShow();
+            break;
         case H_UPDCHECK: g_updNow = 1; updCheckNow(); redraw(); break;   /* found: install at once (asked for by this click) */
         case H_UPDLOCK: {
             int on = !updLocked();
@@ -6166,6 +6348,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             int st = statusEval(sm, 80);
             static unsigned ticks;
             int loading = g_tab == 0 && !g_set.sync && g_ntgt == 0 && (++ticks % 5 == 0);   /* the "Connecting" dots, ~5 fps */
+            static int blinkLast = -1;                    /* the amber Logs pill: repaint when it flips */
+            int blink = g_hotAlert ? (int)((GetTickCount() / 600) & 1) : -1;
+            if (blink != blinkLast) { blinkLast = blink; redraw(); }
             if (loading || st != g_stLast || lstrcmpW(sm, g_stMsg)) { g_stLast = st; lstrcpynW(g_stMsg, sm, 80); redraw(); }   /* the text / colour next to the dot changed */
             else { RECT pr = pulseRect(); InvalidateRect(hwnd, &pr, FALSE); }
         } else if (wp == TIMER_RING) {                 /* the next frame of a moving fan ring; stops once none moves */

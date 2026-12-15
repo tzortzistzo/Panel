@@ -488,3 +488,7 @@ v2.9.125
 
 v2.9.126
 - Tests: a roomier results table: taller rows with soft stripes, the readings in blocks (temperatures, GPU work, board and drives, fans, FPS), each test's band with its time and setup on top, "last 4 min" stands out, rpm as a small unit.
+
+v2.9.127
+- GPU page: Hotspot. The gap between the hotspot and the GPU temperature: now, today (under load, scaled to 250 W so different games compare), the reference from the first days, the change, and a line of the last 30 days. Collected by itself once the GPU has run 200 W+ for 4 minutes; nothing extra is read.
+- If a day comes out 5 degrees above the reference, or 30+, the log says so and Logs pulses amber until opened.
