@@ -100,4 +100,7 @@ static const float kIcoTests[] = {
     6.41, 10.54, 2, 6.332, 10.818, 6.195, 11.076, 6.008, 11.296, 2, 5.821, 11.516, 5.588, 11.693, 5.326, 11.814, 2,
     5.064, 11.936, 4.779, 11.999, 4.49, 12, 1, 2, 12, 9
 };
-static const float *const kNavIco[7] = { kIcoAIO, kIcoVolts, kIcoGPU, kIcoFans, kIcoOverlay, kIcoSettings, kIcoTests };
+static const float kIcoLogs[] = {   /* Lucide "list" */
+    0, 3, 6, 1, 3.01, 6, 0, 3, 12, 1, 3.01, 12, 0, 3, 18, 1, 3.01, 18, 0, 8, 6, 1, 21, 6, 0, 8, 12, 1, 21, 12, 0, 8, 18, 1, 21, 18, 9
+};
+static const float *const kNavIco[8] = { kIcoAIO, kIcoVolts, kIcoGPU, kIcoFans, kIcoOverlay, kIcoSettings, kIcoTests, kIcoLogs };

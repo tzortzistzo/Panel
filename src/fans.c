@@ -319,7 +319,10 @@ static int procScan(void)
 /* ---------------------------------------------------------------- NVMe temperatures (read-only)
  * IOCTL_STORAGE_QUERY_PROPERTY: StorageDeviceTemperatureProperty (Windows 10+), else the NVMe SMART / health
  * log page 02h through StorageDeviceProtocolSpecificProperty (what LibreHardwareMonitor's WindowsNVMeSmart does). */
-typedef struct { int disk; wchar_t letter; wchar_t model[48]; HANDLE h; float t; ULONGLONG at; } Ssd;
+typedef struct {
+    int disk; wchar_t letter; wchar_t model[48]; HANDLE h; float t; ULONGLONG at;
+    int hOk; unsigned tmt1Cnt, tmt2Cnt, tmt1S, tmt2S, warnMin, critMin; int critWarn; ULONGLONG hAt;   /* the health log (2.9.130) */
+} Ssd;
 static Ssd g_ssd[FAN_MAXSSD];                   /* the SSD thread's own (ssdThread) */
 static int g_nssd;
 static Ssd g_ssdPub[FAN_MAXSSD];                /* what it last published, under g_ssdCs */
@@ -410,6 +413,37 @@ static float ssdTemp(HANDLE h)
     if (dd->ProtocolSpecificData.ProtocolDataLength < 3 || log + 3 > buf + sizeof buf) return NAN;
     int k = log[1] | (log[2] << 8);
     return k > 0 ? (float)(k - 273) : NAN;
+}
+
+/* the NVMe health log's heat counters (NVMe 1.3+): bytes 192..199 the minutes above the warning / critical
+ * composite temperature, 216..231 how often and how long the drive slowed itself down (thermal management 1 / 2) */
+static int ssdHealth(HANDLE h, Ssd *s)
+{
+    BYTE buf[1024];
+    DWORD ret = 0;
+    DWORD len = FIELD_OFFSET(STORAGE_PROPERTY_QUERY, AdditionalParameters) + sizeof(STORAGE_PROTOCOL_SPECIFIC_DATA) + 512;
+    memset(buf, 0, sizeof buf);
+    STORAGE_PROPERTY_QUERY *pq = (STORAGE_PROPERTY_QUERY *)buf;
+    STORAGE_PROTOCOL_SPECIFIC_DATA *pd = (STORAGE_PROTOCOL_SPECIFIC_DATA *)pq->AdditionalParameters;
+    pq->PropertyId = StorageDeviceProtocolSpecificProperty;
+    pq->QueryType = PropertyStandardQuery;
+    pd->ProtocolType = ProtocolTypeNvme;
+    pd->DataType = NVMeDataTypeLogPage;
+    pd->ProtocolDataRequestValue = 2;
+    pd->ProtocolDataOffset = sizeof(STORAGE_PROTOCOL_SPECIFIC_DATA);
+    pd->ProtocolDataLength = 512;
+    if (!DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, buf, len, buf, len, &ret, NULL)) return 0;
+    STORAGE_PROTOCOL_DATA_DESCRIPTOR *dd = (STORAGE_PROTOCOL_DATA_DESCRIPTOR *)buf;
+    BYTE *log = (BYTE *)&dd->ProtocolSpecificData + dd->ProtocolSpecificData.ProtocolDataOffset;
+    if (dd->ProtocolSpecificData.ProtocolDataLength < 232 || log + 232 > buf + sizeof buf) return 0;
+#define U32(o) ((unsigned)log[o] | ((unsigned)log[(o) + 1] << 8) | ((unsigned)log[(o) + 2] << 16) | ((unsigned)log[(o) + 3] << 24))
+    s->critWarn = log[0];
+    s->warnMin = U32(192); s->critMin = U32(196);
+    s->tmt1Cnt = U32(216); s->tmt2Cnt = U32(220); s->tmt1S = U32(224); s->tmt2S = U32(228);
+#undef U32
+    s->hOk = 1;
+    s->hAt = GetTickCount64();
+    return 1;
 }
 
 static int plausible(float t)                  /* no probe / not wired: hidden and never used by a curve */
@@ -1118,6 +1152,11 @@ static DWORD WINAPI worker(LPVOID unused)
             swprintf(v.srcName[FSRC_SSD0 + i], 40, L"SSD %lc:", (wint_t)sp[i].letter);
             lstrcpynW(v.srcSub[FSRC_SSD0 + i], sp[i].model, 48);
             holdSrc(FSRC_SSD0 + i, sp[i].at && now - sp[i].at <= 15000 ? sp[i].t : NAN, now, &v);
+            if (i < 4) {
+                v.ssdHealth[i] = sp[i].hOk;
+                v.ssdTmt1Cnt[i] = sp[i].tmt1Cnt; v.ssdTmt2Cnt[i] = sp[i].tmt2Cnt; v.ssdTmt1S[i] = sp[i].tmt1S; v.ssdTmt2S[i] = sp[i].tmt2S;
+                v.ssdWarnMin[i] = sp[i].warnMin; v.ssdCritMin[i] = sp[i].critMin; v.ssdCritWarn[i] = sp[i].critWarn;
+            }
         }
 
         float cpuLive = NAN, coolLive = NAN;
@@ -1133,6 +1172,23 @@ static DWORD WINAPI worker(LPVOID unused)
         holdSrc(FSRC_GHOT, v.gHot, now, &v);
         holdSrc(FSRC_GMEM, v.gMem, now, &v);
         holdSrc(FSRC_MB, v.src[FSRC_MB], now, &v);
+        {   /* 2.9.130, stuck sensors: a reading that has not moved at all for a long time while the PC around it changed
+             * is not believed: CPU 20 min; coolant 30 min while the CPU moved 5+ degrees; GPU 15 min while its hotspot moved
+             * 5+ degrees. The curves then treat it as lost (the failsafe), until it moves again. */
+            static const int ids[3] = { FSRC_CPU, FSRC_COOL, FSRC_GEDGE };
+            static float last[3] = { NAN, NAN, NAN }, wLo[3], wHi[3];
+            static ULONGLONG since[3];
+            for (int k = 0; k < 3; k++) {
+                int i = ids[k];
+                float x = v.src[i], ref = k == 1 ? v.src[FSRC_CPU] : k == 2 ? v.src[FSRC_GHOT] : NAN;
+                if (isnan(x)) { last[k] = NAN; continue; }
+                if (isnan(last[k]) || x != last[k]) { last[k] = x; since[k] = now; wLo[k] = wHi[k] = isnan(ref) ? 0 : ref; continue; }
+                if (!isnan(ref)) { if (ref < wLo[k]) wLo[k] = ref; if (ref > wHi[k]) wHi[k] = ref; }
+                ULONGLONG lim = k == 0 ? 1200000ull : k == 1 ? 1800000ull : 900000ull;
+                int moved = k == 0 || wHi[k] - wLo[k] >= 5.0f;
+                if (now - since[k] >= lim && moved) { v.srcStuck[i] = 1; v.src[i] = NAN; }
+            }
+        }
         lstrcpyW(v.srcName[FSRC_CPU], L"CPU"); lstrcpyW(v.srcSub[FSRC_CPU], L"Tctl/Tdie");
         lstrcpyW(v.srcName[FSRC_GEDGE], L"GPU"); lstrcpynW(v.srcSub[FSRC_GEDGE], v.gpuName, 48);
         lstrcpyW(v.srcName[FSRC_GHOT], L"GPU hotspot");
@@ -1171,7 +1227,11 @@ static DWORD WINAPI ssdThread(LPVOID unused)
         ULONGLONG now = GetTickCount64();
         if (now >= nextScan) { if (ssdScan()) nextSsd = now; nextScan = now + 60000; }
         if (now >= nextSsd) {
-            for (int i = 0; i < g_nssd; i++) { float t = ssdTemp(g_ssd[i].h); if (plausible(t)) { g_ssd[i].t = t; g_ssd[i].at = GetTickCount64(); } }
+            for (int i = 0; i < g_nssd; i++) {
+                float t = ssdTemp(g_ssd[i].h);
+                if (plausible(t)) { g_ssd[i].t = t; g_ssd[i].at = GetTickCount64(); }
+                if (!g_ssd[i].hAt || GetTickCount64() - g_ssd[i].hAt >= 60000) { if (!ssdHealth(g_ssd[i].h, &g_ssd[i])) g_ssd[i].hAt = GetTickCount64(); }
+            }
             nextSsd = now + 5000;
         }
         EnterCriticalSection(&g_ssdCs);

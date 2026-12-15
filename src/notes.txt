@@ -502,3 +502,10 @@ v2.9.129
 - Once a week the log sums up the week before: hours played, GPU / hotspot / liquid / CPU averages and highs, the hotspot gap, SSD high, crashes.
 - Fans & Temps: the sensor names and values are larger and easier to read.
 - The log keeps longer lines (they were cut at 128 characters).
+
+v2.9.130
+- New Logs page (under Tools; the footer Logs opens it): on the left Health, what Panel watches and how each stands (GPU tuning stability, hotspot, cooling and dust, fan control, drives, hardware errors, sensors), green / amber / grey; on the right the log, newest first, with the reasoning under each warning; All / Warnings; the full log window is a button.
+- Drives: the NVMe health counters (how often and how long a drive slowed itself down from heat, minutes above its warning temperature) are read every minute; new slow-downs are logged with the temperature then.
+- Hardware errors: the Windows log is read once a minute for WHEA-Logger records (corrected / fatal CPU, memory, PCIe errors) and display driver timeouts (event 4101, also counted as a crash for the GPU tuning in use); the Health list shows the last 30 days.
+- Stuck sensors: a CPU, coolant or GPU reading that has not moved for a long time while the rest of the PC did is not trusted; the fans following it run safe until it moves again, and the log says why.
+- Warnings for the hotspot, cooling and crashes now carry a short "why".

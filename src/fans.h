@@ -134,6 +134,12 @@ typedef struct {
     /* Tune Checker "Fans" row: 0 BIOS / driver, 1 controlled by Panel, 2 something differs */
     int chkSt;
     wchar_t chk[120];
+    /* 2.9.130: the NVMe health log (read every minute): its own heat counters since the drive was made */
+    int ssdHealth[4];             /* 1 = the counters below were read */
+    unsigned ssdTmt1Cnt[4], ssdTmt2Cnt[4], ssdTmt1S[4], ssdTmt2S[4], ssdWarnMin[4], ssdCritMin[4];
+    int ssdCritWarn[4];           /* the critical warning byte */
+    /* 2.9.130: a sensor whose reading has not moved for too long (stuck): the curves treat it as lost */
+    int srcStuck[FSRC_N];
 } FanView;
 
 void fanStart(HWND notify, UINT msg, int startDelayed);   /* reads (and controls) every second on its own thread, posts msg */

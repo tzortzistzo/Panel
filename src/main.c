@@ -107,7 +107,7 @@ static unsigned accentRgb(void) { return T.dark ? ACCENT_DARK : ACCENT_LIGHT; }
 enum { H_NONE, H_TAB, H_EXITINFO, H_PUMPMODE, H_THEME, H_TARGET, H_FX, H_FX2, H_FX3, H_FX4, H_GROUP, H_SLOT, H_SWATCH, H_PALETTE, H_BRIGHT, H_SPEED, H_SYNC, H_PROFILE, H_COPY,
        H_SENSOR, H_VIEW, H_CURVE, H_POINT, H_GRAPH, H_ADDPT, H_DELPT, H_AUTOSTART, H_QUITICUE, H_CPUINFO, H_TCSAVE, H_TCCHECK, H_TCINFO, H_FCOPY,
        H_FMASTER, H_FEN, H_FCURVE, H_FSENSOR, H_FSTEP, H_FSLIDER, H_FAUTO, H_FRPM, H_FGQUIET, H_SENSORDD, H_PUMPDD, H_FADV, H_RGBON, H_GOCURVES, H_RADROW, H_VERINST, H_THEMESEG,
-       H_GTSTEP, H_GTSLIDER, H_GTAPPLY, H_GTRESET, H_GTCUR, H_GTSTART, H_GTCOPY, H_GTSLOT, H_GTSAVE, H_GTCLEAR, H_OSDON, H_OSDITEM, H_GTAUTO, H_RTSSSTART, H_GTLOCK, H_STATUS, H_LOGS, H_CVEDIT, H_CVREVERT, H_CVDONE, H_UPDATE, H_UPDCHECK, H_UPDLOCK, H_UPDVERS, H_LEDCAL, H_LEDCORR, H_REC, H_TESTCOPY, H_SIMBOX, H_SIMAPPLY, H_SIMRESET };
+       H_GTSTEP, H_GTSLIDER, H_GTAPPLY, H_GTRESET, H_GTCUR, H_GTSTART, H_GTCOPY, H_GTSLOT, H_GTSAVE, H_GTCLEAR, H_OSDON, H_OSDITEM, H_GTAUTO, H_RTSSSTART, H_GTLOCK, H_STATUS, H_LOGS, H_CVEDIT, H_CVREVERT, H_CVDONE, H_UPDATE, H_UPDCHECK, H_UPDLOCK, H_UPDVERS, H_LEDCAL, H_LEDCORR, H_REC, H_TESTCOPY, H_SIMBOX, H_SIMAPPLY, H_SIMRESET, H_LOGFULL, H_LOGFILT };
 
 #define WM_X_STATUS (WM_APP + 1)
 #define WM_X_EDIT   (WM_APP + 2)
@@ -119,6 +119,7 @@ enum { H_NONE, H_TAB, H_EXITINFO, H_PUMPMODE, H_THEME, H_TARGET, H_FX, H_FX2, H_
 #define WM_X_GT     (WM_APP + 9)
 #define WM_X_OSD    (WM_APP + 10)
 #define WM_X_UPD    (WM_APP + 11)
+#define WM_X_EVT    (WM_APP + 40)        /* the hardware-event thread: a WHEA error or a display driver timeout (2.9.130) */
 #define WM_X_RPM    (WM_APP + 12)
 #define TIMER_PULSE 1
 #define TIMER_SAVE  2
@@ -1243,7 +1244,7 @@ static void paintHeader(void)
     wchar_t sub[160], v[24];
     fillRR(LCOL, HY, WIN_W - LCOL - RMARG, HH, 14, T.group);
     /* the page's name; the navigation is on the left now */
-    static const wchar_t *titles[7] = { L"AIO", L"Volts", L"Fans & Temps", L"GPU", L"Game Overlay", L"Settings", L"Tests" };   /* by g_tab */
+    static const wchar_t *titles[8] = { L"AIO", L"Volts", L"Fans & Temps", L"GPU", L"Game Overlay", L"Settings", L"Tests", L"Logs" };   /* by g_tab */
     float after = LCOL + 20;
     text(titles[g_tab], after, HY + 12, 300, 30, 20, 1, T.text, 0);
 
@@ -1264,6 +1265,8 @@ static void paintHeader(void)
         swprintf(sub, 160, L"Panel %ls \x00B7 start-up and updates", PANEL_VERSION);
     } else if (g_tab == 6) {
         lstrcpyW(sub, L"Record everything while you play, then compare two runs");
+    } else if (g_tab == 7) {
+        lstrcpyW(sub, L"What Panel watches, what it saw, and why it thinks so");
     } else if (g_tab == 4) {
         const OsdView *ov = osdView();
         lstrcpyW(sub, !ov->ok ? L"Reading\x2026" : !ov->rtssProc ? L"RTSS is not running" : ov->rtss == RT_OK ? L"Showing in games through RTSS" :
@@ -1892,7 +1895,7 @@ static __attribute__((unused)) void paintCooling(void)
  * Kept in memory (the last 300 lines) and appended to %LOCALAPPDATA%\\Panel\\panel.log (cut back to its newest 128 KB past 256 KB). */
 enum { LG_INFO, LG_WARN, LG_ERR };
 #define LOG_N 300
-static struct { SYSTEMTIME t; int lvl; wchar_t s[320]; } g_log[LOG_N];   /* 320 since 2.9.129 (128 cut the longer warnings) */
+static struct { SYSTEMTIME t; int lvl; wchar_t s[320]; wchar_t d[400]; } g_log[LOG_N];   /* d: the reasoning under it (2.9.130) */   /* 320 since 2.9.129 (128 cut the longer warnings) */
 static int g_hotAlert;                          /* the GPU hotspot gap went up: Logs blinks amber until they are opened (2.9.127) */
 static int g_logHead, g_logCount, g_logUnseen;     /* unseen: warnings / errors since the log window was last opened */
 static HWND g_logWnd, g_logEdit;
@@ -1937,6 +1940,7 @@ static void logFile(const wchar_t *line)
     CloseHandle(h);
 }
 
+static const wchar_t *g_logDetail;              /* set just before logAdd: the "why" kept under the line */
 static void logAdd(int lvl, const wchar_t *fmt, ...)
 {
     int i = (g_logHead + g_logCount) % LOG_N;
@@ -1947,12 +1951,27 @@ static void logAdd(int lvl, const wchar_t *fmt, ...)
     va_start(a, fmt);
     vswprintf(g_log[i].s, 320, fmt, a);
     va_end(a);
+    lstrcpynW(g_log[i].d, g_logDetail ? g_logDetail : L"", 400);
+    g_logDetail = NULL;
     if (lvl != LG_INFO && !(g_logWnd && IsWindowVisible(g_logWnd))) g_logUnseen++;
     wchar_t line[400];
     swprintf(line, 400, L"%04d-%02d-%02d %02d:%02d:%02d  %ls  %ls", g_log[i].t.wYear, g_log[i].t.wMonth, g_log[i].t.wDay,
              g_log[i].t.wHour, g_log[i].t.wMinute, g_log[i].t.wSecond, lvl == LG_ERR ? L"ERROR" : lvl == LG_WARN ? L"WARN " : L"info ", g_log[i].s);
     logFile(line);
+    if (g_log[i].d[0]) { wchar_t dl[420]; swprintf(dl, 420, L"                     \x21B3 %ls", g_log[i].d); logFile(dl); }
     if (g_logWnd) logRefresh();
+    if (g_hwnd && g_tab == 7) redraw();
+}
+/* a log line with its reasoning under it */
+static void logWhy(int lvl, const wchar_t *why, const wchar_t *fmt, ...)
+{
+    wchar_t b[320];
+    va_list a;
+    va_start(a, fmt);
+    vswprintf(b, 320, fmt, a);
+    va_end(a);
+    g_logDetail = why;
+    logAdd(lvl, L"%ls", b);
 }
 
 static ULONGLONG g_startAt, g_checksAt;
@@ -3179,6 +3198,10 @@ static void hdCheck(const HdDay *t)
         regSet(L"HotAlertDay", t->day);
         g_hotAlert = 1;
         regSet(L"HotAlertOn", 1);
+        g_logDetail = up ? L"Why: the gap between the hottest spot and the GPU temperature depends on the power (scaled away to 250 W) and on how well the chip touches the cooler. "
+                           L"With the same tuning, a 5+ degree rise points at the paste / putty under the cooler ageing (reported on Gigabyte RX 9070 XT cards). "
+                           L"Not proof: watch a few more days; if it keeps rising, a repaste or the warranty."
+                         : L"Why: above 30 degrees the gap is large for this card at 250 W. Watch whether it keeps rising; the GPU page shows the days.";
         if (up) logAdd(LG_WARN, L"GPU hotspot: %.1f\x00B0 above the GPU today (at 250 W, %ls), %.1f\x00B0 more than the first days with the same tuning (%.1f\x00B0). The paste under the cooler may be ageing: see the GPU page",
                        now, tt, now - base, base);
         else logAdd(LG_WARN, L"GPU hotspot: %.1f\x00B0 above the GPU today (at 250 W, %ls): high. See the GPU page", now, tt);
@@ -3215,7 +3238,10 @@ static void coolCheck(const HdDay *t)
     regSet(L"DustWeek", wk);
     g_hotAlert = 1;
     regSet(L"HotAlertOn", 1);
+    g_logDetail = L"Why: the board sensor stands in for the case air; at the same power and the same fan speeds as the first days, a warmer GPU / liquid means "
+                  L"the air gets through less well. Most often dust on the filters, the radiator or the GPU cooler. Not proof: the board sensor also warms with the board itself.";
     if (gpuDust) logAdd(LG_WARN, L"Cooling: the GPU runs %.1f\x00B0 warmer over the case air than in the first days (same power, same fan speed). Dust on the GPU cooler or the case filters?", tg - g);
+    if (radDust) { g_logDetail = L"Why: at the same front fan speed, the liquid sits higher above the case air than in the first days: the radiator passes heat less well. Check the front filter and the radiator fins."; }
     if (radDust) logAdd(LG_WARN, L"Cooling: the liquid runs %.1f\x00B0 warmer over the case air than in the first days (same fan speed). Dust on the radiator or the front filter?", tl - l);
 }
 
@@ -3271,12 +3297,18 @@ static TlRec *tlCur(void)
 static void weekCrash(void);
 static void tlCrash(void)
 {
+    static ULONGLONG lastAt;                             /* one event seen twice (driver reset + Windows' timeout record): once */
+    ULONGLONG nowT = GetTickCount64();
+    if (lastAt && nowT - lastAt < 180000) return;
+    lastAt = nowT;
     TlRec *r = tlCur();
     weekCrash();
     if (!r) return;
     r->crashes++;
     r->lastCrashDay = hdToday();
     tlSave();
+    g_logDetail = L"Why: the driver reset the GPU (or Windows reported a display driver timeout). With an undervolt, the usual cause is too little voltage at some clock. "
+                  L"One crash can be the game; two with the same tuning point at the tuning.";
     logAdd(LG_WARN, L"GPU tuning %+d mV \x00B7 %+d MHz \x00B7 %+d%%: a driver crash, #%u with it, after %.1f h of play with it",
            r->volt, r->fmax, r->pwr, r->crashes, r->playS / 3600.0f);
     if (r->crashes >= 2 && r->volt < 0)
@@ -3876,7 +3908,7 @@ static void lucide(const float *d, float cx, float cy, float size, ARGB c)
 
 /* the sidebar's icons: AIO, Volts, GPU, Fans & Temps, Game Overlay, Settings (Lucide: droplets, zap, gpu, fan,
  * gamepad-2, settings) */
-static void navIcon(int i, float cx, float cy, ARGB c) { if (i >= 0 && i < 7) lucide(kNavIco[i], cx, cy, 19, c); }
+static void navIcon(int i, float cx, float cy, ARGB c) { if (i >= 0 && i < 8) lucide(kNavIco[i], cx, cy, 19, c); }
 
 static int recOn(void);
 static void paintSidebar(void)
@@ -3914,6 +3946,18 @@ static void paintSidebar(void)
         text(L"Tests", x + 50, ry, w - 58, 36, 13, on, c, 0);
         if (recOn()) text(L"\x25CF", x + w - 34, ry, 16, 36, 11, 1, C_RED, 1);   /* recording */
         zone(H_TAB, x + 8, ry, w - 16, 36, 0, 6);
+        ry += 42;                                        /* Logs (2.9.130) */
+        on = g_tab == 7; hot = g_hot == H_TAB && g_hotSeg == 7;
+        if (on) { fillRR(x + 8, ry, w - 16, 36, 9, T.track); fillRR(x + 8, ry + 9, 3, 18, 1.5f, C_ACCENT()); }
+        else if (hot) fillRR(x + 8, ry, w - 16, 36, 9, T.hover);
+        c = on || hot ? T.text : T.sub;
+        navIcon(7, x + 32, ry + 18, on ? C_ACCENT() : c);
+        text(L"Logs", x + 50, ry, w - 58, 36, 13, on, c, 0);
+        if (g_hotAlert || g_logUnseen) {                 /* something to look at: an amber dot, pulsing with the footer */
+            int ph = (GetTickCount() / 600) & 1;
+            text(L"\x25CF", x + w - 34, ry, 16, 36, 11, 1, g_hotAlert && ph ? alpha(C_AMBER, 0x70) : C_AMBER, 1);
+        }
+        zone(H_TAB, x + 8, ry, w - 16, 36, 0, 7);
     }
     {                                                    /* Settings, at the bottom */
         float ry = g_winH - 18 - 14 - 36;
@@ -4338,6 +4382,154 @@ static void paintTests(void)
     }
 }
 
+/* ---- the Logs page (2.9.130): on the left what Panel watches and how each stands, on the right the log, newest first,
+ * each line with the reasoning under it */
+static int g_logFilt;                                 /* 0 all, 1 warnings and errors */
+static volatile LONG g_wheaN30, g_tdrN30;            /* defined with the hardware-event thread below */
+static int g_ssdNew[4];
+static void healthRow(float x, float y, const wchar_t *name, const wchar_t *state, ARGB dot, int first)
+{
+    if (!first) sep(x, y);
+    fillRR(x + 16, y + 20, 8, 8, 4, dot);
+    text(name, x + 32, y + 6, COLW - 48, 18, 13, 1, T.text, 0);
+    text(state, x + 32, y + 24, COLW - 48, 18, 11.5f, 0, T.sub, 0);
+}
+static void paintLogs(void)
+{
+    float x = LCOL;
+    const ARGB OK = ARGBC(0x10B981), WARN = C_AMBER, NONE = T.faint;
+    sectionTitleSub(L"Health", L"what Panel watches", x, SEC_Y);
+    const float rh = 50;
+    int nrows = 7;
+    group(x, G_Y, nrows * rh);
+    float y = G_Y;
+    wchar_t st[160];
+    /* 1 the GPU tuning in use */
+    {
+        TlRec *r = tlCur();
+        if (r) swprintf(st, 160, L"%+d mV \x00B7 %+d MHz \x00B7 %+d%% \x00B7 %.1f h played \x00B7 %u crash%ls", r->volt, r->fmax, r->pwr,
+                         r->playS / 3600.0f, r->crashes, r->crashes == 1 ? L"" : L"es");
+        else lstrcpyW(st, L"Reading the tuning\x2026");
+        healthRow(x, y, L"GPU tuning stability", st, !r ? NONE : r->crashes >= 2 ? WARN : r->playS < 5 * 3600 ? NONE : OK, 1);
+        y += rh;
+    }
+    /* 2 the hotspot gap */
+    {
+        HdDay c; memset(&c, 0, sizeof c);
+        hdTuning(&c.volt, &c.fmax, &c.pwr, &c.has);
+        const HdDay *last = NULL;
+        for (int i = g_hdN - 1; i >= 0; i--) if (hdSame(&g_hd[i], &c) && g_hd[i].n >= 60) { last = &g_hd[i]; break; }
+        int same = 0;
+        float base = last ? hdBaseFor(last, &same) : NAN, v = last ? hdNorm(last) : NAN;
+        ARGB d = NONE;
+        if (isnan(v)) lstrcpyW(st, L"Collecting: each day after 4 min at 200 W+");
+        else if (isnan(base)) { swprintf(st, 160, L"%.1f\x00B0 at 250 W \x00B7 the reference forms over the first 3 days", v); d = OK; }
+        else { swprintf(st, 160, L"%.1f\x00B0 at 250 W \x00B7 %+.1f\x00B0 against the first days", v, v - base); d = v >= 30 || v - base >= 5 ? WARN : OK; }
+        healthRow(x, y, L"GPU hotspot", st, d, 0);
+        y += rh;
+    }
+    /* 3 cooling */
+    {
+        HdDay c; memset(&c, 0, sizeof c);
+        hdTuning(&c.volt, &c.fmax, &c.pwr, &c.has);
+        const HdDay *last = NULL;
+        for (int i = g_hdN - 1; i >= 0; i--) if (hdSame(&g_hd[i], &c) && g_hd[i].nC >= HD_MIN) { last = &g_hd[i]; break; }
+        float g, l, gr, fr;
+        ARGB d = NONE;
+        if (last && hdCoolRef(last, &g, &l, &gr, &fr)) {
+            float dg = hdCool(last, 0) - g, dl = hdCool(last, 1) - l;
+            swprintf(st, 160, L"GPU %+.1f\x00B0, liquid %+.1f\x00B0 over the case air, against the first days", dg, dl);
+            d = dg >= 4 || dl >= 3 ? WARN : OK;
+        } else lstrcpyW(st, L"Collecting: compared once there are days to compare");
+        healthRow(x, y, L"Cooling and dust", st, d, 0);
+        y += rh;
+    }
+    /* 4 fans */
+    {
+        const FanView *fv = fanView();
+        int stalled = fv->ok && GetTickCount64() - fv->at > 8000;
+        int trips = fanWatchdogTrips();
+        if (!fv->ok) lstrcpyW(st, L"Reading\x2026");
+        else if (stalled) swprintf(st, 160, L"The fan loop is stuck in: %ls", fanLoopStep());
+        else if (trips) swprintf(st, 160, L"Running \x00B7 handed to the BIOS %d time%ls since start", trips, trips == 1 ? L"" : L"s");
+        else lstrcpyW(st, L"Running: every fan answering");
+        healthRow(x, y, L"Fan control", st, !fv->ok ? NONE : stalled || trips ? WARN : OK, 0);
+        y += rh;
+    }
+    /* 5 drives */
+    {
+        const FanView *fv = fanView();
+        int any = 0, news = 0;
+        st[0] = 0;
+        for (int i = 0; i < fv->nssd && i < 4; i++) {
+            if (!fv->ssdHealth[i]) continue;
+            wchar_t p[60];
+            swprintf(p, 60, L"%ls%ls %u slow-downs in its life", any ? L" \x00B7 " : L"", fv->srcName[FSRC_SSD0 + i], fv->ssdTmt1Cnt[i] + fv->ssdTmt2Cnt[i]);
+            lstrcatW(st, p);
+            any = 1;
+            news += g_ssdNew[i];
+        }
+        if (!any) lstrcpyW(st, fv->nssd ? L"Reading the drives' heat counters\x2026" : L"No NVMe drives");
+        else if (news) { wchar_t p[40]; swprintf(p, 40, L" \x00B7 %d new", news); lstrcatW(st, p); }
+        healthRow(x, y, L"Drives (heat slow-downs)", st, !any ? NONE : news ? WARN : OK, 0);
+        y += rh;
+    }
+    /* 6 hardware errors */
+    {
+        LONG w = g_wheaN30, t = g_tdrN30;
+        if (w < 0) lstrcpyW(st, L"Reading the Windows log\x2026");
+        else swprintf(st, 160, L"Last 30 days: %ld hardware error%ls (WHEA) \x00B7 %ld display driver timeout%ls", w, w == 1 ? L"" : L"s", t, t == 1 ? L"" : L"s");
+        healthRow(x, y, L"Hardware errors", st, w < 0 ? NONE : w || t ? WARN : OK, 0);
+        y += rh;
+    }
+    /* 7 sensors */
+    {
+        const FanView *fv = fanView();
+        st[0] = 0;
+        int bad = 0;
+        for (int i = 0; i < FSRC_N; i++) if (fv->srcStuck[i]) { if (bad++) lstrcatW(st, L", "); lstrcatW(st, fv->srcName[i]); }
+        if (bad) lstrcatW(st, L": not moving, not trusted");
+        else lstrcpyW(st, fv->ok ? L"All readings moving and in range" : L"Reading\x2026");
+        healthRow(x, y, L"Sensors", st, !fv->ok ? NONE : bad ? WARN : OK, 0);
+        y += rh;
+    }
+    textWrap(L"Green: fine. Amber: worth a look (the log on the right says why). Grey: still learning this PC.",
+             x + 16, y + 8, COLW - 32, 34, 11, T.faint);
+
+    /* the log, newest first, with its reasoning */
+    x = RCOL;
+    float R = x + COLW - 16;
+    sectionTitleSub(L"Log", L"newest first", x, SEC_Y);
+    static const wchar_t *fl[2] = { L"All", L"Warnings" };
+    seg(H_LOGFILT, R, SEC_Y + 12, 76, fl, 2, g_logFilt, 0x3);
+    float bottom = g_winH - 18 - 60, ly = G_Y;
+    fillRR(x, G_Y, COLW, bottom - G_Y, 12, T.group);
+    ly += 10;
+    int shown = 0;
+    for (int k = g_logCount - 1; k >= 0; k--) {
+        int i = (g_logHead + k) % LOG_N;
+        if (g_logFilt && g_log[i].lvl == LG_INFO) continue;
+        float tw = COLW - 32 - 62;
+        int l1 = (int)(textW(g_log[i].s, 12, 0) / (tw - 8)) + 1, l2 = g_log[i].d[0] ? (int)(textW(g_log[i].d, 11, 0) / (tw - 8)) + 1 : 0;
+        if (l1 > 3) l1 = 3;
+        if (l2 > 4) l2 = 4;
+        float h = l1 * 17 + (l2 ? l2 * 15 + 4 : 0) + 10;
+        if (ly + h > bottom - 8) break;
+        if (shown) line(x + 16, ly - 5, R, ly - 5, 1, T.line);
+        wchar_t tm[12];
+        swprintf(tm, 12, L"%02d:%02d", g_log[i].t.wHour, g_log[i].t.wMinute);
+        ARGB lc = g_log[i].lvl == LG_ERR ? C_RED : g_log[i].lvl == LG_WARN ? C_AMBER : T.faint;
+        text(tm, x + 16, ly, 44, 17, 11, 0, T.faint, 0);
+        fillRR(x + 56, ly + 5, 6, 6, 3, lc);
+        textWrap(g_log[i].s, x + 70, ly, tw, l1 * 17 + 2, 12, g_log[i].lvl == LG_INFO ? T.sub : T.text);
+        if (l2) textWrap(g_log[i].d, x + 70, ly + l1 * 17 + 3, tw, l2 * 15 + 2, 11, T.faint);
+        ly += h + 6;
+        shown++;
+    }
+    if (!shown) text(g_logFilt ? L"No warnings." : L"Nothing logged yet.", x, G_Y, COLW, 60, 12, 0, T.faint, 1);
+    button(H_LOGFULL, R - 140, bottom + 10, 140, 30, L"Open full log");
+}
+
 static int recOn(void) { return g_rec.on; }
 static void paintAll(void)
 {
@@ -4355,6 +4547,8 @@ static void paintAll(void)
         paintSettings();
     } else if (g_tab == 6) {
         paintTests();
+    } else if (g_tab == 7) {
+        paintLogs();
     } else if (g_tab == 4) {
         paintOverlay();
     } else {
@@ -4537,10 +4731,215 @@ static int healAllowed(void)
     return 1;
 }
 
+/* ---- hardware events (2.9.130): Windows' own records of hardware errors (WHEA-Logger: CPU, memory, PCIe) and of display
+ * driver timeouts (Display 4101). A thread reads the System event log once a minute (wevtapi, loaded on demand) for
+ * records newer than the last one seen; the first time, the last 30 days are counted once. */
+#include <winevt.h>
+typedef struct { int kind, id; wchar_t when[24]; } EvtNote;   /* kind 0: WHEA, 1: display driver timeout, 2: the 30-day count (id) */
+static volatile LONG g_wheaN30 = -1;                 /* WHEA records in the last 30 days (-1: not read) */
+static volatile LONG g_tdrN30 = -1;
+static int evtTag(const wchar_t *xml, const wchar_t *tag, wchar_t *out, int n)
+{
+    wchar_t open[40];
+    swprintf(open, 40, L"<%ls", tag);
+    const wchar_t *p = wcsstr(xml, open);
+    if (!p) return 0;
+    p = wcschr(p, L'>');
+    if (!p) return 0;
+    p++;
+    int i = 0;
+    while (*p && *p != L'<' && i < n - 1) out[i++] = *p++;
+    out[i] = 0;
+    return 1;
+}
+static DWORD WINAPI evtThread(LPVOID unused)
+{
+    (void)unused;
+    HMODULE m = LoadLibraryW(L"wevtapi.dll");
+    if (!m) return 0;
+    EVT_HANDLE (WINAPI *q)(EVT_HANDLE, LPCWSTR, LPCWSTR, DWORD) = (void *)GetProcAddress(m, "EvtQuery");
+    BOOL (WINAPI *nx)(EVT_HANDLE, DWORD, EVT_HANDLE *, DWORD, DWORD, PDWORD) = (void *)GetProcAddress(m, "EvtNext");
+    BOOL (WINAPI *rd)(EVT_HANDLE, EVT_HANDLE, DWORD, DWORD, PVOID, PDWORD, PDWORD) = (void *)GetProcAddress(m, "EvtRender");
+    BOOL (WINAPI *cl)(EVT_HANDLE) = (void *)GetProcAddress(m, "EvtClose");
+    if (!q || !nx || !rd || !cl) return 0;
+    static const wchar_t *kSel = L"(Provider[@Name='Microsoft-Windows-WHEA-Logger'] or (Provider[@Name='Display'] and EventID=4101))";
+    Sleep(20000);                                        /* not during start-up */
+    ULONGLONG last = 0;
+    {
+        HKEY k; DWORD type, sz = sizeof last;
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, KEY_QUERY_VALUE, &k) == ERROR_SUCCESS) {
+            if (RegQueryValueExW(k, L"EvtLastRec", NULL, &type, (BYTE *)&last, &sz) != ERROR_SUCCESS || type != REG_QWORD) last = 0;
+            RegCloseKey(k);
+        }
+    }
+    static wchar_t xml[16384];
+    for (;;) {
+        /* the last 30 days, counted again every hour (for the Logs page) */
+        static ULONGLONG countAt;
+        if (!countAt || GetTickCount64() - countAt > 3600000) {
+            countAt = GetTickCount64();
+            wchar_t qq[400];
+            LONG nw = 0, nt = 0;
+            swprintf(qq, 400, L"*[System[%ls and TimeCreated[timediff(@SystemTime) <= 2592000000]]]", kSel);
+            EVT_HANDLE r = q(NULL, L"System", qq, EvtQueryChannelPath);
+            if (r) {
+                EVT_HANDLE ev[16]; DWORD got = 0;
+                while (nx(r, 16, ev, 2000, 0, &got) && got) {
+                    for (DWORD i = 0; i < got; i++) {
+                        DWORD used = 0, props = 0;
+                        if (rd(NULL, ev[i], EvtRenderEventXml, sizeof xml, xml, &used, &props)) {
+                            wchar_t id[16] = L"";
+                            evtTag(xml, L"EventID", id, 16);
+                            if (_wtoi(id) == 4101) nt++; else nw++;
+                        }
+                        cl(ev[i]);
+                    }
+                }
+                cl(r);
+                InterlockedExchange(&g_wheaN30, nw);
+                InterlockedExchange(&g_tdrN30, nt);
+            }
+        }
+        /* new records since the last one seen */
+        wchar_t qq[400];
+        if (last) swprintf(qq, 400, L"*[System[%ls and EventRecordID > %llu]]", kSel, (unsigned long long)last);
+        else swprintf(qq, 400, L"*[System[%ls]]", kSel);
+        EVT_HANDLE r = q(NULL, L"System", qq, EvtQueryChannelPath);
+        ULONGLONG maxRec = last;
+        int first = last == 0;
+        if (r) {
+            EVT_HANDLE ev[16]; DWORD got = 0;
+            while (nx(r, 16, ev, 2000, 0, &got) && got) {
+                for (DWORD i = 0; i < got; i++) {
+                    DWORD used = 0, props = 0;
+                    if (rd(NULL, ev[i], EvtRenderEventXml, sizeof xml, xml, &used, &props)) {
+                        wchar_t id[16] = L"", rec[32] = L"", tm[40] = L"";
+                        evtTag(xml, L"EventID", id, 16);
+                        evtTag(xml, L"EventRecordID", rec, 32);
+                        const wchar_t *tp = wcsstr(xml, L"SystemTime='");
+                        if (!tp) tp = wcsstr(xml, L"SystemTime=\"");
+                        if (tp) { lstrcpynW(tm, tp + 12, 20); }
+                        ULONGLONG rn = _wcstoui64(rec, NULL, 10);
+                        if (rn > maxRec) maxRec = rn;
+                        if (!first && rn > last) {           /* the first run only learns where the log is */
+                            EvtNote *e = (EvtNote *)malloc(sizeof *e);
+                            if (e) {
+                                e->id = _wtoi(id);
+                                e->kind = e->id == 4101 ? 1 : 0;
+                                lstrcpynW(e->when, tm, 24);
+                                if (!PostMessageW(g_hwnd, WM_X_EVT, 0, (LPARAM)e)) free(e);
+                            }
+                        }
+                    }
+                    cl(ev[i]);
+                }
+            }
+            cl(r);
+        }
+        if (maxRec != last) {
+            last = maxRec;
+            HKEY k;
+            if (RegCreateKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) == ERROR_SUCCESS) {
+                RegSetValueExW(k, L"EvtLastRec", 0, REG_QWORD, (const BYTE *)&last, sizeof last);
+                RegCloseKey(k);
+            }
+        }
+        Sleep(60000);
+    }
+}
+static void tlCrash(void);
+static void evtNote(EvtNote *e)                       /* on the UI thread */
+{
+    if (e->kind == 1) {
+        logWhy(LG_WARN, L"Why: Windows restarts the display driver when the GPU stops answering for ~2 s (a TDR). With an undervolt this is the classic sign "
+                        L"of too little voltage; it can also be the game or the driver. It counts as a crash for the tuning in use.",
+               L"Windows: the display driver stopped responding and was recovered (event 4101, %ls UTC)", e->when);
+        tlCrash();
+    } else {
+        const wchar_t *what = e->id == 17 ? L"a corrected PCIe error" : e->id == 18 ? L"a fatal CPU / machine check error" :
+                              e->id == 19 ? L"a corrected CPU / memory error" : e->id == 20 ? L"a fatal hardware error" :
+                              e->id == 47 ? L"a corrected memory error" : L"a hardware error";
+        const wchar_t *why = e->id == 17 ? L"Why: the PCIe link (GPU or an NVMe drive) had to repeat data. Once is harmless; many point at a riser, a PCIe setting (Gen 5 / 4) or a seated card."
+                           : e->id == 19 || e->id == 47 ? L"Why: the CPU or the memory corrected a wrong bit. Repeated ones are the early sign of an unstable memory profile (EXPO), "
+                                                          L"Curve Optimizer or memory controller voltage, before any crash. Worth noting what changed in the BIOS."
+                           : L"Why: Windows' hardware error architecture (WHEA) logged it. A fatal one usually ends in a restart; note what ran and what changed lately.";
+        g_logDetail = why;
+        logAdd(e->id == 18 || e->id == 20 ? LG_ERR : LG_WARN, L"Hardware: Windows logged %ls (WHEA-Logger event %d, %ls UTC)", what, e->id, e->when);
+        g_hotAlert = 1;
+        regSet(L"HotAlertOn", 1);
+        InterlockedIncrement(&g_wheaN30);
+    }
+}
+
+/* ---- SSD heat (2.9.130): each NVMe drive counts by itself how often and how long it slowed down from heat. Panel keeps
+ * the counts it last saw per drive; new ones while you use the PC are reported with the temperature then. */
+typedef struct { unsigned t1c, t2c, t1s, t2s, wm, cm; } SsdSeen;
+static int g_ssdNew[4];                              /* throttle events seen since Panel started, per drive */
+static void ssdWatch(void)
+{
+    const FanView *fv = fanView();
+    if (!fv->ok) return;
+    for (int i = 0; i < fv->nssd && i < 4; i++) {
+        if (!fv->ssdHealth[i]) continue;
+        wchar_t key[80];
+        swprintf(key, 80, L"Ssd_%ls", fv->srcSub[FSRC_SSD0 + i]);
+        SsdSeen now = { fv->ssdTmt1Cnt[i], fv->ssdTmt2Cnt[i], fv->ssdTmt1S[i], fv->ssdTmt2S[i], fv->ssdWarnMin[i], fv->ssdCritMin[i] }, was;
+        HKEY k; DWORD type, sz = sizeof was; int have = 0;
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, KEY_QUERY_VALUE, &k) == ERROR_SUCCESS) {
+            have = RegQueryValueExW(k, key, NULL, &type, (BYTE *)&was, &sz) == ERROR_SUCCESS && type == REG_BINARY && sz == sizeof was;
+            RegCloseKey(k);
+        }
+        if (have && !memcmp(&was, &now, sizeof now)) continue;
+        const wchar_t *nm = fv->srcName[FSRC_SSD0 + i];
+        float t = fv->srcShow[FSRC_SSD0 + i] ? fv->srcHold[FSRC_SSD0 + i] : NAN;
+        if (!have) {
+            if (now.t1c || now.t2c || now.wm || now.cm)
+                logWhy(LG_INFO, L"Why: these are the drive's own counters since it was made, read once now so that from here on only new slow-downs are reported.",
+                       L"%ls %ls: in its life it slowed itself down from heat %u + %u times (%u s light, %u s heavy); %u min above its warning temperature",
+                       nm, fv->srcSub[FSRC_SSD0 + i], now.t1c, now.t2c, now.t1s, now.t2s, now.wm);
+        } else if (now.t1c > was.t1c || now.t2c > was.t2c || now.wm > was.wm || now.cm > was.cm) {
+            unsigned d1 = now.t1c - was.t1c, d2 = now.t2c - was.t2c, ds = (now.t1s - was.t1s) + (now.t2s - was.t2s);
+            wchar_t ts[16];
+            if (!isnan(t)) swprintf(ts, 16, L"%.0f\x00B0", t); else lstrcpyW(ts, L"?");
+            g_ssdNew[i] += (int)(d1 + d2);
+            logWhy(d2 || now.cm > was.cm ? LG_WARN : LG_WARN,
+                   L"Why: an NVMe drive slows its own reads and writes when it gets too hot, to protect itself. In a mini-ITX case the drive on the back of the board "
+                   L"gets almost no air. Short light slow-downs during big copies or game installs are normal; heavy ones or many while playing are worth a heatsink or a thermal pad to the case.",
+                   L"%ls %ls slowed itself down from heat: %u light + %u heavy, %u s in all (now %ls)", nm, fv->srcSub[FSRC_SSD0 + i], d1, d2, ds, ts);
+            if (d2 || d1 >= 3) { g_hotAlert = 1; regSet(L"HotAlertOn", 1); }
+        }
+        if (RegCreateKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) == ERROR_SUCCESS) {
+            RegSetValueExW(k, key, 0, REG_BINARY, (const BYTE *)&now, sizeof now);
+            RegCloseKey(k);
+        }
+    }
+}
+
+/* ---- stuck sensors (2.9.130): the fan loop stops believing a reading that has not moved while everything around it did */
+static void sensorWatch(void)
+{
+    const FanView *fv = fanView();
+    static int was[FSRC_N];
+    if (!fv->ok) return;
+    for (int i = 0; i < FSRC_N; i++) {
+        if (fv->srcStuck[i] == was[i]) continue;
+        was[i] = fv->srcStuck[i];
+        const wchar_t *nm = fv->srcName[i][0] ? fv->srcName[i] : L"A sensor";
+        if (fv->srcStuck[i]) {
+            logWhy(LG_WARN, L"Why: a real temperature always moves a little, and the readings around it moved. A frozen value can be a sensor or driver that stopped updating; "
+                            L"trusting it could leave the fans slow while things heat up, so the curves that follow it run at full speed until it moves again.",
+                   L"%ls: its reading has not changed for a long time: not trusted (the fans following it run safe)", nm);
+            g_hotAlert = 1; regSet(L"HotAlertOn", 1);
+        } else logAdd(LG_INFO, L"%ls: its reading moves again: trusted again", nm);
+    }
+}
+
 /* once a second, shown or not: changes of state become log lines */
 static void statusTick(void)
 {
     hdTick();
+    { static int n; if (++n % 10 == 0) ssdWatch(); }
+    sensorWatch();
     static int lastHub = -1, lastCtl[FAN_NT] = { -1, -1 }, lastGt = -1, lastTcBad = -1, lastRt = -1, lastNcf = -1, lastSt = -1, lastLoop = 0;
     static wchar_t lastMsg[80];
     const FanView *fv = fanView();
@@ -5972,6 +6371,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         if (g_tab == 1 && IsWindowVisible(hwnd)) redraw();
         return 0;
+    case WM_X_EVT:
+        if (lp) { evtNote((EvtNote *)lp); free((void *)lp); }
+        return 0;
     case WM_X_UPD: {
         if (wp == 1) {                                   /* the version list arrived: the menu at "Versions" */
             if (!g_verListBusy) { redraw(); return 0; }  /* Settings: the list is on the page */
@@ -6174,6 +6576,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case H_TAB:
             if (val == 5 && g_tab != 5) updLoadList();      /* Settings lists the last releases */
             if (val >= 0 && val < 5) val = kTabOrder[val];
+            if (val == 7) { if (g_hotAlert) { g_hotAlert = 0; regSet(L"HotAlertOn", 0); } g_logUnseen = 0; }
             if (val >= 0 && val != g_tab) {
                 cvStop();
                 if (g_edit) closeNameEdit(1); if (g_rpmEdit) closeRpmEdit(1);
@@ -6259,10 +6662,14 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case H_GTAPPLY: gtEditSync(); gtSetProfile(&g_gtEdit); gtApplyNow(); break;
         case H_GTAUTO: if (val >= 0 && val < GK_N) { gtEditSync(); g_gtEdit.cur.mask &= ~(1u << val); gtSetProfile(&g_gtEdit); redraw(); } break;
         case H_RTSSSTART: osdStartRtss(); break;
-        case H_LOGS:
-            if (g_hotAlert) { g_hotAlert = 0; regSet(L"HotAlertOn", 0); redraw(); }
-            logShow();
+        case H_LOGS:                                     /* the Logs page (2.9.130); the old window stays for the full text */
+            if (g_hotAlert) { g_hotAlert = 0; regSet(L"HotAlertOn", 0); }
+            g_logUnseen = 0;
+            if (g_tab != 7) { cvStop(); if (g_edit) closeNameEdit(1); if (g_rpmEdit) closeRpmEdit(1); g_tab = 7; g_hot = H_NONE; }
+            redraw();
             break;
+        case H_LOGFULL: logShow(); break;
+        case H_LOGFILT: if (val == 0 || val == 1) { g_logFilt = val; redraw(); } break;
         case H_UPDCHECK: g_updNow = 1; updCheckNow(); redraw(); break;   /* found: install at once (asked for by this click) */
         case H_UPDLOCK: {
             int on = !updLocked();
@@ -6864,6 +7271,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
     testLoad();
     tcStart(g_hwnd, WM_X_TUNE);
     g_prevFilter = SetUnhandledExceptionFilter(fanCrash);   /* after lkStart: chains to its filter */
+    CloseHandle(CreateThread(NULL, 0, evtThread, NULL, 0, NULL));   /* hardware events from the Windows log (2.9.130) */
     SetConsoleCtrlHandler(fanCtrl, TRUE);
     fanSetCfg(&g_fcfg);
     fanStart(g_hwnd, WM_X_FANS, startDelay);           /* started with Windows: wait the start delay first */
