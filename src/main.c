@@ -223,6 +223,13 @@ static GpPath *rrPath(float x, float y, float w, float h, float r)
     return p;
 }
 
+static void fillRect(float x, float y, float w, float h, ARGB c)
+{
+    GpSolidFill *b = NULL;
+    GdipCreateSolidFill(c, &b);
+    GdipFillRectangle(G, (GpBrush *)b, x * S, y * S, w * S, h * S);
+    GdipDeleteBrush((GpBrush *)b);
+}
 static void fillRR(float x, float y, float w, float h, float r, ARGB c)
 {
     if (T.ink && c == T.group && r >= 10 && h >= 40) {  /* Ink: a square card, lighter at the top, a fine border, corner marks */
@@ -2496,9 +2503,27 @@ static void fanRow(float x, float y, float w, const wchar_t *name, const wchar_t
         }
         g_gaugeF = shown[k];
     }
-    gauge(x + 46, cy, 27, 4, pct, dim ? T.faint : C_ACCENT());
     if (pct >= 0) wsprintfW(pv, L"%d%%", pct); else lstrcpyW(pv, L"\x2013");
-    text(pv, x + 16, cy - 12, 60, 24, pct >= 100 ? 13 : 14.5f, 2, dim ? T.faint : T.text, 1);
+    if (T.ink) {                                         /* 2.9.135 Ink: the % large in mono over a 10-segment bar */
+        float pf = g_gaugeF >= 0 ? g_gaugeF : (float)(pct > 0 ? pct : 0);
+        g_gaugeF = -1;
+        if (pf > 100) pf = 100;
+        if (pf < 0) pf = 0;
+        ARGB on = dim ? T.faint : ARGBC(pct >= 90 ? 0xEF4444 : pct >= 70 ? 0xF59E0B : ACCENT_INK);
+        text(pv, x + 14, cy - 24, 72, 26, 20, 1, dim ? T.faint : T.text, 0);
+        float bx = x + 15, by = cy + 7, sw = 5.4f, gap = 1.35f, bh = 10;
+        for (int i = 0; i < 10; i++) {
+            float sx = bx + i * (sw + gap), lit = pf / 10.0f - i;    /* how much of this segment is lit, 0..1 */
+            if (lit >= 1) fillRect(sx, by, sw, bh, on);
+            else {
+                fillRect(sx, by, sw, bh, T.hover);
+                if (lit > 0.02f) fillRect(sx, by, sw * lit, bh, on);   /* the segment it is filling, smoothly */
+            }
+        }
+    } else {
+        gauge(x + 46, cy, 27, 4, pct, dim ? T.faint : C_ACCENT());
+        text(pv, x + 16, cy - 12, 60, 24, pct >= 100 ? 13 : 14.5f, 2, dim ? T.faint : T.text, 1);
+    }
 
     float nx = x + 92, ty = y + 15, sy = y + FROW_H - 22;
     /* the RPM, at the right end of the slider's line (click it to type a target) */
