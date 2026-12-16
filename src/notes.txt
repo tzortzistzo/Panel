@@ -512,3 +512,7 @@ v2.9.130
 
 v2.9.131
 - Text: one type scale for the whole app (captions 12, body 13.5, headings 15, titles 20), so the same kind of text is the same size everywhere; Segoe UI, the Windows UI font, which ClearType keeps sharp at every size. The Sensors list is back to its earlier style.
+
+v2.9.132
+- New theme, Ocean (Settings > Theme: Ocean / Dark / Light), after the look of the "Corbel" dashboard: a deep blue-black page with soft blue, green and coral light behind, rounder cards with a faint light rim, pill buttons, a sky-blue accent, mint / honey / coral for good / warning / bad, and a mint dot for the selected page. Dark and Light stay as they were.
+- Header: after the GPU temperature, the GPU hotspot and the gap between them (amber from 30), set apart by a thin line.

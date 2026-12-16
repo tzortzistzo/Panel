@@ -37,9 +37,10 @@
 #define ARGBC(rgb) ((ARGB)(0xFF000000u | (rgb)))
 
 typedef struct {
-    int dark;
+    int dark;                     /* 1 for Dark and Ocean */
     ARGB bg, group, line, text, sub, faint, track, sel, selText, hover, segLine, tile, knob;
     COLORREF bgRGB, groupRGB, textRGB, capRGB, borderRGB, trackRGB;
+    int ocean;                    /* 2.9.132: the Ocean look (soft colour light behind, round glass cards, pill buttons) */
 } Theme;
 
 /* light: a warm cream (darker than before, for an OLED), no pure white anywhere. Cards sit a shade warmer/darker than the page.
@@ -58,17 +59,27 @@ static const Theme DARK = { 1,
     RGB(0x14, 0x14, 0x16), RGB(0x22, 0x22, 0x25), RGB(0xF2, 0xF2, 0xF4), RGB(0x98, 0x98, 0x9F), RGB(0x33, 0x33, 0x37),
     RGB(0x33, 0x33, 0x37) };
 
+/* Ocean (2.9.132, after the "Corbel" dashboard's dark ocean palette): a deep blue-black page with soft blue / green /
+ * coral light behind, glass-like cards with a faint rim and round corners, pill buttons, a light sky-blue accent,
+ * mint / honey / coral for good / warning / bad */
+static const Theme OCEAN = { 1,
+    ARGBC(0x0C1216), ARGBC(0x162027), ARGBC(0x25313A), ARGBC(0xE8EEF1), ARGBC(0xA7B3BB), ARGBC(0x7C8A94),
+    ARGBC(0x202C35), ARGBC(0xE8EEF1), ARGBC(0x0F171C), ARGBC(0x2A3843), ARGBC(0x2E3B45), ARGBC(0x1A242B), ARGBC(0xE8EEF1),
+    RGB(0x0C, 0x12, 0x16), RGB(0x16, 0x20, 0x27), RGB(0xE8, 0xEE, 0xF1), RGB(0xA7, 0xB3, 0xBB), RGB(0x25, 0x31, 0x3A),
+    RGB(0x20, 0x2C, 0x35), 1 };
+
 static Theme T;
 static int TrackMenuOD(HMENU m, UINT f, int x, int y, int r, HWND h, const RECT *rc);
 #define KNOB_C() (T.dark ? ARGBC(0xFFFFFF) : T.knob)   /* switch and slider knobs: cream, not white, in the light theme */
-#define C_AMBER ARGBC(0xFF9F0A)
-#define C_RED   ARGBC(0xFF3B30)
+#define C_AMBER (T.ocean ? ARGBC(0xE8BD62) : ARGBC(0xFF9F0A))
+#define C_RED   (T.ocean ? ARGBC(0xF2937C) : ARGBC(0xFF3B30))
 #define ACCENT_LIGHT 0x2563EB      /* a deeper blue on cream */
 #define ACCENT_DARK  0x3B82F6      /* a brighter blue on dark (the 2.9.64 look, back in 2.9.69) */
 #define NEON_2       0x8E8E8A      /* the other end of the dark theme's rims: a mid grey */
 #define GROUP_SOLID() (T.group)   /* where the card colour must cover what is under it */
-static ARGB  C_ACCENT(void) { return ARGBC(T.dark ? ACCENT_DARK : ACCENT_LIGHT); }
-static unsigned accentRgb(void) { return T.dark ? ACCENT_DARK : ACCENT_LIGHT; }
+#define ACCENT_OCEAN 0x79B6E3      /* sky blue on the ocean page */
+static ARGB  C_ACCENT(void) { return ARGBC(T.ocean ? ACCENT_OCEAN : T.dark ? ACCENT_DARK : ACCENT_LIGHT); }
+static unsigned accentRgb(void) { return T.ocean ? ACCENT_OCEAN : T.dark ? ACCENT_DARK : ACCENT_LIGHT; }
 
 /* ------------------------------------------------------------------ layout (DIP) */
 #define SIDE_W  176                 /* the navigation on the left (2.9.59) */
@@ -213,10 +224,18 @@ static GpPath *rrPath(float x, float y, float w, float h, float r)
 
 static void fillRR(float x, float y, float w, float h, float r, ARGB c)
 {
+    int card = T.ocean && c == T.group && r >= 10 && h >= 40;   /* Ocean: the cards rounder, with a faint light rim */
+    if (card) r = h >= 90 ? 20 : 16;
     GpPath *p = rrPath(x, y, w, h, r);
     GpSolidFill *b = brush(c);
     GdipFillPath(G, (GpBrush *)b, p);
     GdipDeleteBrush((GpBrush *)b);
+    if (card) {
+        GpPen *pen = NULL;
+        GdipCreatePen1(0x14FFFFFF, 1.0f * S, UnitPixel, &pen);
+        GdipDrawPath(G, pen, p);
+        GdipDeletePen(pen);
+    }
     GdipDeletePath(p);
 }
 
@@ -1061,7 +1080,7 @@ static void toggle(int id, float right, float cy, int on)
 
 static void button(int id, float x, float y, float w, float h, const wchar_t *label)
 {
-    fillRR(x, y, w, h, 8, g_hot == id ? T.hover : T.track);
+    fillRR(x, y, w, h, T.ocean ? h / 2 : 8, g_hot == id ? T.hover : T.track);
     text(label, x, y, w, h, 12.5f, 0, T.text, 1);
     zone(id, x, y, w, h, 0, 0);
 }
@@ -1312,22 +1331,34 @@ static void paintHeader(void)
     case LK_ERROR: lstrcpyW(sub, L"The hub didn't answer \x00B7 retrying"); break;
     default: lstrcpyW(sub, L"Connecting\x2026"); break;
     }
-    text(sub, after, HY + 46, 440, 20, 12.5f, 0, T.sub, 0);
+    text(sub, after, HY + 46, 370, 20, 12.5f, 0, T.sub, 0);
 
-    /* CPU · Liquid · GPU, right-aligned columns 76 apart, 21 px (room for the five tabs) */
+    /* CPU · Liquid · GPU | GPU hotspot · Δ (2.9.132), right-aligned columns 72 apart; a thin line before the hotspot pair */
     float r = WIN_W - RMARG - 20;
     {
         const FanView *fv = fanView();
         float g = fv->ok && fv->srcShow[FSRC_GEDGE] ? fv->srcHold[FSRC_GEDGE] : NAN;   /* the Radeon's edge temperature */
+        float h = fv->ok && fv->srcShow[FSRC_GHOT] ? fv->srcHold[FSRC_GHOT] : NAN;
+        float d = !isnan(g) && !isnan(h) ? h - g : NAN;
+        if (!isnan(d)) swprintf(v, 24, L"%.1f\x00B0", d); else lstrcpyW(v, L"\x2013");
+        text(v, r - 110, HY + 30, 110, 34, 21, 1, isnan(d) ? T.faint : d >= 30 ? C_AMBER : T.text, 2);
+        text(L"\x0394 hotspot", r - 110, HY + 12, 110, 18, 11.5f, 0, T.sub, 2);
+        r -= 72;
+        fmtTemp(h, v);
+        text(v, r - 110, HY + 30, 110, 34, 21, 1, isnan(h) ? T.faint : T.text, 2);
+        text(L"Hotspot", r - 110, HY + 12, 110, 18, 11.5f, 0, T.sub, 2);
+        r -= 62;
+        line(r + 2, HY + 18, r + 2, HY + 58, 1, T.line);   /* the GPU's own pair, apart from the rest */
+        r -= 10;
         fmtTemp(g, v);
         text(v, r - 110, HY + 30, 110, 34, 21, 1, isnan(g) ? T.faint : T.text, 2);
         text(L"GPU", r - 110, HY + 12, 110, 18, 11.5f, 0, T.sub, 2);
     }
-    r -= 76;
+    r -= 72;
     fmtTemp(g_st.liquid, v);
     text(v, r - 110, HY + 30, 110, 34, 21, 1, T.text, 2);
     text(L"Liquid", r - 110, HY + 12, 110, 18, 11.5f, 0, T.sub, 2);
-    r -= 76;
+    r -= 72;
     fmtTemp(g_st.cpu, v);
     text(v, r - 110, HY + 30, 110, 34, 21, 1, isnan(g_st.cpu) ? T.faint : T.text, 2);
     text(isnan(g_st.cpu) ? L"CPU  \x24D8" : L"CPU", r - 110, HY + 12, 110, 18, 11.5f, 0, T.sub, 2);
@@ -3822,8 +3853,8 @@ static void paintSettings(void)
     toggle(H_FMASTER, R, y + ROW / 2.0f, g_fcfg.master);
     y += ROW; sep(x, y);
     rowLabel(x, y, ROW, L"Theme", NULL, 120);
-    static const wchar_t *th[2] = { L"Dark", L"Light" };
-    seg(H_THEMESEG, R, y + ROW / 2.0f, 72, th, 2, T.dark ? 0 : 1, 3);
+    static const wchar_t *th[3] = { L"Ocean", L"Dark", L"Light" };
+    seg(H_THEMESEG, R, y + ROW / 2.0f, 72, th, 3, T.ocean ? 0 : T.dark ? 1 : 2, 7);
 
     /* updates */
     x = RCOL; R = x + COLW - 16;
@@ -3915,6 +3946,12 @@ static void lucide(const float *d, float cx, float cy, float size, ARGB c)
 
 /* the sidebar's icons: AIO, Volts, GPU, Fans & Temps, Game Overlay, Settings (Lucide: droplets, zap, gpu, fan,
  * gamepad-2, settings) */
+/* the selected page in the navigation: the accent bar, or in Ocean a mint dot at the end of the pill */
+static void navMark(float x, float ry, float w)
+{
+    if (T.ocean) fillRR(x + w - 26, ry + 15.5f, 5, 5, 2.5f, ARGBC(0x6FD3B0));
+    else fillRR(x + 8, ry + 9, 3, 18, 1.5f, C_ACCENT());
+}
 static void navIcon(int i, float cx, float cy, ARGB c) { if (i >= 0 && i < 8) lucide(kNavIco[i], cx, cy, 19, c); }
 
 static int recOn(void);
@@ -3933,9 +3970,9 @@ static void paintSidebar(void)
         int on = g_tab < 5 && kTabOrder[g_tab] == i, hot = g_hot == H_TAB && g_hotSeg == i;
         float ry = iy + i * 42;
         if (on) {
-            fillRR(x + 8, ry, w - 16, 36, 9, T.track);
-            fillRR(x + 8, ry + 9, 3, 18, 1.5f, C_ACCENT());
-        } else if (hot) fillRR(x + 8, ry, w - 16, 36, 9, T.hover);
+            fillRR(x + 8, ry, w - 16, 36, T.ocean ? 18 : 9, T.track);
+            navMark(x, ry, w);
+        } else if (hot) fillRR(x + 8, ry, w - 16, 36, T.ocean ? 18 : 9, T.hover);
         ARGB c = on ? T.text : hot ? T.text : T.sub;
         navIcon(i, x + 32, ry + 18, on ? C_ACCENT() : c);
         text(names[i], x + 50, ry, w - 58, 36, 13, on, c, 0);
@@ -3946,8 +3983,8 @@ static void paintSidebar(void)
         int on = g_tab == 6, hot = g_hot == H_TAB && g_hotSeg == 6;
         text(L"TOOLS", x + 16, ry - 18, w - 32, 16, 10, 1, T.faint, 0);
         ry += 6;
-        if (on) { fillRR(x + 8, ry, w - 16, 36, 9, T.track); fillRR(x + 8, ry + 9, 3, 18, 1.5f, C_ACCENT()); }
-        else if (hot) fillRR(x + 8, ry, w - 16, 36, 9, T.hover);
+        if (on) { fillRR(x + 8, ry, w - 16, 36, T.ocean ? 18 : 9, T.track); navMark(x, ry, w); }
+        else if (hot) fillRR(x + 8, ry, w - 16, 36, T.ocean ? 18 : 9, T.hover);
         ARGB c = on || hot ? T.text : T.sub;
         navIcon(6, x + 32, ry + 18, on ? C_ACCENT() : c);
         text(L"Tests", x + 50, ry, w - 58, 36, 13, on, c, 0);
@@ -3955,8 +3992,8 @@ static void paintSidebar(void)
         zone(H_TAB, x + 8, ry, w - 16, 36, 0, 6);
         ry += 42;                                        /* Logs (2.9.130) */
         on = g_tab == 7; hot = g_hot == H_TAB && g_hotSeg == 7;
-        if (on) { fillRR(x + 8, ry, w - 16, 36, 9, T.track); fillRR(x + 8, ry + 9, 3, 18, 1.5f, C_ACCENT()); }
-        else if (hot) fillRR(x + 8, ry, w - 16, 36, 9, T.hover);
+        if (on) { fillRR(x + 8, ry, w - 16, 36, T.ocean ? 18 : 9, T.track); navMark(x, ry, w); }
+        else if (hot) fillRR(x + 8, ry, w - 16, 36, T.ocean ? 18 : 9, T.hover);
         c = on || hot ? T.text : T.sub;
         navIcon(7, x + 32, ry + 18, on ? C_ACCENT() : c);
         text(L"Logs", x + 50, ry, w - 58, 36, 13, on, c, 0);
@@ -3970,8 +4007,8 @@ static void paintSidebar(void)
         float ry = g_winH - 18 - 14 - 36;
         int on = g_tab == 5, hot = g_hot == H_TAB && g_hotSeg == 5;
         line(x + 16, ry - 12, x + w - 16, ry - 12, 1, T.line);
-        if (on) { fillRR(x + 8, ry, w - 16, 36, 9, T.track); fillRR(x + 8, ry + 9, 3, 18, 1.5f, C_ACCENT()); }
-        else if (hot) fillRR(x + 8, ry, w - 16, 36, 9, T.hover);
+        if (on) { fillRR(x + 8, ry, w - 16, 36, T.ocean ? 18 : 9, T.track); navMark(x, ry, w); }
+        else if (hot) fillRR(x + 8, ry, w - 16, 36, T.ocean ? 18 : 9, T.hover);
         ARGB c = on || hot ? T.text : T.sub;
         navIcon(5, x + 32, ry + 18, on ? C_ACCENT() : c);
         text(L"Settings", x + 50, ry, w - 58, 36, 13, on, c, 0);
@@ -3982,7 +4019,7 @@ static void paintSidebar(void)
 static int pumpRpm(void);
 static int pctNow(int t);
 #ifndef C_GREEN
-#define C_GREEN ARGBC(0x10B981)
+#define C_GREEN (T.ocean ? ARGBC(0x6FD3B0) : ARGBC(0x10B981))
 #endif
 /* ------------------------------------------------------------------ Tests (2.9.98; three slots since 2.9.106)
  * Three recordings to compare, for any change worth judging (an undervolt, a fan curve, the fans' direction): Start, then
@@ -5058,10 +5095,10 @@ static void setupG(HDC dc)
 /* the dark page's soft colour light: three large blurred spots (a path gradient from the colour to clear) */
 static void paintMesh(int w, int h)
 {
-    static const struct { float cx, cy, r; ARGB c; } spot[3] = {
-        { 0.10f, 0.05f, 0.60f, 0x0FFFFFFF },              /* a faint white light, top left */
-        { 0.95f, 0.40f, 0.55f, 0x09FFFFFF },              /* and right */
-        { 0.40f, 1.08f, 0.55f, 0x07FFFFFF },              /* and bottom */
+    static const struct { float cx, cy, r; ARGB c; } spot[3] = {   /* Ocean: blue top left, green right, coral bottom */
+        { 0.18f, 0.02f, 0.55f, 0x40468CC8 },
+        { 0.98f, 0.45f, 0.50f, 0x302EA080 },
+        { 0.45f, 1.10f, 0.55f, 0x1EE6785F },
     };
     for (int i = 0; i < 3; i++) {
         float r = spot[i].r * w, cx = spot[i].cx * w, cy = spot[i].cy * h;
@@ -5089,6 +5126,7 @@ static void paint(HDC hdc, int pulseOnly)
     if (!pulseOnly || !g_cacheOk) {
         setupG(g_cacheDC);
         GdipGraphicsClear(G, T.bg);
+        if (T.ocean) paintMesh(rc.right, rc.bottom);
         g_nz = 0;
         paintAll();
         GdipDeleteGraphics(G);
@@ -5287,9 +5325,9 @@ static void darkMenus(HWND hwnd, int dark)
     if (flush) flush();
 }
 
-static void applyTheme(int dark)
+static void applyTheme(int dark)                   /* 0 light, 1 dark, 2 ocean */
 {
-    T = dark ? DARK : LIGHT;
+    T = dark == 2 ? OCEAN : dark ? DARK : LIGHT;
     darkMenus(g_hwnd, dark);
     if (g_editBrush) DeleteObject(g_editBrush);
     if (g_cellBrush) DeleteObject(g_cellBrush);
@@ -6579,7 +6617,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         Light *L = curLight();
         Profile *p = curProf();
         switch (h) {
-        case H_THEME: applyTheme(!T.dark); regSet(L"Theme", (DWORD)T.dark); break;
+        case H_THEME: applyTheme(!T.dark); regSet(L"Theme", (DWORD)T.dark); break;   /* the footer switch: light <-> dark */
         case H_TAB:
             if (val == 5 && g_tab != 5) updLoadList();      /* Settings lists the last releases */
             if (val >= 0 && val < 5) val = kTabOrder[val];
@@ -6781,7 +6819,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         case H_TARGET: if (val >= 0 && val < g_ntgt) { g_tgtSel = val; redraw(); } break;
         case H_THEMESEG:
-            if ((val == 0) != (T.dark != 0) && val >= 0) { applyTheme(val == 0); regSet(L"Theme", (DWORD)T.dark); }
+            if (val >= 0 && val <= 2) {                  /* Ocean, Dark, Light */
+                int mode = val == 0 ? 2 : val == 1 ? 1 : 0;
+                applyTheme(mode);
+                regSet(L"Theme", (DWORD)mode);
+            }
             break;
         case H_VERINST: {
             UpdItem it[UPD_LISTMAX];
@@ -7264,7 +7306,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
     if (gdw) g_dpiScale = gdw(g_hwnd) / 96.0f;
     else { HDC dc = GetDC(NULL); g_dpiScale = GetDeviceCaps(dc, LOGPIXELSX) / 96.0f; ReleaseDC(NULL, dc); }
     sizeWindow(g_hwnd, 1);
-    applyTheme(T.dark);
+    applyTheme(T.ocean ? 2 : T.dark);
     /* Explorer broadcasts "TaskbarCreated" when the taskbar comes up (or back after a restart); Panel runs as admin,
      * so the message has to be let through UIPI explicitly */
     g_wmTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
