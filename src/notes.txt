@@ -516,3 +516,6 @@ v2.9.131
 v2.9.132
 - New theme, Ocean (Settings > Theme: Ocean / Dark / Light), after the look of the "Corbel" dashboard: a deep blue-black page with soft blue, green and coral light behind, rounder cards with a faint light rim, pill buttons, a sky-blue accent, mint / honey / coral for good / warning / bad, and a mint dot for the selected page. Dark and Light stay as they were.
 - Header: after the GPU temperature, the GPU hotspot and the gap between them (amber from 30), set apart by a thin line.
+
+v2.9.133
+- New theme, Ink (Settings > Theme: Ink / Ocean / Dark / Light), after the "Ink Orbit" design: greys only, a fine diagonal hatch on the page, square cards lit a little from the top with a fine border and corner marks, square buttons with a border, Manrope for words and JetBrains Mono (OFL, embedded) for the figures (temperatures, rpm, W, %), light-grey ink as the accent; green / amber / red stay for states.

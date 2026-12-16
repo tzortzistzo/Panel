@@ -41,6 +41,7 @@ typedef struct {
     ARGB bg, group, line, text, sub, faint, track, sel, selText, hover, segLine, tile, knob;
     COLORREF bgRGB, groupRGB, textRGB, capRGB, borderRGB, trackRGB;
     int ocean;                    /* 2.9.132: the Ocean look (soft colour light behind, round glass cards, pill buttons) */
+    int ink;                      /* 2.9.133: the Ink look (grey, a fine diagonal hatch, square cards with corner marks, Manrope + JetBrains Mono) */
 } Theme;
 
 /* light: a warm cream (darker than before, for an OLED), no pure white anywhere. Cards sit a shade warmer/darker than the page.
@@ -68,6 +69,14 @@ static const Theme OCEAN = { 1,
     RGB(0x0C, 0x12, 0x16), RGB(0x16, 0x20, 0x27), RGB(0xE8, 0xEE, 0xF1), RGB(0xA7, 0xB3, 0xBB), RGB(0x25, 0x31, 0x3A),
     RGB(0x20, 0x2C, 0x35), 1 };
 
+/* Ink (2.9.133, after the "Ink Orbit" features section): greys only, a fine diagonal hatch on the page, square cards
+ * lit a little from the top, corner marks like on a drawing, Manrope for words and JetBrains Mono for the figures */
+static const Theme INK = { 1,
+    ARGBC(0x0B0B0B), ARGBC(0x181818), ARGBC(0x262626), ARGBC(0xEEEEEE), ARGBC(0x8D8D8D), ARGBC(0x5D5D5D),
+    ARGBC(0x232323), ARGBC(0xEEEEEE), ARGBC(0x121212), ARGBC(0x2C2C2C), ARGBC(0x363636), ARGBC(0x1E1E1E), ARGBC(0xEEEEEE),
+    RGB(0x0B, 0x0B, 0x0B), RGB(0x18, 0x18, 0x18), RGB(0xEE, 0xEE, 0xEE), RGB(0x8D, 0x8D, 0x8D), RGB(0x26, 0x26, 0x26),
+    RGB(0x23, 0x23, 0x23), 0, 1 };
+
 static Theme T;
 static int TrackMenuOD(HMENU m, UINT f, int x, int y, int r, HWND h, const RECT *rc);
 #define KNOB_C() (T.dark ? ARGBC(0xFFFFFF) : T.knob)   /* switch and slider knobs: cream, not white, in the light theme */
@@ -78,8 +87,9 @@ static int TrackMenuOD(HMENU m, UINT f, int x, int y, int r, HWND h, const RECT 
 #define NEON_2       0x8E8E8A      /* the other end of the dark theme's rims: a mid grey */
 #define GROUP_SOLID() (T.group)   /* where the card colour must cover what is under it */
 #define ACCENT_OCEAN 0x79B6E3      /* sky blue on the ocean page */
-static ARGB  C_ACCENT(void) { return ARGBC(T.ocean ? ACCENT_OCEAN : T.dark ? ACCENT_DARK : ACCENT_LIGHT); }
-static unsigned accentRgb(void) { return T.ocean ? ACCENT_OCEAN : T.dark ? ACCENT_DARK : ACCENT_LIGHT; }
+#define ACCENT_INK   0xD6D6D6      /* Ink: the ink itself, a light grey */
+static ARGB  C_ACCENT(void) { return ARGBC(T.ink ? ACCENT_INK : T.ocean ? ACCENT_OCEAN : T.dark ? ACCENT_DARK : ACCENT_LIGHT); }
+static unsigned accentRgb(void) { return T.ink ? ACCENT_INK : T.ocean ? ACCENT_OCEAN : T.dark ? ACCENT_DARK : ACCENT_LIGHT; }
 
 /* ------------------------------------------------------------------ layout (DIP) */
 #define SIDE_W  176                 /* the navigation on the left (2.9.59) */
@@ -224,6 +234,27 @@ static GpPath *rrPath(float x, float y, float w, float h, float r)
 
 static void fillRR(float x, float y, float w, float h, float r, ARGB c)
 {
+    if (T.ink && c == T.group && r >= 10 && h >= 40) {  /* Ink: a square card, lighter at the top, a fine border, corner marks */
+        GpPointF p1 = { 0, y * S }, p2 = { 0, (y + h) * S };
+        GpLineGradient *lg = NULL;
+        GdipCreateLineBrush(&p1, &p2, ARGBC(0x1E1E1E), ARGBC(0x181818), WrapModeTileFlipX, &lg);
+        GdipFillRectangle(G, (GpBrush *)lg, x * S, y * S, w * S, h * S);
+        GdipDeleteBrush((GpBrush *)lg);
+        GpPen *pen = NULL;
+        GdipCreatePen1(ARGBC(0x262626), 1.0f * S, UnitPixel, &pen);
+        GdipDrawRectangle(G, pen, x * S, y * S, w * S, h * S);
+        GdipDeletePen(pen);
+        GdipCreatePen1(ARGBC(0x4A4A4A), 1.5f * S, UnitPixel, &pen);
+        const float k = 10, o = 5;                       /* the marks: 10 long, 5 outside the corner */
+        float L = x - o, Tp = y - o, Rr = x + w + o, B = y + h + o;
+        GdipDrawLine(G, pen, L * S, Tp * S, (L + k) * S, Tp * S);  GdipDrawLine(G, pen, L * S, Tp * S, L * S, (Tp + k) * S);
+        GdipDrawLine(G, pen, Rr * S, Tp * S, (Rr - k) * S, Tp * S); GdipDrawLine(G, pen, Rr * S, Tp * S, Rr * S, (Tp + k) * S);
+        GdipDrawLine(G, pen, L * S, B * S, (L + k) * S, B * S);    GdipDrawLine(G, pen, L * S, B * S, L * S, (B - k) * S);
+        GdipDrawLine(G, pen, Rr * S, B * S, (Rr - k) * S, B * S);  GdipDrawLine(G, pen, Rr * S, B * S, Rr * S, (B - k) * S);
+        GdipDeletePen(pen);
+        return;
+    }
+    if (T.ink && r > 3 && w > 2 * r + 1 && h > 2 * r + 1 && r < h / 2 - 0.5f) r = 3;   /* Ink: near-square corners elsewhere (pills stay round) */
     int card = T.ocean && c == T.group && r >= 10 && h >= 40;   /* Ocean: the cards rounder, with a faint light rim */
     if (card) r = h >= 90 ? 20 : 16;
     GpPath *p = rrPath(x, y, w, h, r);
@@ -337,7 +368,7 @@ static struct { int px, weight; HFONT f; } g_fonts[48];
 static int g_nfonts;
 
 /* Manrope (embedded as RCDATA 5..8), loaded privately for this process; Segoe UI if that fails */
-static int g_manrope;
+static int g_manrope, g_mono;
 static void loadFonts(void)
 {
     for (int id = 5; id <= 8; id++) {
@@ -346,6 +377,13 @@ static void loadFonts(void)
         void *p = hg ? LockResource(hg) : NULL;
         DWORD sz = r ? SizeofResource(g_inst, r) : 0, n = 0;
         if (p && sz && AddFontMemResourceEx(p, sz, NULL, &n) && n) g_manrope++;
+    }
+    for (int id = 10; id <= 11; id++) {                  /* JetBrains Mono (2.9.133) */
+        HRSRC r = FindResourceW(g_inst, MAKEINTRESOURCEW(id), (LPCWSTR)RT_RCDATA);
+        HGLOBAL hg = r ? LoadResource(g_inst, r) : NULL;
+        void *p = hg ? LockResource(hg) : NULL;
+        DWORD sz = r ? SizeofResource(g_inst, r) : 0, n = 0;
+        if (p && sz && AddFontMemResourceEx(p, sz, NULL, &n) && n) g_mono++;
     }
 }
 
@@ -359,13 +397,16 @@ static HFONT uiFont(int px, int weight)
      * Manrope (embedded) was softer at the small sizes. Semibold is its own family name under GDI. */
     const wchar_t *face = weight >= FW_BOLD ? L"Segoe UI" : weight >= FW_SEMIBOLD ? L"Segoe UI Semibold" : L"Segoe UI";
     int w = weight >= FW_BOLD ? FW_BOLD : FW_NORMAL;
-    if (0 && g_manrope >= 4) {
+    if (px < 0 && g_mono) {                              /* the Ink theme's figures: JetBrains Mono (asked for with px < 0) */
+        face = weight >= FW_SEMIBOLD ? L"JetBrains Mono SemiBold" : L"JetBrains Mono";
+        w = FW_NORMAL;
+    } else if (T.ink && g_manrope >= 4) {
         if (weight >= FW_BOLD) { face = L"Manrope"; w = FW_BOLD; }
         else if (weight >= FW_SEMIBOLD) { face = L"Manrope SemiBold"; w = FW_NORMAL; }
         else if (weight >= FW_MEDIUM) { face = L"Manrope Medium"; w = FW_NORMAL; }
         else { face = L"Manrope"; w = FW_NORMAL; }
     }
-    HFONT f = CreateFontW(-px, 0, 0, 0, w, 0, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS,
+    HFONT f = CreateFontW(-(px < 0 ? -px : px), 0, 0, 0, w, 0, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS,
                           CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, face);
     if (!f) return (HFONT)GetStockObject(DEFAULT_GUI_FONT);
     /* full (e.g. after DPI changes): start the cache over, so no font is ever created without being kept and deleted.
@@ -382,11 +423,20 @@ static int fw(int weight) { return weight >= 2 ? FW_BOLD : weight ? FW_SEMIBOLD 
  * figures 20. */
 static float typeSize(float size) { return size <= 11.75f ? 12.0f : size <= 13.75f ? 13.5f : size <= 17.0f ? 15.0f : 20.0f; }
 
+/* Ink: a short reading (starts with a digit, a sign or a dash: "61.4°", "1,204 RPM", "-80 mV", "–") is set in the mono */
+static int isFigure(const wchar_t *s)
+{
+    if (!s || !s[0] || lstrlenW(s) > 16) return 0;
+    wchar_t c = s[0];
+    return (c >= L'0' && c <= L'9') || c == L'-' || c == L'+' || c == 0x2212 || (c == 0x2013 && !s[1]);
+}
 static void text(const wchar_t *s, float x, float y, float w, float h, float size, int weight, ARGB c, int align)
 {
     HDC dc = NULL;
     if (!G || GdipGetDC(G, &dc) != Ok || !dc) return;
-    HGDIOBJ old = SelectObject(dc, uiFont((int)(typeSize(size) * S + 0.5f), fw(weight)));
+    int px = (int)(typeSize(size) * S + 0.5f);
+    if (T.ink && g_mono && isFigure(s)) px = -(int)(typeSize(size) * 0.94f * S + 0.5f);   /* the mono runs a little larger */
+    HGDIOBJ old = SelectObject(dc, uiFont(px, fw(weight)));
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, RGB((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF));
     RECT r = { (LONG)(x * S + 0.5f), (LONG)(y * S + 0.5f), (LONG)((x + w) * S + 0.5f), (LONG)((y + h) * S + 0.5f) };
@@ -414,7 +464,9 @@ static float textW(const wchar_t *s, float size, int weight)
 {
     HDC dc = NULL;
     if (!G || GdipGetDC(G, &dc) != Ok || !dc) return lstrlenW(s) * typeSize(size) * 0.55f;
-    HGDIOBJ old = SelectObject(dc, uiFont((int)(typeSize(size) * S + 0.5f), fw(weight)));
+    int px = (int)(typeSize(size) * S + 0.5f);
+    if (T.ink && g_mono && isFigure(s)) px = -(int)(typeSize(size) * 0.94f * S + 0.5f);
+    HGDIOBJ old = SelectObject(dc, uiFont(px, fw(weight)));
     SIZE sz = { 0, 0 };
     GetTextExtentPoint32W(dc, s, lstrlenW(s), &sz);
     SelectObject(dc, old);
@@ -1080,7 +1132,8 @@ static void toggle(int id, float right, float cy, int on)
 
 static void button(int id, float x, float y, float w, float h, const wchar_t *label)
 {
-    fillRR(x, y, w, h, T.ocean ? h / 2 : 8, g_hot == id ? T.hover : T.track);
+    fillRR(x, y, w, h, T.ocean ? h / 2 : T.ink ? 3 : 8, g_hot == id ? T.hover : T.track);
+    if (T.ink) { GpPen *pen = NULL; GdipCreatePen1(ARGBC(0x363636), 1.0f * S, UnitPixel, &pen); GdipDrawRectangle(G, pen, x * S, y * S, w * S, h * S); GdipDeletePen(pen); }
     text(label, x, y, w, h, 12.5f, 0, T.text, 1);
     zone(id, x, y, w, h, 0, 0);
 }
@@ -3853,8 +3906,8 @@ static void paintSettings(void)
     toggle(H_FMASTER, R, y + ROW / 2.0f, g_fcfg.master);
     y += ROW; sep(x, y);
     rowLabel(x, y, ROW, L"Theme", NULL, 120);
-    static const wchar_t *th[3] = { L"Ocean", L"Dark", L"Light" };
-    seg(H_THEMESEG, R, y + ROW / 2.0f, 72, th, 3, T.ocean ? 0 : T.dark ? 1 : 2, 7);
+    static const wchar_t *th[4] = { L"Ink", L"Ocean", L"Dark", L"Light" };
+    seg(H_THEMESEG, R, y + ROW / 2.0f, 60, th, 4, T.ink ? 0 : T.ocean ? 1 : T.dark ? 2 : 3, 15);
 
     /* updates */
     x = RCOL; R = x + COLW - 16;
@@ -5127,6 +5180,13 @@ static void paint(HDC hdc, int pulseOnly)
         setupG(g_cacheDC);
         GdipGraphicsClear(G, T.bg);
         if (T.ocean) paintMesh(rc.right, rc.bottom);
+        if (T.ink) {                                     /* a fine diagonal hatch, 10 px apart */
+            GpPen *pen = NULL;
+            GdipCreatePen1(0x0DFFFFFF, 1.0f, UnitPixel, &pen);
+            float step = 10 * S, wpx = (float)rc.right, hpx = (float)rc.bottom;
+            for (float d = -hpx; d < wpx; d += step) GdipDrawLine(G, pen, d, hpx, d + hpx, 0);
+            GdipDeletePen(pen);
+        }
         g_nz = 0;
         paintAll();
         GdipDeleteGraphics(G);
@@ -5327,7 +5387,9 @@ static void darkMenus(HWND hwnd, int dark)
 
 static void applyTheme(int dark)                   /* 0 light, 1 dark, 2 ocean */
 {
-    T = dark == 2 ? OCEAN : dark ? DARK : LIGHT;
+    T = dark == 3 ? INK : dark == 2 ? OCEAN : dark ? DARK : LIGHT;
+    g_nfonts = 0;                                        /* Ink uses other faces: start the font cache over (the old ones are
+                                                          * left alive: an edit box may still have one selected) */
     darkMenus(g_hwnd, dark);
     if (g_editBrush) DeleteObject(g_editBrush);
     if (g_cellBrush) DeleteObject(g_cellBrush);
@@ -6819,8 +6881,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         case H_TARGET: if (val >= 0 && val < g_ntgt) { g_tgtSel = val; redraw(); } break;
         case H_THEMESEG:
-            if (val >= 0 && val <= 2) {                  /* Ocean, Dark, Light */
-                int mode = val == 0 ? 2 : val == 1 ? 1 : 0;
+            if (val >= 0 && val <= 3) {                  /* Ink, Ocean, Dark, Light */
+                int mode = val == 0 ? 3 : val == 1 ? 2 : val == 2 ? 1 : 0;
                 applyTheme(mode);
                 regSet(L"Theme", (DWORD)mode);
             }
@@ -7306,7 +7368,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
     if (gdw) g_dpiScale = gdw(g_hwnd) / 96.0f;
     else { HDC dc = GetDC(NULL); g_dpiScale = GetDeviceCaps(dc, LOGPIXELSX) / 96.0f; ReleaseDC(NULL, dc); }
     sizeWindow(g_hwnd, 1);
-    applyTheme(T.ocean ? 2 : T.dark);
+    applyTheme(T.ink ? 3 : T.ocean ? 2 : T.dark);
     /* Explorer broadcasts "TaskbarCreated" when the taskbar comes up (or back after a restart); Panel runs as admin,
      * so the message has to be let through UIPI explicitly */
     g_wmTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
