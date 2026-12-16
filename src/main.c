@@ -20,6 +20,7 @@
 #include <gdiplus.h>
 #include <shellapi.h>
 #include <tlhelp32.h>
+#include <psapi.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -743,6 +744,7 @@ static void saveFanCfg(void)
 static void redraw(void);
 static RECT g_dirty;                                   /* 2.9.142: an area to repaint while the rest of the page stays */
 static int g_dirtyOn;
+static int g_inMove, g_movePending;                    /* 2.9.144: the window is being dragged: hold repaints until it stops */
 
 /* push to the hub now, write to the registry a moment later */
 static void titanChanged(void);
@@ -4535,6 +4537,68 @@ static void paintTests(void)
 static int g_logFilt;                                 /* 0 all, 1 warnings and errors */
 static volatile LONG g_wheaN30, g_tdrN30;            /* defined with the hardware-event thread below */
 static int g_ssdNew[4];
+/* ---- Alfred's own use of the PC (2.9.144): memory, CPU, GDI objects, handles, threads, every 10 s. Over a limit, or memory
+ * that keeps growing, goes to the log once with the numbers (a leak shows long before anything goes wrong). */
+static struct { ULONGLONG at; float mb, cpu, base; DWORD gdi, user, handles, threads; int bad; } g_self;
+static void selfTick(void)
+{
+    static ULONGLONG lastAt, lastCpu, startAt;
+    static unsigned warned;                           /* bit per kind, once per run */
+    static float cpuAvg = -1;
+    ULONGLONG now = GetTickCount64();
+    if (!startAt) startAt = now;
+    if (lastAt && now - lastAt < 10000) return;
+    PROCESS_MEMORY_COUNTERS_EX pm;
+    memset(&pm, 0, sizeof pm);
+    pm.cb = sizeof pm;
+    if (K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&pm, sizeof pm)) g_self.mb = pm.PrivateUsage / 1048576.0f;
+    FILETIME c, e, k, u;
+    if (GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u)) {
+        ULONGLONG cpu = ((ULONGLONG)k.dwHighDateTime << 32 | k.dwLowDateTime) + ((ULONGLONG)u.dwHighDateTime << 32 | u.dwLowDateTime);
+        SYSTEM_INFO si;
+        GetSystemInfo(&si);
+        if (lastAt && now > lastAt) {
+            float p = (float)(cpu - lastCpu) / 10000.0f / (float)(now - lastAt) * 100.0f / (si.dwNumberOfProcessors ? si.dwNumberOfProcessors : 1);
+            g_self.cpu = p;
+            cpuAvg = cpuAvg < 0 ? p : cpuAvg * 0.95f + p * 0.05f;   /* ~3 minutes */
+        }
+        lastCpu = cpu;
+    }
+    g_self.gdi = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    g_self.user = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+    DWORD hc = 0;
+    if (GetProcessHandleCount(GetCurrentProcess(), &hc)) g_self.handles = hc;
+    {
+        HANDLE sn = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        if (sn != INVALID_HANDLE_VALUE) {
+            THREADENTRY32 te;
+            te.dwSize = sizeof te;
+            DWORD n = 0, me = GetCurrentProcessId();
+            if (Thread32First(sn, &te)) do { if (te.th32OwnerProcessID == me) n++; } while (Thread32Next(sn, &te));
+            CloseHandle(sn);
+            g_self.threads = n;
+        }
+    }
+    lastAt = now;
+    g_self.at = now;
+    if (!g_self.base && now - startAt > 600000) g_self.base = g_self.mb;   /* settled, 10 minutes in */
+    int bad = 0;
+#define SELFWARN(bit, cond, why, ...) do { if (cond) { bad = 1; if (!(warned & (bit))) { warned |= (bit); logWhy(LG_WARN, why, __VA_ARGS__); } } } while (0)
+    SELFWARN(1, g_self.mb > 100, L"Why: Alfred normally needs 20-40 MB. More than 100 MB means something inside keeps memory it should give back. "
+             L"Restarting Alfred frees it; the numbers help find the cause.", L"Alfred itself: %.0f MB of memory (normal: 20-40 MB)", g_self.mb);
+    SELFWARN(2, g_self.base > 0 && g_self.mb > g_self.base + 40, L"Why: the memory Alfred uses grows steadily instead of staying level: the sign of a leak, long "
+             L"before it gets big.", L"Alfred itself: memory grew from %.0f to %.0f MB since start", g_self.base, g_self.mb);
+    SELFWARN(4, g_self.gdi > 3000, L"Why: GDI objects are fonts, pens and bitmaps for drawing; Windows stops a program at 10,000. Growing ones are a drawing leak.",
+             L"Alfred itself: %lu GDI objects (normal: under 1,000)", g_self.gdi);
+    SELFWARN(8, g_self.handles > 3000, L"Why: handles are files, threads and events Alfred holds open; a growing count is a leak.",
+             L"Alfred itself: %lu handles (normal: under 1,500)", g_self.handles);
+    SELFWARN(16, cpuAvg > 2.0f && now - startAt > 300000, L"Why: Alfred reads its sensors once a second and should stay well under 1% of the CPU; more on average "
+             L"for minutes means a loop is spinning (or the window is repainting all the time).", L"Alfred itself: %.1f%% CPU on average for the last minutes", cpuAvg);
+    SELFWARN(32, g_self.threads > 60, L"Why: Alfred runs about 10-20 threads; many more means threads are started and never end.",
+             L"Alfred itself: %lu threads (normal: 10-20)", g_self.threads);
+#undef SELFWARN
+    g_self.bad = bad;
+}
 static void healthRow(float x, float y, const wchar_t *name, const wchar_t *state, ARGB dot, int first)
 {
     if (!first) sep(x, y);
@@ -4548,7 +4612,7 @@ static void paintLogs(void)
     const ARGB OK = ARGBC(0x10B981), WARN = C_AMBER, NONE = T.faint;
     sectionTitleSub(L"Health", L"what Alfred watches", x, SEC_Y);
     const float rh = 50;
-    int nrows = 7;
+    int nrows = 8;
     group(x, G_Y, nrows * rh);
     float y = G_Y;
     wchar_t st[160];
@@ -4639,6 +4703,14 @@ static void paintLogs(void)
         if (bad) StringCchCatW(st, ARRAYSIZE(st), L": not moving, not trusted");
         else lstrcpyW(st, fv->ok ? L"All readings moving and in range" : L"Reading\x2026");
         healthRow(x, y, L"Sensors", st, !fv->ok ? NONE : bad ? WARN : OK, 0);
+        y += rh;
+    }
+    /* 8 Alfred itself (2.9.144) */
+    {
+        if (g_self.at) swprintf(st, 160, L"%.0f MB RAM \x00B7 %.1f%% CPU \x00B7 %lu GDI \x00B7 %lu handles \x00B7 %lu threads",
+                                g_self.mb, g_self.cpu, g_self.gdi, g_self.handles, g_self.threads);
+        else lstrcpyW(st, L"Measuring\x2026");
+        healthRow(x, y, L"Alfred itself", st, !g_self.at ? NONE : g_self.bad ? WARN : OK, 0);
         y += rh;
     }
     textWrap(L"Green: fine. Amber: worth a look (the log on the right says why). Grey: still learning this PC.",
@@ -5440,6 +5512,7 @@ static void syncTable(void)
 
 static void redrawArea(float x, float y, float w, float h)
 {
+    if (g_inMove) { g_movePending = 1; return; }
     if (!g_hwnd || !g_cacheOk) { if (g_hwnd) InvalidateRect(g_hwnd, NULL, FALSE); return; }
     RECT r = { (LONG)(x * S) - 2, (LONG)(y * S) - 2, (LONG)((x + w) * S) + 2, (LONG)((y + h) * S) + 2 };
     if (g_dirtyOn) UnionRect(&g_dirty, &g_dirty, &r); else g_dirty = r;
@@ -5448,6 +5521,7 @@ static void redrawArea(float x, float y, float w, float h)
 }
 static void redraw(void)
 {
+    if (g_inMove) { g_movePending = 1; return; }
     g_cacheOk = 0;
     g_dirtyOn = 0;
     if (g_hwnd) {
@@ -7326,11 +7400,12 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             int blink = g_hotAlert ? (int)((GetTickCount() / 600) & 1) : -1;
             if (blink != blinkLast) { blinkLast = blink; redraw(); }
             if (loading || st != g_stLast || lstrcmpW(sm, g_stMsg)) { g_stLast = st; lstrcpynW(g_stMsg, sm, 80); redraw(); }   /* the text / colour next to the dot changed */
-            else { RECT pr = pulseRect(); InvalidateRect(hwnd, &pr, FALSE); }
+            else if (!g_inMove) { RECT pr = pulseRect(); InvalidateRect(hwnd, &pr, FALSE); }
         } else if (wp == TIMER_RING) {                 /* the next frame of a moving fan ring; stops once none moves */
             if (!g_gaugeMoving || g_tab != 2 || !IsWindowVisible(hwnd) || IsIconic(hwnd)) { KillTimer(hwnd, TIMER_RING); g_gaugeMoving = 0; }
             else { g_gaugeMoving = 0; redrawArea(LCOL, G_Y, 96, fansCards(fanView()) * FROW_H); }   /* only the meters (2.9.142) */
         } else if (wp == TIMER_STATUS) {
+            selfTick();
             {   /* a tuning applied and kept: noted once a minute (gtLiveSet) */
                 static unsigned tick;
                 const GtView *gv = gtView();
@@ -7388,7 +7463,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     if (g_rpmEdit) closeRpmEdit(1);
                 }
                 g_cacheOk = 0;
-                redraw();
+                g_dirtyOn = 0;
+                InvalidateRect(hwnd, NULL, FALSE);              /* a resize draws at once, also during the drag */
             }
         }
         break;
@@ -7405,7 +7481,12 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (wp == '0' || wp == VK_NUMPAD0) { setZoom(hwnd, 1.0f); return 0; }
         }
         break;
+    case WM_ENTERSIZEMOVE:
+        g_inMove = 1;
+        break;
     case WM_EXITSIZEMOVE:
+        g_inMove = 0;
+        if (g_movePending) { g_movePending = 0; redraw(); }
         if (!IsZoomed(hwnd)) { regSet(L"WinW", (DWORD)g_winW); regSet(L"WinH", (DWORD)g_winH); }
         break;
     case WM_SHOWWINDOW:
