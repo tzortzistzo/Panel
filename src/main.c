@@ -125,7 +125,7 @@ static int g_winW = WIN_W_BASE, g_colW = COLW_BASE;
 
 enum { H_NONE, H_TAB, H_EXITINFO, H_PUMPMODE, H_THEME, H_TARGET, H_FX, H_FX2, H_FX3, H_FX4, H_GROUP, H_SLOT, H_SWATCH, H_PALETTE, H_BRIGHT, H_SPEED, H_SYNC, H_PROFILE, H_COPY,
        H_SENSOR, H_VIEW, H_CURVE, H_POINT, H_GRAPH, H_ADDPT, H_DELPT, H_AUTOSTART, H_QUITICUE, H_CPUINFO, H_TCSAVE, H_TCCHECK, H_TCINFO, H_FCOPY,
-       H_FMASTER, H_FEN, H_FCURVE, H_FSENSOR, H_FSTEP, H_FSLIDER, H_FAUTO, H_FRPM, H_FGQUIET, H_SENSORDD, H_PUMPDD, H_FADV, H_RGBON, H_GOCURVES, H_RADROW, H_VERINST, H_THEMESEG,
+       H_FMASTER, H_FEN, H_FCURVE, H_FSENSOR, H_FSTEP, H_FSLIDER, H_FAUTO, H_FRPM, H_FGQUIET, H_SENSORDD, H_PUMPDD, H_FADV, H_RGBON, H_GOCURVES, H_RADROW, H_VERINST, H_THEMESEG, H_SIZESEG,
        H_GTSTEP, H_GTSLIDER, H_GTAPPLY, H_GTRESET, H_GTCUR, H_GTSTART, H_GTCOPY, H_GTSLOT, H_GTSAVE, H_GTCLEAR, H_OSDON, H_OSDITEM, H_GTAUTO, H_RTSSSTART, H_GTLOCK, H_STATUS, H_LOGS, H_CVEDIT, H_CVREVERT, H_CVDONE, H_UPDATE, H_UPDCHECK, H_UPDLOCK, H_UPDVERS, H_LEDCAL, H_LEDCORR, H_REC, H_TESTCOPY, H_SIMBOX, H_SIMAPPLY, H_SIMRESET, H_LOGFULL, H_LOGFILT };
 
 #define WM_X_STATUS (WM_APP + 1)
@@ -743,6 +743,7 @@ static void saveFanCfg(void)
 }
 
 static void redraw(void);
+static void savePlace(HWND hwnd);
 static RECT g_dirty;                                   /* 2.9.142: an area to repaint while the rest of the page stays */
 static int g_dirtyOn;
 static int g_inMove, g_movePending;                    /* 2.9.144: the window is being dragged: hold repaints until it stops */
@@ -3951,7 +3952,7 @@ static void paintSettings(void)
 {
     float x = LCOL, R = x + COLW - 16, y;
     sectionTitleSub(L"General", L"Alfred itself", x, SEC_Y);
-    group(x, G_Y, 3 * ROW);
+    group(x, G_Y, 4 * ROW);
     y = G_Y;
     rowLabel(x, y, ROW, L"Start with Windows", L"runs in the tray after sign-in", 260);
     toggle(H_AUTOSTART, R, y + ROW / 2.0f, g_autostart == 1);
@@ -3962,6 +3963,15 @@ static void paintSettings(void)
     rowLabel(x, y, ROW, L"Theme", NULL, 120);
     static const wchar_t *th[3] = { L"Ink", L"Early", L"Light" };
     seg(H_THEMESEG, R, y + ROW / 2.0f, 66, th, 3, T.ink ? 0 : T.dark ? 1 : 2, 7);
+    y += ROW; sep(x, y);
+    rowLabel(x, y, ROW, L"Size", L"also Ctrl + mouse wheel", 200);   /* 2.9.150 */
+    {
+        static const wchar_t *zs[5] = { L"80%", L"90%", L"100%", L"110%", L"125%" };
+        static const int zv[5] = { 80, 90, 100, 110, 125 };
+        int zi = -1, zc = (int)(g_zoom * 100 + 0.5f);
+        for (int i = 0; i < 5; i++) if (zv[i] == zc) zi = i;
+        seg(H_SIZESEG, R, y + ROW / 2.0f, 50, zs, 5, zi, 0x1F);
+    }
 
     /* updates */
     x = RCOL; R = x + COLW - 16;
@@ -6562,6 +6572,47 @@ static void trayTip(void)
     }
 }
 
+/* 2.9.150: where the window was and how big (or maximized), kept between runs like any Windows program */
+static void savePlace(HWND hwnd)
+{
+    if (!hwnd || IsIconic(hwnd) || !IsWindowVisible(hwnd)) return;
+    WINDOWPLACEMENT wp;
+    wp.length = sizeof wp;
+    if (!GetWindowPlacement(hwnd, &wp)) return;
+    LONG v[5] = { wp.rcNormalPosition.left, wp.rcNormalPosition.top, wp.rcNormalPosition.right, wp.rcNormalPosition.bottom, IsZoomed(hwnd) ? 1 : 0 };
+    HKEY k;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) == ERROR_SUCCESS) {
+        RegSetValueExW(k, L"WinPlace", 0, REG_BINARY, (const BYTE *)v, sizeof v);
+        RegCloseKey(k);
+    }
+}
+static int g_placeMax;
+static void loadPlace(HWND hwnd)
+{
+    LONG v[5];
+    HKEY k; DWORD type, sz = sizeof v;
+    int ok = 0;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, KEY_QUERY_VALUE, &k) == ERROR_SUCCESS) {
+        ok = RegQueryValueExW(k, L"WinPlace", NULL, &type, (BYTE *)v, &sz) == ERROR_SUCCESS && type == REG_BINARY && sz == sizeof v;
+        RegCloseKey(k);
+    }
+    if (!ok) return;
+    RECT r = { v[0], v[1], v[2], v[3] };
+    int mw, mh;
+    minTrack(hwnd, &mw, &mh);
+    if (r.right - r.left < mw || r.bottom - r.top < mh || r.right - r.left > 8000 || r.bottom - r.top > 5000) return;
+    HMONITOR mon = MonitorFromRect(&r, MONITOR_DEFAULTTONULL);   /* still on a screen that is there */
+    if (!mon) return;
+    WINDOWPLACEMENT wp;
+    wp.length = sizeof wp;
+    if (!GetWindowPlacement(hwnd, &wp)) return;
+    wp.rcNormalPosition = r;
+    wp.showCmd = SW_HIDE;                                /* placed, not shown: start-up decides that */
+    wp.flags = 0;
+    SetWindowPlacement(hwnd, &wp);
+    g_placeMax = v[4] != 0;
+}
+
 static void showWin(HWND hwnd)
 {
     ShowWindow(hwnd, IsIconic(hwnd) ? SW_RESTORE : SW_SHOW);
@@ -7170,6 +7221,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             break;
         }
         case H_TARGET: if (val >= 0 && val < g_ntgt) { g_tgtSel = val; redraw(); } break;
+        case H_SIZESEG:
+            if (val >= 0 && val < 5) { static const float zv[5] = { 0.8f, 0.9f, 1.0f, 1.1f, 1.25f }; setZoom(hwnd, zv[val]); }
+            break;
         case H_THEMESEG:
             if (val >= 0 && val <= 2) {                  /* Ink, Dark, Light */
                 int mode = val == 0 ? 3 : val == 1 ? 1 : 0;
@@ -7481,6 +7535,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     }
     case WM_SIZE:
+        if ((wp == SIZE_MAXIMIZED || wp == SIZE_RESTORED) && !g_inMove) savePlace(hwnd);   /* maximized or back (not each drag step) */
         if (wp != SIZE_MINIMIZED) {
             SetTimer(hwnd, TIMER_PULSE, 40, NULL);
             int cw = LOWORD(lp), ch = HIWORD(lp);
@@ -7515,6 +7570,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         break;
     case WM_EXITSIZEMOVE:
         g_inMove = 0;
+        savePlace(hwnd);
         if (g_movePending) { g_movePending = 0; redraw(); }
         if (!IsZoomed(hwnd)) { regSet(L"WinW", (DWORD)g_winW); regSet(L"WinH", (DWORD)g_winH); }
         break;
@@ -7524,6 +7580,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_CLOSE:
         if (g_edit) closeNameEdit(1); if (g_rpmEdit) closeRpmEdit(1);
         SetFocus(hwnd);
+        savePlace(hwnd);
         ShowWindow(hwnd, SW_HIDE);
         syncTable();
         if (!regGet(L"TrayTipShown", 0)) {
@@ -7696,7 +7753,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
 
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_THICKFRAME | WS_CLIPCHILDREN;   /* maximize box: Windows snap needs it */
     {
-        DWORD zp = regGet(L"Zoom2", 100);                /* the text size set with Ctrl + wheel (the old zoom-by-resizing is gone) */
+        DWORD zp = regGet(L"Zoom2", 0);                  /* the text size set with Ctrl + wheel or Settings > Size */
+        if (!zp) { zp = regGet(L"Zoom", 100); if (zp > 160) zp = 160; regSet(L"Zoom2", zp); }   /* 2.9.150: the size you had before 2.9.139 */
         if (zp < 70 || zp > 160) zp = 100;
         g_zoom = zp / 100.0f;
     }
@@ -7717,6 +7775,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
     if (gdw) g_dpiScale = gdw(g_hwnd) / 96.0f;
     else { HDC dc = GetDC(NULL); g_dpiScale = GetDeviceCaps(dc, LOGPIXELSX) / 96.0f; ReleaseDC(NULL, dc); }
     sizeWindow(g_hwnd, 1);
+    loadPlace(g_hwnd);                                   /* where it was last time (2.9.150) */
     applyTheme(T.ink ? 3 : T.dark);
     /* Explorer broadcasts "TaskbarCreated" when the taskbar comes up (or back after a restart); Panel runs as admin,
      * so the message has to be let through UIPI explicitly */
@@ -7959,7 +8018,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
         }
     }
     if (!startHidden) {
-        ShowWindow(g_hwnd, nShow);
+        ShowWindow(g_hwnd, g_placeMax && (nShow == SW_SHOWNORMAL || nShow == SW_SHOWDEFAULT || nShow == SW_SHOW) ? SW_SHOWMAXIMIZED : nShow);
         UpdateWindow(g_hwnd);
         SetTimer(g_hwnd, TIMER_PULSE, 40, NULL);
     }

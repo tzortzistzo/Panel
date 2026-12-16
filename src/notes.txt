@@ -578,3 +578,7 @@ v2.9.148
 
 v2.9.149
 - Game Overlay: the values no longer run under the OFF | ON switches.
+
+v2.9.150
+- Opens like a normal Windows program: where it was last time, at the size it had (or maximized), on a screen that is still there.
+- Size: the size you had before 2.9.139 comes back; Settings > General > Size (80-125%), also Ctrl + mouse wheel.
