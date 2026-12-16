@@ -60,15 +60,6 @@ static const Theme DARK = { 1,
     RGB(0x14, 0x14, 0x16), RGB(0x22, 0x22, 0x25), RGB(0xF2, 0xF2, 0xF4), RGB(0x98, 0x98, 0x9F), RGB(0x33, 0x33, 0x37),
     RGB(0x33, 0x33, 0x37) };
 
-/* Ocean (2.9.132, after the "Corbel" dashboard's dark ocean palette): a deep blue-black page with soft blue / green /
- * coral light behind, glass-like cards with a faint rim and round corners, pill buttons, a light sky-blue accent,
- * mint / honey / coral for good / warning / bad */
-static const Theme OCEAN = { 1,
-    ARGBC(0x0C1216), ARGBC(0x162027), ARGBC(0x25313A), ARGBC(0xE8EEF1), ARGBC(0xA7B3BB), ARGBC(0x7C8A94),
-    ARGBC(0x202C35), ARGBC(0xE8EEF1), ARGBC(0x0F171C), ARGBC(0x2A3843), ARGBC(0x2E3B45), ARGBC(0x1A242B), ARGBC(0xE8EEF1),
-    RGB(0x0C, 0x12, 0x16), RGB(0x16, 0x20, 0x27), RGB(0xE8, 0xEE, 0xF1), RGB(0xA7, 0xB3, 0xBB), RGB(0x25, 0x31, 0x3A),
-    RGB(0x20, 0x2C, 0x35), 1 };
-
 /* Ink (2.9.133, after the "Ink Orbit" features section): greys only, a fine diagonal hatch on the page, square cards
  * lit a little from the top, corner marks like on a drawing, Manrope for words and JetBrains Mono for the figures */
 static const Theme INK = { 1,
@@ -3906,8 +3897,8 @@ static void paintSettings(void)
     toggle(H_FMASTER, R, y + ROW / 2.0f, g_fcfg.master);
     y += ROW; sep(x, y);
     rowLabel(x, y, ROW, L"Theme", NULL, 120);
-    static const wchar_t *th[4] = { L"Ink", L"Ocean", L"Dark", L"Light" };
-    seg(H_THEMESEG, R, y + ROW / 2.0f, 60, th, 4, T.ink ? 0 : T.ocean ? 1 : T.dark ? 2 : 3, 15);
+    static const wchar_t *th[3] = { L"Ink", L"Dark", L"Light" };
+    seg(H_THEMESEG, R, y + ROW / 2.0f, 66, th, 3, T.ink ? 0 : T.dark ? 1 : 2, 7);
 
     /* updates */
     x = RCOL; R = x + COLW - 16;
@@ -5387,7 +5378,8 @@ static void darkMenus(HWND hwnd, int dark)
 
 static void applyTheme(int dark)                   /* 0 light, 1 dark, 2 ocean */
 {
-    T = dark == 3 ? INK : dark == 2 ? OCEAN : dark ? DARK : LIGHT;
+    if (dark == 2) dark = 3;                             /* Ocean (2.9.132) was taken out in 2.9.134: Ink instead */
+    T = dark == 3 ? INK : dark ? DARK : LIGHT;
     g_nfonts = 0;                                        /* Ink uses other faces: start the font cache over (the old ones are
                                                           * left alive: an edit box may still have one selected) */
     darkMenus(g_hwnd, dark);
@@ -6881,8 +6873,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         case H_TARGET: if (val >= 0 && val < g_ntgt) { g_tgtSel = val; redraw(); } break;
         case H_THEMESEG:
-            if (val >= 0 && val <= 3) {                  /* Ink, Ocean, Dark, Light */
-                int mode = val == 0 ? 3 : val == 1 ? 2 : val == 2 ? 1 : 0;
+            if (val >= 0 && val <= 2) {                  /* Ink, Dark, Light */
+                int mode = val == 0 ? 3 : val == 1 ? 1 : 0;
                 applyTheme(mode);
                 regSet(L"Theme", (DWORD)mode);
             }
@@ -7368,7 +7360,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
     if (gdw) g_dpiScale = gdw(g_hwnd) / 96.0f;
     else { HDC dc = GetDC(NULL); g_dpiScale = GetDeviceCaps(dc, LOGPIXELSX) / 96.0f; ReleaseDC(NULL, dc); }
     sizeWindow(g_hwnd, 1);
-    applyTheme(T.ink ? 3 : T.ocean ? 2 : T.dark);
+    applyTheme(T.ink ? 3 : T.dark);
     /* Explorer broadcasts "TaskbarCreated" when the taskbar comes up (or back after a restart); Panel runs as admin,
      * so the message has to be let through UIPI explicitly */
     g_wmTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");

@@ -519,3 +519,6 @@ v2.9.132
 
 v2.9.133
 - New theme, Ink (Settings > Theme: Ink / Ocean / Dark / Light), after the "Ink Orbit" design: greys only, a fine diagonal hatch on the page, square cards lit a little from the top with a fine border and corner marks, square buttons with a border, Manrope for words and JetBrains Mono (OFL, embedded) for the figures (temperatures, rpm, W, %), light-grey ink as the accent; green / amber / red stay for states.
+
+v2.9.134
+- Theme: Ocean is gone (Ink / Dark / Light); a saved Ocean opens as Ink.
