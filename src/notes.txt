@@ -543,3 +543,12 @@ v2.9.140
 - Any PC (step 1): tabs for hardware that is not there are hidden (AIO without a supported hub, Volts without a Ryzen 7000 / 9000, GPU without a Radeon it can tune); once seen a tab stays. No AIO: no Liquid in the header, no AIO / pump curves.
 - A new install starts from plain defaults (Case Fans / CPU Fans); the one-off curve and name changes made for the first PC never run there.
 - Other boards: only the fan headers that have a fan turning are listed.
+
+v2.9.141 (code review fixes)
+- GPU tuning: if the PC goes down without a clean shutdown (Windows Kernel-Power 41) while a tuning is applied, it is treated as a crash: not applied at the next start, logged with the reason.
+- Crash: the AIO hub is handed back to its own mode and the GPU fan to the driver; at most 3 automatic restarts in 30 minutes.
+- RTSS: the overlay text is written only when RTSS's entries are big enough for it.
+- Board fan writes never wait without end on a lock (watchdog, crash).
+- A stuck GPU sensor needs the hotspot to swing 10+ degrees (was 5) before it is distrusted.
+- The version list for "Install a version" can be long (was cut at 8 KB).
+- Safer text building in Logs and Tests; wevtapi.dll only from System32; a TDR is recognised even when the card lacks a default for a value.

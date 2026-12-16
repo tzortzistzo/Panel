@@ -618,7 +618,9 @@ static void hwmW(int addr, int v)
 static int chWrite(int ch, int mode, int cmd, DWORD wait)
 {
     if (g_sio != SIO_OK || ch < 0 || ch > 1 || !isaLock(wait)) return 0;
-    EnterCriticalSection(&g_pioCs);
+    int got = 0;                                   /* never wait without end: the watchdog and the crash path call this */
+    for (DWORD w = 0; !(got = TryEnterCriticalSection(&g_pioCs)) && w < wait; w += 10) Sleep(10);
+    if (!got) { isaUnlock(); return 0; }
     hwmBegin();
     hwmW(FAN_BANK[ch] + 2, mode);
     hwmW(FAN_BANK[ch] + 9, cmd);
@@ -889,6 +891,12 @@ static void control(FanView *v, const GpuFanInfo *gi, ULONGLONG now)
 /* a crash (main.c): the board fans to the BIOS, nothing else. Never waits on g_ctlCs or the ADLX lock: the crashing
  * thread may hold either (before 2.9.101 the crash handler waited on the ADLX lock its own thread held, and the fans
  * stayed locked until Windows restarted). The GPU fans: the driver's own after a driver reset; else the next start puts them back. */
+/* crash: the GPU fan back to the driver's own curve (on the crash helper thread; it may not finish in time) */
+void fanRestoreGpu(void)
+{
+    if (g_c[FT_GPU].saved) gpuFanRestore(&g_gsave);
+}
+
 void fanRestoreBoard(void)
 {
     InterlockedExchange(&g_halt, 1);
@@ -1192,7 +1200,7 @@ static DWORD WINAPI worker(LPVOID unused)
                 if (isnan(last[k]) || x != last[k]) { last[k] = x; since[k] = now; wLo[k] = wHi[k] = isnan(ref) ? 0 : ref; continue; }
                 if (!isnan(ref)) { if (ref < wLo[k]) wLo[k] = ref; if (ref > wHi[k]) wHi[k] = ref; }
                 ULONGLONG lim = k == 0 ? 1200000ull : k == 1 ? 1800000ull : 900000ull;
-                int moved = k == 0 || wHi[k] - wLo[k] >= 5.0f;
+                int moved = k == 0 || wHi[k] - wLo[k] >= (k == 2 ? 10.0f : 5.0f);   /* GPU: whole degrees; the hotspot must swing 10+ */
                 if (now - since[k] >= lim && moved) { v.srcStuck[i] = 1; v.src[i] = NAN; }
             }
         }

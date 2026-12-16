@@ -143,7 +143,8 @@ static void rtssOthers(OsdView *v)
         InterlockedExchange(&g_quiet, apps == 0);
         InterlockedExchange(&g_game, apps != 0);
         const RtssHead *m = (const RtssHead *)p;
-        if (m->dwSignature == RTSS_SIG && m->dwVersion >= 0x00020000 && m->dwOSDArrSize <= 64 && m->dwOSDEntrySize >= OSD_OFF_OSDEX &&
+        if (m->dwSignature == RTSS_SIG && m->dwVersion >= 0x00020000 && m->dwOSDArrSize <= 64 &&
+            m->dwOSDEntrySize >= (m->dwVersion >= 0x00020007 ? OSD_OFF_OSDEX + 4096 : OSD_OFF_OSDEX) &&
             rtssFits(m->dwOSDArrOffset, m->dwOSDEntrySize, m->dwOSDArrSize, m->dwOSDEntrySize))
             for (DWORD e = 0; e < m->dwOSDArrSize; e++) {
                 const BYTE *en = p + m->dwOSDArrOffset + e * m->dwOSDEntrySize;
@@ -293,7 +294,7 @@ static int rtssWrite(const char *text, const void *obj, DWORD objSize, int *slot
     RtssHead *m = (RtssHead *)p;
     int r = RT_NONE;
     if (m->dwSignature == RTSS_SIG && m->dwVersion >= 0x00020000 && m->dwOSDArrSize > 1 && m->dwOSDArrSize <= 64 &&
-        m->dwOSDEntrySize >= OSD_OFF_OSDEX &&
+        m->dwOSDEntrySize >= (m->dwVersion >= 0x00020007 ? OSD_OFF_OSDEX + 4096 : OSD_OFF_OSDEX) &&   /* szOSDEx[4096] is written below */
         rtssFits(m->dwOSDArrOffset, m->dwOSDEntrySize, m->dwOSDArrSize, m->dwOSDEntrySize)) {
         DWORD ver = m->dwVersion;
         *verOut = ver;

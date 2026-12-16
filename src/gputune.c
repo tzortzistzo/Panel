@@ -164,7 +164,7 @@ static int atStock(const GtValues *a, const GpuTune *t, int useCard)
     int any = 0;
     for (int k = 0; k < GK_N; k++) {
         if (!(a->mask & (1u << k)) || !t->has[k]) continue;
-        if (!t->hasDef[k]) return 0;
+        if (!t->hasDef[k]) continue;              /* a key without a default says nothing either way */
         if ((useCard ? t->val[k] : a->val[k]) != t->def[k]) return 0;
         any = 1;
     }

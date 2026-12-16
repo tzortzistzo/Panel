@@ -4226,13 +4226,12 @@ static void recSetup(wchar_t *o, int n)
     if (gv->ok && gv->cur.ok) {
         const GpuTune *t = &gv->cur;
         wchar_t p[40];
-        if (t->has[GK_VOLT]) { swprintf(p, 40, L"%+d mV", t->val[GK_VOLT]); lstrcatW(o, p); }
-        if (t->has[GK_FMAX]) { swprintf(p, 40, gtSigned(GK_FMAX) ? L" \x00B7 %+d MHz" : L" \x00B7 max %d MHz", t->val[GK_FMAX]); lstrcatW(o, p); }
-        if (t->has[GK_POWER]) { swprintf(p, 40, L" \x00B7 %+d%%", t->val[GK_POWER]); lstrcatW(o, p); }
+        if (t->has[GK_VOLT]) { swprintf(p, 40, L"%+d mV", t->val[GK_VOLT]); StringCchCatW(o, n, p); }
+        if (t->has[GK_FMAX]) { swprintf(p, 40, gtSigned(GK_FMAX) ? L" \x00B7 %+d MHz" : L" \x00B7 max %d MHz", t->val[GK_FMAX]); StringCchCatW(o, n, p); }
+        if (t->has[GK_POWER]) { swprintf(p, 40, L" \x00B7 %+d%%", t->val[GK_POWER]); StringCchCatW(o, n, p); }
     }
-    if (o[0]) lstrcatW(o, L" \x00B7 ");
-    lstrcatW(o, g_gpuQuiet ? L"GPU fan Quiet" : L"GPU fan Normal");
-    (void)n;
+    if (o[0]) StringCchCatW(o, n, L" \x00B7 ");
+    StringCchCatW(o, n, g_gpuQuiet ? L"GPU fan Quiet" : L"GPU fan Normal");
 }
 
 static void recStart(int which)
@@ -4256,8 +4255,11 @@ static void recStart(int which)
                          r->at.wYear, r->at.wMonth, r->at.wDay, r->at.wHour, r->at.wMinute, r->at.wSecond);
         for (int i = 0; i < RC_N; i++) {
             const wchar_t *nm2 = i >= RC_SSD0 && i <= RC_SSD3 && r->ssd[i - RC_SSD0][0] ? r->ssd[i - RC_SSD0] : kRcName[i];
-            l += swprintf(h + l, 1024 - l, L",%ls", nm2);
+            int k = l >= 0 && l < 1020 ? swprintf(h + l, 1020 - l, L",%ls", nm2) : -1;   /* -1 on truncation: never step back */
+            if (k > 0) l += k;
         }
+        if (l < 0) l = 0;
+        if (l > 1020) l = 1020;
         swprintf(h + l, 1024 - l, L"\r\n");
         recWrite(g_rec.f, h);
     }
@@ -4620,12 +4622,12 @@ static void paintLogs(void)
             if (!fv->ssdHealth[i]) continue;
             wchar_t p[60];
             swprintf(p, 60, L"%ls%ls %u slow-downs in its life", any ? L" \x00B7 " : L"", fv->srcName[FSRC_SSD0 + i], fv->ssdTmt1Cnt[i] + fv->ssdTmt2Cnt[i]);
-            lstrcatW(st, p);
+            StringCchCatW(st, ARRAYSIZE(st), p);
             any = 1;
             news += g_ssdNew[i];
         }
         if (!any) lstrcpyW(st, fv->nssd ? L"Reading the drives' heat counters\x2026" : L"No NVMe drives");
-        else if (news) { wchar_t p[40]; swprintf(p, 40, L" \x00B7 %d new", news); lstrcatW(st, p); }
+        else if (news) { wchar_t p[40]; swprintf(p, 40, L" \x00B7 %d new", news); StringCchCatW(st, ARRAYSIZE(st), p); }
         healthRow(x, y, L"Drives (heat slow-downs)", st, !any ? NONE : news ? WARN : OK, 0);
         y += rh;
     }
@@ -4642,8 +4644,8 @@ static void paintLogs(void)
         const FanView *fv = fanView();
         st[0] = 0;
         int bad = 0;
-        for (int i = 0; i < FSRC_N; i++) if (fv->srcStuck[i]) { if (bad++) lstrcatW(st, L", "); lstrcatW(st, fv->srcName[i]); }
-        if (bad) lstrcatW(st, L": not moving, not trusted");
+        for (int i = 0; i < FSRC_N; i++) if (fv->srcStuck[i]) { if (bad++) StringCchCatW(st, ARRAYSIZE(st), L", "); StringCchCatW(st, ARRAYSIZE(st), fv->srcName[i]); }
+        if (bad) StringCchCatW(st, ARRAYSIZE(st), L": not moving, not trusted");
         else lstrcpyW(st, fv->ok ? L"All readings moving and in range" : L"Reading\x2026");
         healthRow(x, y, L"Sensors", st, !fv->ok ? NONE : bad ? WARN : OK, 0);
         y += rh;
@@ -4907,10 +4909,61 @@ static int evtTag(const wchar_t *xml, const wchar_t *tag, wchar_t *out, int n)
     out[i] = 0;
     return 1;
 }
+/* 2.9.141: a GPU tuning that takes the whole PC down (a freeze, a black screen, a reboot) leaves no driver reset behind,
+ * so the next start would apply it again. While a tuning is applied and kept, GtLiveAt holds the time (every minute);
+ * a clean exit clears it. At the next start, a Kernel-Power 41 (Windows: "the system rebooted without cleanly shutting
+ * down") newer than that time means the PC went down with the tuning on: treated as a crash (no auto-apply). */
+static void gtLiveSet(int on)
+{
+    static int was = -1;
+    if (!on && was == 0) return;
+    ULONGLONG ft = 0;
+    if (on) GetSystemTimeAsFileTime((FILETIME *)&ft);
+    HKEY k;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) == ERROR_SUCCESS) {
+        RegSetValueExW(k, L"GtLiveAt", 0, REG_QWORD, (const BYTE *)&ft, sizeof ft);
+        RegCloseKey(k);
+        was = on;
+    }
+}
+static int gtWentDownLive(wchar_t *when, int n)
+{
+    ULONGLONG ft = 0;
+    HKEY k; DWORD type, sz = sizeof ft;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, KEY_QUERY_VALUE, &k) != ERROR_SUCCESS) return 0;
+    if (RegQueryValueExW(k, L"GtLiveAt", NULL, &type, (BYTE *)&ft, &sz) != ERROR_SUCCESS || type != REG_QWORD) ft = 0;
+    RegCloseKey(k);
+    if (!ft) return 0;
+    SYSTEMTIME st;
+    if (!FileTimeToSystemTime((FILETIME *)&ft, &st)) return 0;
+    HMODULE m = LoadLibraryExW(L"wevtapi.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!m) return 0;
+    EVT_HANDLE (WINAPI *q)(EVT_HANDLE, LPCWSTR, LPCWSTR, DWORD) = (void *)GetProcAddress(m, "EvtQuery");
+    BOOL (WINAPI *nx)(EVT_HANDLE, DWORD, EVT_HANDLE *, DWORD, DWORD, PDWORD) = (void *)GetProcAddress(m, "EvtNext");
+    BOOL (WINAPI *cl)(EVT_HANDLE) = (void *)GetProcAddress(m, "EvtClose");
+    int found = 0;
+    if (q && nx && cl) {
+        wchar_t qq[300];
+        swprintf(qq, 300, L"*[System[Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=41 and "
+                          L"TimeCreated[@SystemTime>='%04d-%02d-%02dT%02d:%02d:%02d.000Z']]]",
+                 st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+        EVT_HANDLE r = q(NULL, L"System", qq, EvtQueryChannelPath);
+        if (r) {
+            EVT_HANDLE ev[1]; DWORD got = 0;
+            if (nx(r, 1, ev, 2000, 0, &got) && got) { found = 1; cl(ev[0]); }
+            cl(r);
+        }
+    }
+    FreeLibrary(m);
+    SYSTEMTIME lt;
+    if (found && SystemTimeToTzSpecificLocalTime(NULL, &st, &lt)) swprintf(when, n, L"%02d/%02d %02d:%02d", lt.wDay, lt.wMonth, lt.wHour, lt.wMinute);
+    return found;
+}
+
 static DWORD WINAPI evtThread(LPVOID unused)
 {
     (void)unused;
-    HMODULE m = LoadLibraryW(L"wevtapi.dll");
+    HMODULE m = LoadLibraryExW(L"wevtapi.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!m) return 0;
     EVT_HANDLE (WINAPI *q)(EVT_HANDLE, LPCWSTR, LPCWSTR, DWORD) = (void *)GetProcAddress(m, "EvtQuery");
     BOOL (WINAPI *nx)(EVT_HANDLE, DWORD, EVT_HANDLE *, DWORD, DWORD, PDWORD) = (void *)GetProcAddress(m, "EvtNext");
@@ -7253,6 +7306,13 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (!g_gaugeMoving || g_tab != 2 || !IsWindowVisible(hwnd) || IsIconic(hwnd)) { KillTimer(hwnd, TIMER_RING); g_gaugeMoving = 0; }
             else { g_gaugeMoving = 0; redraw(); }
         } else if (wp == TIMER_STATUS) {
+            {   /* a tuning applied and kept: noted once a minute (gtLiveSet) */
+                static unsigned tick;
+                const GtView *gv = gtView();
+                int live = gv->ok && gv->armed && (gv->state == GT_APPLIED || gv->state == GT_REAPPLIED);
+                if (!live) gtLiveSet(0);
+                else if (tick++ % 60 == 0) gtLiveSet(1);
+            }
             recTick();
             if (g_tab == 6 && IsWindowVisible(hwnd) && !IsIconic(hwnd)) redraw();
             rpmTick();
@@ -7347,13 +7407,14 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_QUERYENDSESSION:
         return TRUE;
     case WM_ENDSESSION:
-        if (wp) { recStop(L"Windows shut down"); fanRestoreAll(1); gtStop(); osdStop(); saveSettings(); saveFanCfg(); lkStop(); }
+        if (wp) { recStop(L"Windows shut down"); fanRestoreAll(1); gtStop(); gtLiveSet(0); osdStop(); saveSettings(); saveFanCfg(); lkStop(); }
         return 0;
     case WM_DESTROY:
         KillTimer(hwnd, TIMER_SAVE);
         recStop(L"Alfred closed");
         fanRestoreAll(1);
         gtStop();
+        gtLiveSet(0);
         osdStop();
         saveSettings();
         saveFanCfg();
@@ -7370,11 +7431,12 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
  * Before 2.9.101 the handler waited on a lock the crashing thread held: Panel stayed open with the fans locked. */
 static LPTOP_LEVEL_EXCEPTION_FILTER g_prevFilter;
 static volatile LONG g_crashing;
-static DWORD WINAPI crashFans(LPVOID p) { (void)p; fanRestoreBoard(); return 0; }
+static DWORD WINAPI crashFans(LPVOID p) { (void)p; fanRestoreBoard(); fanRestoreGpu(); return 0; }
+static DWORD WINAPI crashHub(LPVOID p) { if (g_prevFilter) g_prevFilter((EXCEPTION_POINTERS *)p); return 0; }   /* link.c: the hub back to its own mode */
 static LONG WINAPI fanCrash(EXCEPTION_POINTERS *e)
 {
     if (InterlockedExchange(&g_crashing, 1)) { Sleep(10000); TerminateProcess(GetCurrentProcess(), 1); }
-    HANDLE t = CreateThread(NULL, 0, crashFans, NULL, 0, NULL);
+    HANDLE t = CreateThread(NULL, 0, crashFans, NULL, 0, NULL), th = CreateThread(NULL, 0, crashHub, e, 0, NULL);
     {
         wchar_t mod[MAX_PATH] = L"?", line[400];
         void *at = e && e->ExceptionRecord ? e->ExceptionRecord->ExceptionAddress : NULL;
@@ -7396,8 +7458,11 @@ static LONG WINAPI fanCrash(EXCEPTION_POINTERS *e)
     }
     gtMarkCrash();
     if (t) { WaitForSingleObject(t, 2000); CloseHandle(t); }
+    if (th) { WaitForSingleObject(th, 1500); CloseHandle(th); }
     wchar_t self[MAX_PATH], cl[MAX_PATH + 40];
-    if (GetModuleFileNameW(NULL, self, MAX_PATH)) {
+    if (!healAllowed()) {                                /* crashing again and again (at start-up): stop after 3 in 30 min */
+        logFile(L"Alfred crashed 3 times in 30 minutes: not restarting by itself. The fans are back with the BIOS and the driver.");
+    } else if (GetModuleFileNameW(NULL, self, MAX_PATH)) {
         swprintf(cl, MAX_PATH + 40, L"\"%ls\" --tray --aftercrash", self);
         STARTUPINFOW si;
         PROCESS_INFORMATION pi;
@@ -7535,6 +7600,18 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
     SetConsoleCtrlHandler(fanCtrl, TRUE);
     fanSetCfg(&g_fcfg);
     fanStart(g_hwnd, WM_X_FANS, startDelay);           /* started with Windows: wait the start delay first */
+    {
+        wchar_t when[24] = L"?";
+        if (gtWentDownLive(when, 24)) {
+            gtMarkCrash();
+            logWhy(LG_WARN, L"Why: Windows recorded that the PC restarted without shutting down cleanly (Kernel-Power 41) while the GPU tuning was "
+                            L"applied. A freeze, a black screen or a sudden reboot in a game is the classic sign of an undervolt that is a little too much; "
+                            L"it can also be a power cut or the reset button. So the tuning is not applied by itself this time: press Apply when you're ready.",
+                   L"GPU tuning: the PC went down without shutting down (%ls) while it was applied: not applied at start", when);
+            tlCrash();
+        }
+        gtLiveSet(0);
+    }
     gtStart(g_hwnd, WM_X_GT, startDelay, g_fcfg.delay);   /* 9070XT profile: the same start delay */
     loadOsd();
     osdStart(g_hwnd, WM_X_OSD);

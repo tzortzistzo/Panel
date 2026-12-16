@@ -345,7 +345,7 @@ static DWORD WINAPI lister(LPVOID unused)
 {
     (void)unused;
     char *txt = NULL;
-    int n = httpGet(UPD_LIST, &txt, 8192), cnt = 0;
+    int n = httpGet(UPD_LIST, &txt, 1024 * 1024), cnt = 0;
     if (n > 0) {
         char *p = txt;
         while (*p && cnt < UPD_LISTMAX) {

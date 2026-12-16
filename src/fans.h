@@ -89,6 +89,7 @@ void fanSetExternal(float cpu, float coolant);    /* CPU Tctl/Tdie and the Titan
 const wchar_t *fanLoopStep(void);                 /* the step the fan worker is in now (for the stall log) */
 int fanWatchdogTrips(void);                        /* times the board fans went back to the BIOS (worker stalled 10 s) */
 void fanSimulate(float gpu, float coolant);       /* the curves see the GPU / coolant at least at these (NAN: off); never lower than real */
+void fanRestoreGpu(void);                          /* crash: the GPU fan back to the driver (may wait on the ADLX lock) */
 void fanRestoreBoard(void);                        /* crash: the board fans only, never waiting on a lock or a GPU driver call */
 void fanRestoreAll(int halt);                     /* back to BIOS / driver now (exit, sleep, crash); halt: stay off until fanResumed */
 void fanNudgeGpu(void);                           /* write the GPU curve again on the next tick (after a 9070XT tab write) */
