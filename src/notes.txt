@@ -525,3 +525,6 @@ v2.9.134
 
 v2.9.135
 - Ink: the fan rings in Fans & Temps become a large mono % over a 10-segment bar (grey, amber from 70%, red from 90%), filling smoothly. Dark and Light keep the ring.
+
+v2.9.136
+- Panel is now Alfred: new name in the window, tray, messages and logs; new icon (the butler with a GPU on the tray) and wordmark. The program file and folder stay Panel.exe / Program Files\Panel so updates and start-up keep working.

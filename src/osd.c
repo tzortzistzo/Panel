@@ -240,7 +240,7 @@ static DWORD WINAPI launchThread(LPVOID unused)
     if (!pid) {
         if (!findRtssExe(path)) {
             MessageBoxW(NULL, L"RTSS was not found in Program Files (x86)\\RivaTuner Statistics Server. "
-                              L"Start it from the Start menu, or install it from guru3d.com.", L"Panel", MB_OK | MB_ICONINFORMATION);
+                              L"Start it from the Start menu, or install it from guru3d.com.", L"Alfred", MB_OK | MB_ICONINFORMATION);
             return 0;
         }
         if ((INT_PTR)ShellExecuteW(NULL, L"open", path, NULL, NULL, SW_SHOWNORMAL) <= 32) return 0;
@@ -249,7 +249,7 @@ static DWORD WINAPI launchThread(LPVOID unused)
     /* its window: right away if it was running, after it has started otherwise */
     for (int i = 0; i < 30 && pid; i++) { if (showRtss(pid)) return 1; Sleep(100); }
     MessageBoxW(NULL, L"RTSS is running in the tray: click its icon next to the clock to open its settings.",
-                L"Panel", MB_OK | MB_ICONINFORMATION);
+                L"Alfred", MB_OK | MB_ICONINFORMATION);
     return 0;
 }
 

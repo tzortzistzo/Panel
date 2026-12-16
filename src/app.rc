@@ -1,7 +1,7 @@
 1 ICON "art/app.ico"
 2 RCDATA "art/AMDFamily17.bin"
 3 RCDATA "art/RyzenSMU.bin"
-4 RCDATA "art/panel_wordmark.png"
+4 RCDATA "art/alfred_wordmark.png"
 5 RCDATA "art/fonts/Manrope-Regular.ttf"
 6 RCDATA "art/fonts/Manrope-Medium.ttf"
 7 RCDATA "art/fonts/Manrope-SemiBold.ttf"
@@ -12,8 +12,8 @@
 1 24 "app.manifest"
 
 1 VERSIONINFO
-FILEVERSION 2,9,135,0
-PRODUCTVERSION 2,9,135,0
+FILEVERSION 2,9,136,0
+PRODUCTVERSION 2,9,136,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x40004L
@@ -25,12 +25,12 @@ BEGIN
     BLOCK "040904b0"
     BEGIN
       VALUE "CompanyName", "Personal build"
-      VALUE "FileDescription", "Panel - Custom Controller"
-      VALUE "FileVersion", "2.9.135.0"
+      VALUE "FileDescription", "Alfred - Custom Controller"
+      VALUE "FileVersion", "2.9.136.0"
       VALUE "InternalName", "Panel"
       VALUE "OriginalFilename", "Panel.exe"
-      VALUE "ProductName", "Panel"
-      VALUE "ProductVersion", "2.9.135.0"
+      VALUE "ProductName", "Alfred"
+      VALUE "ProductVersion", "2.9.136.0"
     END
   END
   BLOCK "VarFileInfo"

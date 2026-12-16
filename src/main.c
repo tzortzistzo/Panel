@@ -853,7 +853,7 @@ static void schtasks(const wchar_t *args, int *rc)
     if (rc) *rc = r;
 }
 
-static int taskExists(void) { int rc = -1; schtasks(L"/query /tn \"Panel\"", &rc); return rc == 0; }
+static int taskExists(void) { int rc = -1; schtasks(L"/query /tn \"Alfred\"", &rc); return rc == 0; }
 
 /* the installed copy: %ProgramFiles%\Panel\Panel.exe (only administrators can change it) */
 static void installDir(wchar_t *dir)              /* dir: MAX_PATH */
@@ -911,7 +911,7 @@ static int createTask(void)
     swprintf(xml, 8192,
         L"<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n"
         L"<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n"
-        L"<RegistrationInfo><Description>Starts Panel at sign-in</Description></RegistrationInfo>\r\n"
+        L"<RegistrationInfo><Description>Starts Alfred at sign-in</Description></RegistrationInfo>\r\n"
         L"<Triggers><LogonTrigger><Enabled>true</Enabled><UserId>%ls</UserId></LogonTrigger></Triggers>\r\n"
         L"<Principals><Principal id=\"Author\"><UserId>%ls</UserId><LogonType>InteractiveToken</LogonType>"
         L"<RunLevel>HighestAvailable</RunLevel></Principal></Principals>\r\n"
@@ -938,7 +938,7 @@ static int createTask(void)
     WriteFile(f, xml, (DWORD)(lstrlenW(xml) * sizeof(wchar_t)), &w, NULL);
     CloseHandle(f);                                    /* closed first: schtasks can't read a file we still hold for writing */
     wchar_t args[MAX_PATH + 80];
-    StringCchPrintfW(args, ARRAYSIZE(args), L"/create /tn \"Panel\" /xml \"%ls\" /f", path);
+    StringCchPrintfW(args, ARRAYSIZE(args), L"/create /tn \"Alfred\" /xml \"%ls\" /f", path);
     int rc = -1;
     schtasks(args, &rc);
     DeleteFileW(path);
@@ -978,7 +978,7 @@ static DWORD WINAPI autostartThread(LPVOID arg)
     if (what == 1) { removeRunKey(); failed = !createTask(); }
     if (what == 2) {
         removeRunKey();
-        schtasks(L"/delete /tn \"Panel\" /f", NULL);
+        schtasks(L"/delete /tn \"Alfred\" /f", NULL);
         schtasks(L"/delete /tn \"AIOControl\" /f", NULL);
         schtasks(L"/delete /tn \"TitanControl\" /f", NULL);
     }
@@ -1205,7 +1205,7 @@ static void gauge(float cx, float cy, float r, float pw, int pct, ARGB c)
     GdipDeletePen(pen);
 }
 
-/* the white "PANEL" wordmark (resource 4), tinted to the theme's text colour */
+/* the white "ALFRED" wordmark (resource 4), tinted to the theme's text colour */
 static GpImage *wordmarkImage(void)
 {
     static GpImage *img;
@@ -1242,13 +1242,13 @@ static void drawWordmark(float x, float y, float w, float h)
 {
     GpImage *img = wordmarkImage();
     if (!img || !G) {
-        text(L"PANEL", x, y, w, h, h * 0.72f, 1, T.text, 0);
+        text(L"ALFRED", x, y, w, h, h * 0.72f, 1, T.text, 0);
         return;
     }
     UINT iw = 0, ih = 0;
     GdipGetImageWidth(img, &iw);
     GdipGetImageHeight(img, &ih);
-    if (!iw || !ih) { text(L"PANEL", x, y, w, h, h * 0.72f, 1, T.text, 0); return; }
+    if (!iw || !ih) { text(L"ALFRED", x, y, w, h, h * 0.72f, 1, T.text, 0); return; }
     ColorMatrix cm;
     memset(&cm, 0, sizeof cm);
     cm.m[0][0] = ((T.text >> 16) & 0xFF) / 255.0f;
@@ -1339,11 +1339,11 @@ static void paintHeader(void)
         if (!gv->ok) lstrcpyW(sub, L"Reading\x2026");
         else swprintf(sub, 160, L"%ls \x00B7 %ls", gv->cur.name[0] ? gv->cur.name : L"Radeon", gtStatus(gv, &c));
     } else if (g_tab == 5) {
-        swprintf(sub, 160, L"Panel %ls \x00B7 start-up and updates", PANEL_VERSION);
+        swprintf(sub, 160, L"Alfred %ls \x00B7 start-up and updates", PANEL_VERSION);
     } else if (g_tab == 6) {
         lstrcpyW(sub, L"Record everything while you play, then compare two runs");
     } else if (g_tab == 7) {
-        lstrcpyW(sub, L"What Panel watches, what it saw, and why it thinks so");
+        lstrcpyW(sub, L"What Alfred watches, what it saw, and why it thinks so");
     } else if (g_tab == 4) {
         const OsdView *ov = osdView();
         lstrcpyW(sub, !ov->ok ? L"Reading\x2026" : !ov->rtssProc ? L"RTSS is not running" : ov->rtss == RT_OK ? L"Showing in games through RTSS" :
@@ -1355,7 +1355,7 @@ static void paintHeader(void)
         else {
             int on = 0;
             for (int t = 0; t < FAN_NT; t++) if (fv->ctl[t] == FCTL_ON || fv->ctl[t] == FCTL_SAFE) on = 1;
-            swprintf(sub, 160, L"%ls \x00B7 %ls", fv->board, on ? L"Panel control" : L"BIOS control");
+            swprintf(sub, 160, L"%ls \x00B7 %ls", fv->board, on ? L"Alfred control" : L"BIOS control");
         }
     } else switch (g_st.state) {
     case LK_OK: {
@@ -1893,7 +1893,7 @@ static void paintPump(void)
         } else if (cs.state == CAL_DONE || cs.state == CAL_FAILED) {
             textWrap(cs.msg, x + 16, yy + 6, COLW - 32, ROW - 8, 11.5f, cs.state == CAL_FAILED ? C_AMBER : T.sub);
         } else {
-            textWrap(L"About 60\x2013" L"90 min, PC idle. Panel cycles the lights by itself "
+            textWrap(L"About 60\x2013" L"90 min, PC idle. Alfred cycles the lights by itself "
                      L"and waits for the liquid to settle at each step.", x + 16, yy + 6, COLW - 32, ROW - 8, 11, T.sub);
         }
     }
@@ -2081,7 +2081,7 @@ static void paintFooter(void)
     {                                                    /* the version; an update shows here too (Settings has the rest) */
         wchar_t uv[24], uw[96], ut[80];
         int us = updState(uv, 24, uw, 96);
-        swprintf(ut, 80, L"Panel %ls", PANEL_VERSION);
+        swprintf(ut, 80, L"Alfred %ls", PANEL_VERSION);
         text(ut, x + 16, fy + 6, 140, 28, 11.5f, 0, T.faint, 0);
         float ux = x + 16 + textW(ut, 11.5f, 0) + 20;   /* room for the dot between, both sides alike */
         if (us == UPD_AVAILABLE) {
@@ -2216,7 +2216,7 @@ static void paintTune(void)
     if (v->ok) zone(H_TCSAVE, x, by, 160, 36, 0, 0);
     button(H_TCCHECK, x + 170, by + 4, 104, 28, L"Check now");
     textWrap(L"Read-only: reads the Curve Optimizer (PawnIO + RyzenSMU), the memory speed (SMBIOS) and the Radeon tuning (AMD ADLX), "
-             L"and compares them with the setup you saved. When Panel starts with Windows it checks again a minute later "
+             L"and compares them with the setup you saved. When Alfred starts with Windows it checks again a minute later "
              L"and opens this tab if something changed.",
              x + 16, by + 50, COLW - 32, 80, 11, T.faint);
 
@@ -2247,7 +2247,7 @@ static void paintTune(void)
         lstrcpyW(r.label, L"Fans");
         if (!fv->ok) r.st = TS_WAIT;
         else if (fv->chkSt == 0) { r.st = TS_NA; lstrcpyW(r.val, L"BIOS / driver"); }
-        else if (GetTickCount64() - fv->at > 8000) { r.st = TS_BAD; lstrcpyW(r.sub, L"Panel's fan loop has stopped"); }
+        else if (GetTickCount64() - fv->at > 8000) { r.st = TS_BAD; lstrcpyW(r.sub, L"Alfred's fan loop has stopped"); }
         else if (fv->chkSt == 1) { r.st = TS_OK; lstrcpynW(r.sub, fv->chk, 120); }
         else { r.st = TS_BAD; lstrcpynW(r.sub, fv->chk, 120); }
         float fy = G_Y + 4 * ROW + 16;
@@ -2464,7 +2464,7 @@ static void cpuFansCheck(void)
     g_cpuFansUi = on;
     fanSetCpuFans(on);
     regSet(L"CpuFansOnBoard", (DWORD)on);
-    logAdd(LG_INFO, on ? L"Fans found on the board's CPU_FAN and none on the AIO hub: Panel controls them as Radiator Fans (AIO fan curve)"
+    logAdd(LG_INFO, on ? L"Fans found on the board's CPU_FAN and none on the AIO hub: Alfred controls them as Radiator Fans (AIO fan curve)"
                        : L"The AIO hub has its own fans again: CPU_FAN goes back to BIOS");
     if (!on && g_fcurve == FT_CPU) g_fcurve = FT_CHASSIS;
     redraw();
@@ -2726,7 +2726,7 @@ static const wchar_t *ctlTag(const FanView *v, int t, ARGB *c, wchar_t *buf)
             return buf;
         }
     case FCTL_SAFE: *c = C_AMBER; return L"Sensor lost \x00B7 100%";
-    case FCTL_WAIT: if (v->waitS > 0) { swprintf(buf, 48, L"Panel in %d s", v->waitS); return buf; } return L"Waiting for the sensor";
+    case FCTL_WAIT: if (v->waitS > 0) { swprintf(buf, 48, L"Alfred in %d s", v->waitS); return buf; } return L"Waiting for the sensor";
     case FCTL_BLOCKED: *c = C_AMBER; return L"Fan Control is running";
     case FCTL_ERR: *c = C_RED; return L"Write failed";
     default: return t == FT_GPU ? L"Driver" : L"BIOS";
@@ -2750,7 +2750,7 @@ static const wchar_t *sioHint(int s)
 {
     switch (s) {
     case SIO_NO_PAWNIO: return L"Install LibreHardwareMonitor once (it sets up PawnIO)";
-    case SIO_NO_ACCESS: return L"Run Panel as administrator";
+    case SIO_NO_ACCESS: return L"Run Alfred as administrator";
     case SIO_NO_MODULE: return L"PawnIO refused the LpcIO module";
     case SIO_BUSY: return L"Another program holds the ISA bus; retrying";
     case SIO_NOT_FOUND: return L"No Nuvoton Super I/O at 0x2E / 0x4E";
@@ -2860,7 +2860,7 @@ static void paintFans(void)
         k++;
     }
     float wy = G_Y + k * FROW_H + 8;
-    if (v->fanControlRunning) { text(L"Fan Control is running \x2014 close it to let Panel control the fans", x + 4, wy, COLW, 18, 11, 0, C_AMBER, 0); wy += 18; }
+    if (v->fanControlRunning) { text(L"Fan Control is running \x2014 close it to let Alfred control the fans", x + 4, wy, COLW, 18, 11, 0, C_AMBER, 0); wy += 18; }
     if (v->warn[0]) { text(v->warn, x + 4, wy, COLW, 18, 11, 0, C_AMBER, 0); wy += 18; }
 
     /* sensors */
@@ -2966,12 +2966,12 @@ static void paintFans(void)
     } else switch (v->ctl[t]) {
     case FCTL_ON: fmtTemp(v->inT[t], tv); swprintf(nowS, 120, L"Now %ls \x2192 %d%%", tv, v->outPct[t]); break;
     case FCTL_SAFE: nc = C_AMBER; lstrcpyW(nowS, L"Sensor lost \x2014 running at 100%"); break;
-    case FCTL_WAIT: if (v->waitS > 0) swprintf(nowS, 120, L"Panel takes over in %d s", v->waitS); else lstrcpyW(nowS, L"Waiting for the sensor"); break;
-    case FCTL_BLOCKED: nc = C_AMBER; lstrcpyW(nowS, L"Close Fan Control to let Panel control the fans"); break;
+    case FCTL_WAIT: if (v->waitS > 0) swprintf(nowS, 120, L"Alfred takes over in %d s", v->waitS); else lstrcpyW(nowS, L"Waiting for the sensor"); break;
+    case FCTL_BLOCKED: nc = C_AMBER; lstrcpyW(nowS, L"Close Fan Control to let Alfred control the fans"); break;
     case FCTL_ERR: nc = C_RED; lstrcpyW(nowS, L"Couldn't write the fan setting"); break;
     case FCTL_NA: lstrcpyW(nowS, t == FT_GPU ? L"The Radeon's fan tuning isn't available" : L"This fan can't be controlled here"); break;
     default:
-        if (!g_fcfg.master) lstrcpyW(nowS, L"Turn on Panel control to use the curves");
+        if (!g_fcfg.master) lstrcpyW(nowS, L"Turn on Alfred control to use the curves");
         else lstrcpyW(nowS, t == FT_GPU ? L"Off for the GPU \x2014 the driver keeps control" : L"Off for this fan \x2014 BIOS keeps control");
     }
     float bw = pumpFixedShown() ? 0 : cvButtons(x, y);
@@ -3094,9 +3094,9 @@ static const wchar_t *gtStatus(const GtView *v, ARGB *c)
     switch (v->state) {
     case GT_NA: return L"No Radeon with manual tuning";
     case GT_WAIT: { static wchar_t b[48]; swprintf(b, 48, L"Applying in %d s", v->waitS); return b; }
-    case GT_APPLIED: *c = C_ACCENT(); return v->matches ? L"Applied by Panel" : L"Applying\x2026";
+    case GT_APPLIED: *c = C_ACCENT(); return v->matches ? L"Applied by Alfred" : L"Applying\x2026";
     case GT_REAPPLIED: *c = C_ACCENT(); return L"Re-applied (changed externally)";
-    case GT_BLOCKED: *c = C_AMBER; return L"Close MSI Afterburner to let Panel apply";
+    case GT_BLOCKED: *c = C_AMBER; return L"Close MSI Afterburner to let Alfred apply";
     case GT_CRASH: *c = C_AMBER; return L"Last apply may have crashed. Apply again?";
     case GT_PAUSED: *c = C_AMBER; return L"Changed externally 3 times in a minute \x00B7 paused";
     case GT_ERROR: *c = C_RED; return L"Apply failed \x00B7 see Copy diagnostics";
@@ -3104,7 +3104,7 @@ static const wchar_t *gtStatus(const GtView *v, ARGB *c)
         static wchar_t b[96];
         static const wchar_t *const kn[GK_N] = { L"Core voltage", L"Power limit", L"Max core clock", L"Min core clock", L"VRAM clock", L"TDC" };
         *c = C_AMBER;
-        if (v->rejKey == GK_FMAX && v->rejHave > v->rejWant) swprintf(b, 96, L"Max core clock: %+d is the lowest Panel can set (Adrenalin goes lower)", v->rejHave);
+        if (v->rejKey == GK_FMAX && v->rejHave > v->rejWant) swprintf(b, 96, L"Max core clock: %+d is the lowest Alfred can set (Adrenalin goes lower)", v->rejHave);
         else if (v->rejKey >= 0 && v->rejKey < GK_N) swprintf(b, 96, L"The card didn't take %ls %+d (kept %+d)", kn[v->rejKey], v->rejWant, v->rejHave);
         else lstrcpyW(b, L"The card didn't take the profile");
         return b;
@@ -3751,7 +3751,7 @@ static void paintGpuTune(void)
             if (ov->cf[i].what & CF_GPU) { if (cl[0]) wcsncat(cl, L", ", 159 - wcslen(cl)); wcsncat(cl, ov->cf[i].name, 159 - wcslen(cl)); }
         if (cl[0]) {
             wchar_t t2[200];
-            swprintf(t2, 200, L"Also tuning the GPU: %ls%ls", cl, v->afterburner ? L" (Panel waits until it closes)" : L"");
+            swprintf(t2, 200, L"Also tuning the GPU: %ls%ls", cl, v->afterburner ? L" (Alfred waits until it closes)" : L"");
             text(t2, x + 16, ny, COLW - 32, 18, 11.5f, 1, C_AMBER, 0);
             ny += 22;
         } else if (v->afterburner) { text(L"MSI Afterburner is running", x + 16, ny, COLW - 32, 18, 11.5f, 1, C_AMBER, 0); ny += 22; }
@@ -3767,7 +3767,7 @@ static void paintGpuTune(void)
         ny += 22;
     }
     textWrap(L"Test new values with a stress test and games before turning on Apply at startup. "
-             L"If the driver crashes it resets to stock, and Panel stops applying.",
+             L"If the driver crashes it resets to stock, and Alfred stops applying.",
              x + 16, ny, COLW - 32 - 124, 64, 11, T.faint);
     {
         int copied = g_copiedAt && GetTickCount() - g_copiedAt < 1600;
@@ -3903,7 +3903,7 @@ static void paintOverlay(void)
     y = G_Y + (OI_N - OI_VRAM) * 44.0f + 16;
     sectionTitle(L"Other software", x, y);
     y = conflictList(x, y + 28, CF_GPU | CF_OSD | CF_FANS | CF_AIO, 4) + 10;
-    textWrap(L"Panel only sends text to RTSS: nothing is added to the game, so anti-cheat sees the same RTSS as before. "
+    textWrap(L"Alfred only sends text to RTSS: nothing is added to the game, so anti-cheat sees the same RTSS as before. "
              L"Keep RTSS installed and starting with Windows after removing Afterburner.",
              x + 22, y, COLW - 44, 60, 11, T.faint);
 }
@@ -3912,7 +3912,7 @@ static void paintOverlay(void)
 static void paintSettings(void)
 {
     float x = LCOL, R = x + COLW - 16, y;
-    sectionTitleSub(L"General", L"Panel itself", x, SEC_Y);
+    sectionTitleSub(L"General", L"Alfred itself", x, SEC_Y);
     group(x, G_Y, 3 * ROW);
     y = G_Y;
     rowLabel(x, y, ROW, L"Start with Windows", L"runs in the tray after sign-in", 260);
@@ -3952,7 +3952,7 @@ static void paintSettings(void)
     if (us == UPD_AVAILABLE) {
         wchar_t b[48];
         swprintf(b, 48, L"Update to %ls", uv);
-        rowLabel(x, y, ROW, L"Update", L"installs and restarts Panel", 220);
+        rowLabel(x, y, ROW, L"Update", L"installs and restarts Alfred", 220);
         button(H_UPDATE, R - 150, y + ROW / 2.0f - 16, 150, 32, b);
     } else {
         rowLabel(x, y, ROW, L"Check now", NULL, 160);
@@ -4409,7 +4409,7 @@ static void paintTests(void)
         }
     }
     textWrap(L"Start, then play for 15 minutes or more. It records every second and stops by itself 20 s after the game closes. "
-             L"Compare \"last 4 min\": the steady state under load. Green: the best of the tests. Files: %LOCALAPPDATA%\\Panel\\tests",
+             L"Compare \"last 4 min\": the steady state under load. Green: the best of the tests. Files: %LOCALAPPDATA%\\Alfred\\tests",
              x + 16, G_Y + TEST_N * ROW + 6, W - 32, 30, 11, T.sub);
 
     /* the table (roomier since 2.9.126): the readings in four blocks (temperatures, GPU work, board and drives,
@@ -4511,7 +4511,7 @@ static void paintLogs(void)
 {
     float x = LCOL;
     const ARGB OK = ARGBC(0x10B981), WARN = C_AMBER, NONE = T.faint;
-    sectionTitleSub(L"Health", L"what Panel watches", x, SEC_Y);
+    sectionTitleSub(L"Health", L"what Alfred watches", x, SEC_Y);
     const float rh = 50;
     int nrows = 7;
     group(x, G_Y, nrows * rh);
@@ -4785,7 +4785,7 @@ static void logShow(void)
         RECT r;
         GetWindowRect(g_hwnd, &r);
         int w = (int)(620 * g_dpiScale), hh = (int)(420 * g_dpiScale);
-        g_logWnd = CreateWindowExW(0, L"PanelLogs", L"Panel · logs", WS_OVERLAPPEDWINDOW, r.left + 40, r.top + 60, w, hh, g_hwnd, NULL, g_inst, NULL);
+        g_logWnd = CreateWindowExW(0, L"PanelLogs", L"Alfred · logs", WS_OVERLAPPEDWINDOW, r.left + 40, r.top + 60, w, hh, g_hwnd, NULL, g_inst, NULL);
         if (!g_logWnd) return;
         g_logEdit = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
                                     0, 0, 10, 10, g_logWnd, NULL, g_inst, NULL);
@@ -4810,7 +4810,7 @@ static void logShow(void)
 static DWORD WINAPI healFans(LPVOID p) { (void)p; fanRestoreBoard(); return 0; }
 static void selfRestart(const wchar_t *why, const wchar_t *flag)
 {
-    logAdd(LG_ERR, L"%ls: restarting Panel", why);
+    logAdd(LG_ERR, L"%ls: restarting Alfred", why);
     HANDLE ft = CreateThread(NULL, 0, healFans, NULL, 0, NULL);   /* the stuck thread may hold the port lock: wait 2 s at most */
     if (ft) { WaitForSingleObject(ft, 2000); CloseHandle(ft); }
     wchar_t self[MAX_PATH], cl[MAX_PATH + 64];
@@ -5071,14 +5071,14 @@ static void statusTick(void)
         for (int t = 0; t < FAN_NT; t++) {
             int c = fv->ctl[t];
             if (c == lastCtl[t]) continue;
-            const wchar_t *d = c == FCTL_ON ? L"controlled by Panel" : c == FCTL_WAIT ? L"waiting (start delay)" : c == FCTL_SAFE ? L"SAFE MODE: sensor lost, 100%" :
+            const wchar_t *d = c == FCTL_ON ? L"controlled by Alfred" : c == FCTL_WAIT ? L"waiting (start delay)" : c == FCTL_SAFE ? L"SAFE MODE: sensor lost, 100%" :
                                c == FCTL_BLOCKED ? L"blocked: Fan Control is running" : c == FCTL_ERR ? L"write failed" : c == FCTL_NA ? L"not available" : L"BIOS / driver";
             logAdd(c == FCTL_SAFE || c == FCTL_ERR ? LG_ERR : c == FCTL_BLOCKED ? LG_WARN : LG_INFO, L"%ls: %ls", fn[t], d);
             lastCtl[t] = c;
         }
         static int lastGl;
         if (fv->gpuGlitch != lastGl) {
-            if (fv->gpuGlitch > lastGl) logAdd(LG_WARN, L"GPU fan: a reading from the AMD driver failed; Panel kept control with the last reading (%d so far)", fv->gpuGlitch);
+            if (fv->gpuGlitch > lastGl) logAdd(LG_WARN, L"GPU fan: a reading from the AMD driver failed; Alfred kept control with the last reading (%d so far)", fv->gpuGlitch);
             lastGl = fv->gpuGlitch;
         }
         int stalled = GetTickCount64() - fv->at > 8000;
@@ -5616,7 +5616,7 @@ static void profileMenu(HWND hwnd)
     else if (cmd == 3 && g_set.nprof > 1) {
         wchar_t q[96];
         StringCchPrintfW(q, ARRAYSIZE(q), L"Delete the profile \"%ls\"?", curProf()->name);
-        if (MessageBoxW(hwnd, q, L"Panel", MB_OKCANCEL | MB_ICONQUESTION) == IDOK) {
+        if (MessageBoxW(hwnd, q, L"Alfred", MB_OKCANCEL | MB_ICONQUESTION) == IDOK) {
             for (int i = g_set.active; i < g_set.nprof - 1; i++) g_set.prof[i] = g_set.prof[i + 1];
             g_set.nprof--;
             if (g_set.active >= g_set.nprof) g_set.active = g_set.nprof - 1;
@@ -6196,7 +6196,7 @@ static void copySetup(HWND hwnd)
     const Profile *p = curProf();
     const wchar_t *sens = p->sensor == SENS_CPU ? L"CPU" : L"liquid";
 #define ADD(...) do { if (n < 5999) { int k_ = swprintf(s + n, 6000 - n, __VA_ARGS__); if (k_ > 0) n += k_; else { n = 5999; s[n] = 0; } } } while (0)
-    ADD(L"Panel \x2014 current setup\r\n");
+    ADD(L"Alfred \x2014 current setup\r\n");
     ADD(L"Cooler: %ls (hub firmware %ls)\r\n", g_st.aioName[0] ? g_st.aioName : L"?", g_st.fw[0] ? g_st.fw : L"?");
     ADD(L"Profile: %ls \x2014 curves follow the %ls temperature\r\n\r\n", p->name, sens);
     {
@@ -6257,7 +6257,7 @@ static void trayAdd(HWND hwnd)
     g_nid.hIcon = (HICON)LoadImageW(g_inst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
                                     GetSystemMetrics(SM_CYSMICON), 0);
     if (!g_nid.hIcon) g_nid.hIcon = LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
-    lstrcpyW(g_nid.szTip, L"Panel");
+    lstrcpyW(g_nid.szTip, L"Alfred");
     g_trayOk = Shell_NotifyIconW(NIM_ADD, &g_nid) != FALSE;
     /* at sign-in Panel can start before the taskbar is ready and the add fails: TIMER_STATUS retries every second */
 }
@@ -6279,9 +6279,9 @@ static void trayTip(void)
     wchar_t tip[128], l[16], c[16];
     fmtTemp(g_st.liquid, l);
     fmtTemp(g_st.cpu, c);
-    if (g_st.state == LK_OK) swprintf(tip, 128, L"Panel\nLiquid %ls \x00B7 CPU %ls\n%ls", l, c, curProf()->name);
-    else if (g_st.state == LK_ICUE) lstrcpyW(tip, L"Panel \x2014 paused, iCUE is running");
-    else lstrcpyW(tip, L"Panel \x2014 hub not connected");
+    if (g_st.state == LK_OK) swprintf(tip, 128, L"Alfred\nLiquid %ls \x00B7 CPU %ls\n%ls", l, c, curProf()->name);
+    else if (g_st.state == LK_ICUE) lstrcpyW(tip, L"Alfred \x2014 paused, iCUE is running");
+    else lstrcpyW(tip, L"Alfred \x2014 hub not connected");
     if (lstrcmpW(tip, g_nid.szTip)) {
         lstrcpynW(g_nid.szTip, tip, 128);
         g_nid.uFlags = NIF_TIP;
@@ -6305,7 +6305,7 @@ static void trayMenu(HWND hwnd)
     HMENU m = CreatePopupMenu(), pm = CreatePopupMenu();
     for (int i = 0; i < g_set.nprof; i++)
         AppendMenuW(pm, MF_STRING | (i == g_set.active ? MF_CHECKED : 0), 100 + i, g_set.prof[i].name);
-    AppendMenuW(m, MF_STRING, 1, L"Open Panel");
+    AppendMenuW(m, MF_STRING, 1, L"Open Alfred");
     AppendMenuW(m, MF_POPUP, (UINT_PTR)pm, L"Profile");
     AppendMenuW(m, MF_STRING | (g_autostart == 1 ? MF_CHECKED : 0), 2, L"Start with Windows");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
@@ -6540,8 +6540,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 }
                 if (!IsWindowVisible(hwnd)) {               /* in the tray: say so once per version */
                     g_nid.uFlags = NIF_INFO;
-                    swprintf(g_nid.szInfoTitle, 64, L"Panel %ls is available", uv);
-                    lstrcpyW(g_nid.szInfo, L"Open Panel and click \"Update\" at the bottom.");
+                    swprintf(g_nid.szInfoTitle, 64, L"Alfred %ls is available", uv);
+                    lstrcpyW(g_nid.szInfo, L"Open Alfred and click \"Update\" at the bottom.");
                     g_nid.dwInfoFlags = NIIF_INFO;
                     Shell_NotifyIconW(NIM_MODIFY, &g_nid);
                 }
@@ -6562,7 +6562,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (IsWindowVisible(hwnd) && !IsIconic(hwnd)) swprintf(ra, 80, L"--updated --tab=%d --at=%ld,%ld", g_tab, wr.left, wr.top);   /* same page, same place */
             else lstrcpyW(ra, L"--tray --updated");
             if (updRelaunch(ra)) { DestroyWindow(hwnd); return 0; }
-            logAdd(LG_WARN, L"Updated to %ls, but it couldn't be started: start Panel again", uv);
+            logAdd(LG_WARN, L"Updated to %ls, but it couldn't be started: start Alfred again", uv);
         }
         if (IsWindowVisible(hwnd) && !IsIconic(hwnd)) redraw();
         return 0;
@@ -6594,7 +6594,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         g_autostart = (int)wp;
         if (lp) MessageBoxW(hwnd, L"Windows Task Scheduler didn't accept the start-up task, so this is still off.\n\n"
                                   L"Make sure the app runs as administrator (it asks when it starts) and try again.",
-                            L"Panel", MB_OK | MB_ICONWARNING);
+                            L"Alfred", MB_OK | MB_ICONWARNING);
         redraw();
         return 0;
     case WM_X_STATUS: {
@@ -6713,7 +6713,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (tcView()->bad && tcView()->tracked &&
                 MessageBoxW(hwnd, L"Some values are different from what you saved before.\n\n"
                                   L"Save what is applied right now as your setup instead?",
-                            L"Panel", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) break;
+                            L"Alfred", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) break;
             tcSaveBaseline();
             g_tcSavedAt = GetTickCount();
             if (!g_tcSavedAt) g_tcSavedAt = 1;
@@ -6725,8 +6725,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             MessageBoxW(hwnd, L"The CPU/RAM tab reads the Curve Optimizer values straight from the CPU through PawnIO, "
                               L"the small signed driver LibreHardwareMonitor installs.\n\n"
                               L"\x2022 Install LibreHardwareMonitor once (it sets up PawnIO), and\n"
-                              L"\x2022 run Panel as administrator (it asks when it starts).",
-                        L"Panel", MB_OK | MB_ICONINFORMATION);
+                              L"\x2022 run Alfred as administrator (it asks when it starts).",
+                        L"Alfred", MB_OK | MB_ICONINFORMATION);
             break;
         case H_FMASTER:                                  /* in Settings since 2.9.8x: changed() only reached the fans from the Fans tab */
             g_fcfg.master = !g_fcfg.master;
@@ -6756,10 +6756,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             break;
         case H_GTSTART:
             gtEditSync();
-            if (!g_gtEdit.atStartup && MessageBoxW(hwnd, L"Apply this profile every time Panel starts (and after sleep)?\n\n"
+            if (!g_gtEdit.atStartup && MessageBoxW(hwnd, L"Apply this profile every time Alfred starts (and after sleep)?\n\n"
                                                         L"Turn this on only after the values held up in a stress test and in games. "
-                                                        L"If the driver crashes, Panel stops applying until you press Apply again.",
-                                                  L"Panel", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) break;
+                                                        L"If the driver crashes, Alfred stops applying until you press Apply again.",
+                                                  L"Alfred", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) break;
             g_gtEdit.atStartup = !g_gtEdit.atStartup; gtSetProfile(&g_gtEdit); redraw();
             break;
         case H_GTCUR: {
@@ -6826,8 +6826,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case H_OSDON: g_osd.on = !g_osd.on; saveOsd(); redraw(); break;
         case H_OSDITEM: if (val >= 0 && val < OI_N) { g_osd.mask ^= 1u << val; saveOsd(); redraw(); } break;
         case H_GTRESET:
-            if (MessageBoxW(hwnd, L"Set the values Panel changes (the profile's) back to the card's stock values?",
-                            L"Panel", MB_OKCANCEL | MB_ICONQUESTION) == IDOK) gtResetStock();
+            if (MessageBoxW(hwnd, L"Set the values Alfred changes (the profile's) back to the card's stock values?",
+                            L"Alfred", MB_OKCANCEL | MB_ICONQUESTION) == IDOK) gtResetStock();
             break;
         case H_FEN: if (val >= 0 && val < FAN_NT) { g_fcfg.en[val] = !g_fcfg.en[val]; changed(); } break;
         case H_FCURVE: if (val >= 0 && val < 4) val = kCurveOrder[val]; else break;
@@ -6909,8 +6909,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             int n = updList(it, UPD_LISTMAX);
             if (val < 0 || val >= n) break;
             wchar_t q[160];
-            swprintf(q, 160, L"Install Panel %ls now? Panel restarts with it.", it[val].ver);
-            if (MessageBoxW(hwnd, q, L"Panel", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) break;
+            swprintf(q, 160, L"Install Alfred %ls now? Alfred restarts with it.", it[val].ver);
+            if (MessageBoxW(hwnd, q, L"Alfred", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) break;
             logAdd(LG_INFO, L"Installing %ls from Settings (now %ls)", it[val].ver, PANEL_VERSION);
             updInstallItem(&it[val]);
             redraw();
@@ -6956,8 +6956,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             LkCalStatus cs;
             lkCalGet(&cs);
             if (cs.state == CAL_RUNNING) lkCalCancel();
-            else if (MessageBoxW(hwnd, L"Panel will measure how much the pump's LEDs warm the liquid sensor.\n\n"
-                                 L"Leave the PC idle for about 60\x2013" L"90 minutes (no games, no heavy work); each step waits until the liquid has settled. Panel turns the LEDs off, "
+            else if (MessageBoxW(hwnd, L"Alfred will measure how much the pump's LEDs warm the liquid sensor.\n\n"
+                                 L"Leave the PC idle for about 60\x2013" L"90 minutes (no games, no heavy work); each step waits until the liquid has settled. Alfred turns the LEDs off, "
                                  L"then red, green, blue, white 50% and white 100%, waiting each time for the liquid to settle, "
                                  L"and holds the pump and fans steady meanwhile. Your lighting comes back at the end.\n\nStart now?",
                                  L"Calibrate LED heat", MB_OKCANCEL | MB_ICONINFORMATION) == IDOK) {
@@ -7104,17 +7104,17 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case H_DELPT: delPoint(val); break;
         case H_AUTOSTART: if (g_autostart >= 0) { autostartAsync(g_autostart == 1 ? 2 : 1); g_autostart = -1; redraw(); } break;
         case H_QUITICUE:
-            if (MessageBoxW(hwnd, L"Close iCUE now? Panel will take over the lighting and the fan curves.\n\n"
+            if (MessageBoxW(hwnd, L"Close iCUE now? Alfred will take over the lighting and the fan curves.\n\n"
                                   L"To keep it that way, uninstall iCUE (or turn off its \"Start with Windows\").",
-                            L"Panel", MB_OKCANCEL | MB_ICONINFORMATION) == IDOK) quitIcue();
+                            L"Alfred", MB_OKCANCEL | MB_ICONINFORMATION) == IDOK) quitIcue();
             break;
         case H_CPUINFO:
-            MessageBoxW(hwnd, L"Panel reads the CPU temperature directly through PawnIO, the small driver "
+            MessageBoxW(hwnd, L"Alfred reads the CPU temperature directly through PawnIO, the small driver "
                               L"LibreHardwareMonitor installs. It shows up when:\n\n"
                               L"\x2022 PawnIO is installed (Settings \x2192 Apps should list it), and\n"
-                              L"\x2022 Panel runs as administrator (it asks for this when it starts).\n\n"
+                              L"\x2022 Alfred runs as administrator (it asks for this when it starts).\n\n"
                               L"If PawnIO isn't there, LibreHardwareMonitor's Remote Web Server (port 8085) works as a fallback.",
-                        L"Panel", MB_OK | MB_ICONINFORMATION);
+                        L"Alfred", MB_OK | MB_ICONINFORMATION);
             break;
         default:
             ReleaseCapture();
@@ -7227,7 +7227,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (!regGet(L"TrayTipShown", 0)) {
             regSet(L"TrayTipShown", 1);
             g_nid.uFlags = NIF_INFO;
-            lstrcpyW(g_nid.szInfoTitle, L"Panel is still running");
+            lstrcpyW(g_nid.szInfoTitle, L"Alfred is still running");
             lstrcpyW(g_nid.szInfo, L"It keeps your curves and lighting going from the tray. Right-click the icon to exit.");
             g_nid.dwInfoFlags = NIIF_INFO;
             Shell_NotifyIconW(NIM_MODIFY, &g_nid);
@@ -7244,7 +7244,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_DESTROY:
         KillTimer(hwnd, TIMER_SAVE);
-        recStop(L"Panel closed");
+        recStop(L"Alfred closed");
         fanRestoreAll(1);
         gtStop();
         osdStop();
@@ -7282,7 +7282,7 @@ static LONG WINAPI fanCrash(EXCEPTION_POINTERS *e)
         for (const wchar_t *q = mod; *q; q++) if (*q == L'\\') base = q + 1;
         SYSTEMTIME st;
         GetLocalTime(&st);
-        swprintf(line, 400, L"%04d-%02d-%02d %02d:%02d:%02d  ERROR  Panel crashed: %08lX in %ls+0x%llX (thread %lu); restarting",
+        swprintf(line, 400, L"%04d-%02d-%02d %02d:%02d:%02d  ERROR  Alfred crashed: %08lX in %ls+0x%llX (thread %lu); restarting",
                  st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, (unsigned long)code, base, (unsigned long long)off,
                  (unsigned long)GetCurrentThreadId());
         logFile(line);
@@ -7375,7 +7375,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
         g_zoom = zp / 100.0f;
     }
     g_winH = layoutHeight();
-    g_hwnd = CreateWindowExW(0, wc.lpszClassName, L"Panel", style, CW_USEDEFAULT, CW_USEDEFAULT,
+    g_hwnd = CreateWindowExW(0, wc.lpszClassName, L"Alfred", style, CW_USEDEFAULT, CW_USEDEFAULT,
                              WIN_W, g_winH, NULL, NULL, hInst, NULL);
     typedef BOOL (WINAPI *PFN_MsgFilter)(HWND, UINT, DWORD, void *);
     PFN_MsgFilter mf = (PFN_MsgFilter)(void *)GetProcAddress(GetModuleHandleW(L"user32"), "ChangeWindowMessageFilterEx");
@@ -7408,10 +7408,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
     osdStart(g_hwnd, WM_X_OSD);
     /* the status dot: red until the start delay (started with Windows) or a few seconds of readings have passed */
     g_checksAt = g_startAt + (ULONGLONG)(startDelay ? (g_fcfg.delay > 5 ? g_fcfg.delay : 5) : 5) * 1000;
-    if (updated) logAdd(LG_INFO, L"Panel %ls started after an update", PANEL_VERSION);
-    else if (healed) logAdd(LG_WARN, L"Panel %ls started again by itself (self-healing): the fan loop had stopped", PANEL_VERSION);
-    else if (afterCrash) logAdd(LG_WARN, L"Panel %ls started again after a crash (GPU tuning: not applied by itself; Apply when ready)", PANEL_VERSION);
-    else logAdd(LG_INFO, L"Panel %ls started%ls", PANEL_VERSION, startHidden ? L" with Windows" : L"");
+    if (updated) logAdd(LG_INFO, L"Alfred %ls started after an update", PANEL_VERSION);
+    else if (healed) logAdd(LG_WARN, L"Alfred %ls started again by itself (self-healing): the fan loop had stopped", PANEL_VERSION);
+    else if (afterCrash) logAdd(LG_WARN, L"Alfred %ls started again after a crash (GPU tuning: not applied by itself; Apply when ready)", PANEL_VERSION);
+    else logAdd(LG_INFO, L"Alfred %ls started%ls", PANEL_VERSION, startHidden ? L" with Windows" : L"");
     updStart(g_hwnd, WM_X_UPD);
     updSetLocked(regGet(L"UpdLocked", 0) != 0);
     g_cpuFansUi = regGet(L"CpuFansOnBoard", 0) != 0;
@@ -7562,7 +7562,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
         regSet(L"GpuQuiet2", 1);
         logAdd(LG_INFO, L"GPU fan: new Quiet curve in use (30/18 56/24 63/27 68/29 72/31 77/38 82/55 87/100); Normal kept as it was");
     }
-    if (g_fanCfgFromBak) { logAdd(LG_WARN, L"Fan settings were unreadable (an older Panel ran?): restored from the backup copy"); saveFanCfg(); }
+    if (g_fanCfgFromBak) { logAdd(LG_WARN, L"Fan settings were unreadable (an older Alfred ran?): restored from the backup copy"); saveFanCfg(); }
     if (!regGet(L"FanFix104", 0)) {                      /* 2.9.104, once: the rest of what the old Panel 2.9.7 reset on 13 Dec:
                                                           * the names and the top fans' curve (the last one set: 2.9.53) */
         static const unsigned char dx[5] = { 40, 55, 65, 72, 80 }, dy[5] = { 30, 35, 45, 60, 100 };

@@ -853,13 +853,13 @@ static void control(FanView *v, const GpuFanInfo *gi, ULONGLONG now)
             const wchar_t *nm = ch ? L"CPU Fan" : L"Chassis Fan";
             if (c->taken && now - c->wroteAt > 2000) {
                 if (v->ch[ch].mode > 0) swprintf(why, 120, L"%ls: %ls mode, not manual", nm, fanModeName(v->ch[ch].mode));
-                else if (v->ch[ch].pwm >= 0 && abs(v->ch[ch].pwm - c->lastPwm) > 1) swprintf(why, 120, L"%ls: PWM %d, Panel wrote %d", nm, v->ch[ch].pwm, c->lastPwm);
+                else if (v->ch[ch].pwm >= 0 && abs(v->ch[ch].pwm - c->lastPwm) > 1) swprintf(why, 120, L"%ls: PWM %d, Alfred wrote %d", nm, v->ch[ch].pwm, c->lastPwm);
             }
         }
         c = &g_c[FT_GPU];
         if (!why[0] && c->taken && gi->nst && now - c->wroteAt > 4000) {
             for (int i = 0; i < gi->nst && !why[0]; i++)
-                if (abs(gi->stSpd[i] - c->lastPct) > 1) swprintf(why, 120, L"GPU: driver curve at %d%%, Panel set %d%%", gi->stSpd[i], c->lastPct);
+                if (abs(gi->stSpd[i] - c->lastPct) > 1) swprintf(why, 120, L"GPU: driver curve at %d%%, Alfred set %d%%", gi->stSpd[i], c->lastPct);
             if (!why[0] && g_gsave.zeroSup && gi->zeroOn) lstrcpyW(why, L"GPU: zero RPM is on again");
         }
         if (!why[0] && (g_procs & PR_FANCONTROL)) lstrcpyW(why, L"Fan Control is running");
@@ -871,10 +871,10 @@ static void control(FanView *v, const GpuFanInfo *gi, ULONGLONG now)
             else if (v->ctl[t] == FCTL_ERR) swprintf(why, 120, L"%ls: the last write failed", t == FT_GPU ? L"GPU" : t == FT_CPU ? L"CPU Fan" : L"Chassis Fan");
         v->chkSt = why[0] ? 2 : 1;
         if (why[0]) lstrcpyW(v->chk, why);
-        else if (v->manual[FT_CHASSIS] >= 0) swprintf(v->chk, 120, L"Controlled by Panel \x00B7 Manual %d%%", v->manual[FT_CHASSIS]);
-        else if (v->manual[FT_CPU] >= 0) swprintf(v->chk, 120, L"Controlled by Panel \x00B7 CPU Fan manual %d%%", v->manual[FT_CPU]);
-        else if (v->manual[FT_GPU] >= 0) swprintf(v->chk, 120, L"Controlled by Panel \x00B7 GPU manual %d%%", v->manual[FT_GPU]);
-        else lstrcpyW(v->chk, L"Controlled by Panel");
+        else if (v->manual[FT_CHASSIS] >= 0) swprintf(v->chk, 120, L"Controlled by Alfred \x00B7 Manual %d%%", v->manual[FT_CHASSIS]);
+        else if (v->manual[FT_CPU] >= 0) swprintf(v->chk, 120, L"Controlled by Alfred \x00B7 CPU Fan manual %d%%", v->manual[FT_CPU]);
+        else if (v->manual[FT_GPU] >= 0) swprintf(v->chk, 120, L"Controlled by Alfred \x00B7 GPU manual %d%%", v->manual[FT_GPU]);
+        else lstrcpyW(v->chk, L"Controlled by Alfred");
     }
     LeaveCriticalSection(&g_ctlCs);
 }
@@ -1346,7 +1346,7 @@ void fanDiag(wchar_t *out, int cap)
     GpuFanInfo gi = g_gpu;
     LeaveCriticalSection(&g_cs);
 
-    cat(out, cap, L"Panel Fans diagnostics");
+    cat(out, cap, L"Alfred Fans diagnostics");
     cat(out, cap, L"Board: %ls", g_board);
     cat(out, cap, L"Super I/O: %ls (%ls)", g_chip[0] ? g_chip : L"\x2013", sioText(g_sio));
     cat(out, cap, L"Chip ID %02X revision %02X, config port %ls, HWM base %04X (raw %04X, alternate %04X), LDN 0x0B active %02X, config 0x28 %02X",
@@ -1413,7 +1413,7 @@ void fanDiag(wchar_t *out, int cap)
         for (int i = 0; i < nsp; i++) cat(out, cap, L"NVMe: PhysicalDrive%d %lc: %ls = %.0f", sp[i].disk, sp[i].letter, sp[i].model, sp[i].t);
     }
     {
-        static const wchar_t *sn[] = { L"off", L"waiting", L"Panel", L"failsafe 100%", L"blocked (Fan Control)", L"not available", L"write failed" };
+        static const wchar_t *sn[] = { L"off", L"waiting", L"Alfred", L"failsafe 100%", L"blocked (Fan Control)", L"not available", L"write failed" };
         EnterCriticalSection(&g_ctlCs);
         cat(out, cap, L"Control: master %d, start delay %d s, halted %d, left %d s", g_cfg.master, g_cfg.delay, (int)g_halt, v.waitS);
         for (int t = 0; t < FAN_NT; t++) {
