@@ -2122,25 +2122,14 @@ static void paintFooter(void)
         }
     }
     {
-        /* right side, quiet: [Logs] · [status] [dot] [theme] */
+        /* right side, quiet: [status] [dot] [theme] */
         wchar_t sm[80];
         int st = statusEval(sm, 80);
         float dotX = WIN_W - RMARG - 20 - 34;
         float sw = 200, sx = dotX - 16 - sw;
         text(sm, sx, fy + 6, sw, 28, 11.5f, 0, st == ST_WARN ? C_AMBER : T.sub, 2);
         if (st == ST_WARN && g_stTab >= 0) zone(H_STATUS, sx, fy + 8, sw, 24, 0, g_stTab);
-        float tw = textW(sm, 11.5f, 0);
-        float dx = dotX - 16 - (tw < sw ? tw : sw) - 14;          /* the separator sits just left of the status text */
-        text(L"\x00B7", dx, fy + 6, 10, 28, 11.5f, 0, T.faint, 1);
-        wchar_t lb[24];
-        if (g_logUnseen) swprintf(lb, 24, L"Logs %d", g_logUnseen); else lstrcpyW(lb, L"Logs");
-        float lw = g_logUnseen ? 50 : 36, lx = dx - 4 - lw;
-        if (g_hotAlert) {                                /* the GPU hotspot gap went up: an amber pill that pulses until the log is opened */
-            int on = (GetTickCount() / 600) & 1;
-            fillRR(lx - 8, fy + 9, lw + 14, 22, 11, alpha(C_AMBER, on ? 0x55 : 0x1C));
-        }
-        text(lb, lx, fy + 6, lw, 28, 11.5f, g_hotAlert, g_logUnseen || g_hotAlert ? C_AMBER : (g_hot == H_LOGS ? T.text : T.sub), 2);
-        zone(H_LOGS, lx - 4, fy + 8, lw + 8, 24, 0, 0);
+        /* 2.9.143: no Logs link here any more: the Logs tab on the left has it (and its amber dot) */
     }
     themeButton(WIN_W - RMARG - 20, fy + 20);
     g_pulseX = WIN_W - RMARG - 20 - 34;                  /* the hub status dot, left of the theme button */

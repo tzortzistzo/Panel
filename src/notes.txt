@@ -556,3 +556,6 @@ v2.9.141 (code review fixes)
 v2.9.142
 - Smoother window: moving or uncovering the window copies the last picture instead of drawing the page again; the fan meters animate by repainting only themselves; the Ink hatch is one small repeated tile; the drawing buffers are kept while resizing.
 - The window can be made smaller again (down to half): below its normal size the page scales down to fit.
+
+v2.9.143
+- The Logs link at the bottom right is gone: the Logs tab on the left has it.
