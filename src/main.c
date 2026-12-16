@@ -741,6 +741,8 @@ static void saveFanCfg(void)
 }
 
 static void redraw(void);
+static RECT g_dirty;                                   /* 2.9.142: an area to repaint while the rest of the page stays */
+static int g_dirtyOn;
 
 /* push to the hub now, write to the registry a moment later */
 static void titanChanged(void);
@@ -4721,8 +4723,9 @@ static int g_cacheW, g_cacheH, g_cacheOk;
 
 static void ensureBuffers(HDC ref, int w, int h)
 {
-    if (g_cacheDC && g_cacheW == w && g_cacheH == h) return;
+    if (g_cacheDC && w <= g_cacheW && h <= g_cacheH && w * 2 > g_cacheW && h * 2 > g_cacheH) return;   /* 2.9.142: kept while it fits */
     if (g_cacheDC) { DeleteDC(g_cacheDC); DeleteObject(g_cacheBmp); DeleteDC(g_frameDC); DeleteObject(g_frameBmp); }
+    w = (w + 255) & ~127; h = (h + 255) & ~127;
     g_cacheDC = CreateCompatibleDC(ref); g_cacheBmp = CreateCompatibleBitmap(ref, w, h); SelectObject(g_cacheDC, g_cacheBmp);
     g_frameDC = CreateCompatibleDC(ref); g_frameBmp = CreateCompatibleBitmap(ref, w, h); SelectObject(g_frameDC, g_frameBmp);
     g_cacheW = w; g_cacheH = h; g_cacheOk = 0;
@@ -5286,23 +5289,43 @@ static void paint(HDC hdc, int pulseOnly)
 {
     RECT rc;
     GetClientRect(g_hwnd, &rc);
+    (void)pulseOnly;
     ensureBuffers(hdc, rc.right, rc.bottom);
-    if (!pulseOnly || !g_cacheOk) {
+    int part = g_cacheOk && g_dirtyOn;
+    if (!g_cacheOk || part) {
+        if (part) IntersectClipRect(g_cacheDC, g_dirty.left, g_dirty.top, g_dirty.right, g_dirty.bottom);   /* only that area */
         setupG(g_cacheDC);
         GdipGraphicsClear(G, T.bg);
         if (T.ocean) paintMesh(rc.right, rc.bottom);
-        if (T.ink) {                                     /* a fine diagonal hatch, 10 px apart */
-            GpPen *pen = NULL;
-            GdipCreatePen1(0x0DFFFFFF, 1.0f, UnitPixel, &pen);
-            float step = 10 * S, wpx = (float)rc.right, hpx = (float)rc.bottom;
-            for (float d = -hpx; d < wpx; d += step) GdipDrawLine(G, pen, d, hpx, d + hpx, 0);
-            GdipDeletePen(pen);
+        if (T.ink) {                                     /* a fine diagonal hatch, 10 px apart: one small tile, repeated (2.9.142) */
+            static GpTexture *tex;
+            static int texStep;
+            int step = (int)(10 * S + 0.5f);
+            if (step < 4) step = 4;
+            if (!tex || texStep != step) {
+                if (tex) GdipDeleteBrush((GpBrush *)tex);
+                tex = NULL;
+                GpBitmap *bm = NULL;
+                if (GdipCreateBitmapFromScan0(step, step, 0, PixelFormat32bppARGB, NULL, &bm) == Ok) {
+                    for (int i = 0; i < step; i++) GdipBitmapSetPixel(bm, i, step - 1 - i, 0x0DFFFFFF);
+                    GdipCreateTexture((GpImage *)bm, WrapModeTile, &tex);
+                    GdipDisposeImage((GpImage *)bm);
+                }
+                texStep = step;
+            }
+            if (tex) {
+                GdipSetSmoothingMode(G, SmoothingModeNone);
+                GdipFillRectangleI(G, (GpBrush *)tex, 0, 0, rc.right, rc.bottom);
+                GdipSetSmoothingMode(G, SmoothingModeAntiAlias);
+            }
         }
         g_nz = 0;
         paintAll();
         GdipDeleteGraphics(G);
         G = NULL;
+        if (part) SelectClipRgn(g_cacheDC, NULL);
         g_cacheOk = 1;
+        g_dirtyOn = 0;
     }
     BitBlt(g_frameDC, 0, 0, rc.right, rc.bottom, g_cacheDC, 0, 0, SRCCOPY);
     setupG(g_frameDC);
@@ -5426,9 +5449,18 @@ static void syncTable(void)
     fillCells();
 }
 
+static void redrawArea(float x, float y, float w, float h)
+{
+    if (!g_hwnd || !g_cacheOk) { if (g_hwnd) InvalidateRect(g_hwnd, NULL, FALSE); return; }
+    RECT r = { (LONG)(x * S) - 2, (LONG)(y * S) - 2, (LONG)((x + w) * S) + 2, (LONG)((y + h) * S) + 2 };
+    if (g_dirtyOn) UnionRect(&g_dirty, &g_dirty, &r); else g_dirty = r;
+    g_dirtyOn = 1;
+    InvalidateRect(g_hwnd, &r, FALSE);
+}
 static void redraw(void)
 {
     g_cacheOk = 0;
+    g_dirtyOn = 0;
     if (g_hwnd) {
         syncTable();
         InvalidateRect(g_hwnd, NULL, FALSE);
@@ -5594,8 +5626,9 @@ static void minTrack(HWND hwnd, int *mw, int *mh)
 {
     int fw, fh;
     frameSize(hwnd, &fw, &fh);
-    *mw = (int)(WIN_W_BASE * S + 0.5f) + fw;
-    *mh = (int)(g_winHBase * S + 0.5f) + fh;
+    float sb = g_dpiScale * g_zoom * 0.5f;              /* 2.9.142: down to half size; below the base size the page scales down */
+    *mw = (int)(WIN_W_BASE * sb + 0.5f) + fw;
+    *mh = (int)(g_winHBase * sb + 0.5f) + fh;
     RECT wa;
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
     if (*mw > wa.right - wa.left) *mw = wa.right - wa.left;
@@ -5604,6 +5637,9 @@ static void minTrack(HWND hwnd, int *mw, int *mh)
 /* the logical canvas from the client size: at least the base layout; the two columns share any extra width */
 static void canvasFromClient(int cw, int ch)
 {
+    /* bigger than the base layout: more room at the same text size. Smaller: the whole page scales down to fit */
+    float sb = g_dpiScale * g_zoom, fw = cw / (WIN_W_BASE * sb), fh = ch / (g_winHBase * sb), f = fw < fh ? fw : fh;
+    S = f < 1 ? sb * f : sb;
     int w = (int)(cw / S), h = (int)(ch / S);
     g_winW = w > WIN_W_BASE ? w : WIN_W_BASE;
     g_winH = h > g_winHBase ? h : g_winHBase;
@@ -7304,7 +7340,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             else { RECT pr = pulseRect(); InvalidateRect(hwnd, &pr, FALSE); }
         } else if (wp == TIMER_RING) {                 /* the next frame of a moving fan ring; stops once none moves */
             if (!g_gaugeMoving || g_tab != 2 || !IsWindowVisible(hwnd) || IsIconic(hwnd)) { KillTimer(hwnd, TIMER_RING); g_gaugeMoving = 0; }
-            else { g_gaugeMoving = 0; redraw(); }
+            else { g_gaugeMoving = 0; redrawArea(LCOL, G_Y, 96, fansCards(fanView()) * FROW_H); }   /* only the meters (2.9.142) */
         } else if (wp == TIMER_STATUS) {
             {   /* a tuning applied and kept: noted once a minute (gtLiveSet) */
                 static unsigned tick;
