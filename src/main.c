@@ -3859,7 +3859,8 @@ static void osdRows(float x, int k0, int k1, float y)
         text(kOsdName[k], x + 22, ry, 200, 44, 13, 0, T.text, 0);
         wchar_t b[32];
         osdValue(k, b, 32);
-        text(b, R - 60 - 130, ry, 130, 44, 12, 0, T.sub, 2);
+        float tg = T.ink ? 64 + 14 : 60;                  /* room for the switch (Ink's OFF | ON box is wider) */
+        text(b, R - tg - 130, ry, 130, 44, 12, 0, T.sub, 2);
         ftoggle(H_OSDITEM, k, R, ry + 22, (g_osd.mask >> k) & 1);
     }
 }

@@ -575,3 +575,6 @@ v2.9.147
 
 v2.9.148
 - Ink: switches are boxes with two cells, OFF | ON; the one in force is filled (ON in green).
+
+v2.9.149
+- Game Overlay: the values no longer run under the OFF | ON switches.
