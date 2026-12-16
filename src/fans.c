@@ -324,6 +324,10 @@ typedef struct {
     int hOk; unsigned tmt1Cnt, tmt2Cnt, tmt1S, tmt2S, warnMin, critMin; int critWarn; ULONGLONG hAt;   /* the health log (2.9.130) */
     float tProp, tLog, sen[8];                    /* 2.9.151: Windows' temperature property, the drive's own health log, its sensors 1-8 */
     ULONGLONG changedAt;                          /* when the temperature last moved */
+    /* 2.9.152: what it wrote and its temperature, every 5 s for the last 15 minutes: a drive that wrote a lot and did not
+     * warm up by even 2 degrees has a temperature that doesn't measure (a quiet drive that holds still is fine) */
+    ULONGLONG wr[180]; float wt[180]; int wn, wi;
+    float wGB, wSpan; int stuck;
 } Ssd;
 static Ssd g_ssd[FAN_MAXSSD];                   /* the SSD thread's own (ssdThread) */
 static int g_nssd;
@@ -377,7 +381,11 @@ static int ssdScan(void)                        /* returns 1 if a drive is new (
     for (int i = 0; i < g_nssd; i++) {
         int k = 0;
         while (k < nold && old[k].disk != g_ssd[i].disk) k++;
-        if (k < nold && old[k].at) { g_ssd[i].t = old[k].t; g_ssd[i].at = old[k].at; }
+        if (k < nold && old[k].at) {
+            HANDLE h = g_ssd[i].h; wchar_t L = g_ssd[i].letter;
+            g_ssd[i] = old[k];                         /* readings, health counters and the 15-minute window carry over */
+            g_ssd[i].h = h; g_ssd[i].letter = L;
+        }
         else fresh = 1;
     }
     return fresh;
@@ -1184,6 +1192,7 @@ static DWORD WINAPI worker(LPVOID unused)
             swprintf(v.srcName[FSRC_SSD0 + i], 40, L"SSD %lc:", (wint_t)sp[i].letter);
             lstrcpynW(v.srcSub[FSRC_SSD0 + i], sp[i].model, 48);
             holdSrc(FSRC_SSD0 + i, sp[i].at && now - sp[i].at <= 15000 ? sp[i].t : NAN, now, &v);
+            if (sp[i].stuck) v.srcStuck[FSRC_SSD0 + i] = 1;   /* wrote 8+ GB in 15 min without warming 2 degrees */
             if (i < 4) {
                 v.ssdHealth[i] = sp[i].hOk;
                 v.ssdTmt1Cnt[i] = sp[i].tmt1Cnt; v.ssdTmt2Cnt[i] = sp[i].tmt2Cnt; v.ssdTmt1S[i] = sp[i].tmt1S; v.ssdTmt2S[i] = sp[i].tmt2S;
@@ -1219,19 +1228,6 @@ static DWORD WINAPI worker(LPVOID unused)
                 ULONGLONG lim = k == 0 ? 1200000ull : k == 1 ? 1800000ull : 900000ull;
                 int moved = k == 0 || wHi[k] - wLo[k] >= (k == 2 ? 10.0f : 5.0f);   /* GPU: whole degrees; the hotspot must swing 10+ */
                 if (now - since[k] >= lim && moved) { v.srcStuck[i] = 1; v.src[i] = NAN; }
-            }
-            /* 2.9.151, the drives: one that has not moved a degree for 15 minutes while the board or another drive moved 3+ */
-            static float sLast[FAN_MAXSSD] = { NAN, NAN, NAN, NAN }, sLo[FAN_MAXSSD], sHi[FAN_MAXSSD];
-            static ULONGLONG sSince[FAN_MAXSSD];
-            for (int k = 0; k < v.nssd && k < FAN_MAXSSD; k++) {
-                int i = FSRC_SSD0 + k;
-                float x = v.src[i], ref = v.src[FSRC_MB];
-                for (int o = 0; o < v.nssd && o < FAN_MAXSSD; o++)       /* another drive is the better witness */
-                    if (o != k && !isnan(v.src[FSRC_SSD0 + o])) { ref = v.src[FSRC_SSD0 + o]; break; }
-                if (isnan(x)) { sLast[k] = NAN; continue; }
-                if (isnan(sLast[k]) || x != sLast[k]) { sLast[k] = x; sSince[k] = now; sLo[k] = sHi[k] = isnan(ref) ? 0 : ref; continue; }
-                if (!isnan(ref)) { if (ref < sLo[k]) sLo[k] = ref; if (ref > sHi[k]) sHi[k] = ref; }
-                if (now - sSince[k] >= 900000ull && sHi[k] - sLo[k] >= 3.0f) v.srcStuck[i] = 1;   /* shown as not trusted; no curve uses it */
             }
         }
         lstrcpyW(v.srcName[FSRC_CPU], L"CPU"); lstrcpyW(v.srcSub[FSRC_CPU], L"Tctl/Tdie");
@@ -1274,6 +1270,23 @@ static DWORD WINAPI ssdThread(LPVOID unused)
         if (now >= nextSsd) {
             for (int i = 0; i < g_nssd; i++) {
                 float t = ssdTemp(g_ssd[i].h, &g_ssd[i].tProp, &g_ssd[i].tLog, g_ssd[i].sen);
+                {
+                    Ssd *s = &g_ssd[i];
+                    DISK_PERFORMANCE dp;
+                    DWORD r2 = 0;
+                    memset(&dp, 0, sizeof dp);
+                    if (plausible(t) && DeviceIoControl(s->h, IOCTL_DISK_PERFORMANCE, NULL, 0, &dp, sizeof dp, &r2, NULL)) {
+                        s->wr[s->wi] = (ULONGLONG)dp.BytesWritten.QuadPart; s->wt[s->wi] = t;
+                        s->wi = (s->wi + 1) % 180;
+                        if (s->wn < 180) s->wn++;
+                        int old = (s->wi - s->wn + 180) % 180, last = (s->wi + 179) % 180;
+                        float lo = 999, hi = -999;
+                        for (int k = 0; k < s->wn; k++) { float x = s->wt[(old + k) % 180]; if (x < lo) lo = x; if (x > hi) hi = x; }
+                        s->wGB = s->wr[last] >= s->wr[old] ? (float)(s->wr[last] - s->wr[old]) / 1e9f : 0;
+                        s->wSpan = hi - lo;
+                        s->stuck = s->wGB >= 8.0f && s->wSpan < 2.0f;
+                    }
+                }
                 if (plausible(t)) {
                     if (t != g_ssd[i].t || !g_ssd[i].changedAt) g_ssd[i].changedAt = GetTickCount64();
                     g_ssd[i].t = t; g_ssd[i].at = GetTickCount64();
@@ -1461,9 +1474,11 @@ void fanDiag(wchar_t *out, int cap)
         for (int i = 0; i < nsp; i++) {
             wchar_t sn[120] = L"", p[16];
             for (int k = 0; k < 8; k++) if (!isnan(sp[i].sen[k])) { swprintf(p, 16, L" s%d=%.0f", k + 1, sp[i].sen[k]); lstrcatW(sn, p); }
-            cat(out, cap, L"NVMe: PhysicalDrive%d %lc: %ls = %.0f (Windows property %.0f, drive health log %.0f;%ls) unchanged for %llu min",
+            cat(out, cap, L"NVMe: PhysicalDrive%d %lc: %ls = %.0f (Windows property %.0f, drive health log %.0f;%ls) unchanged for %llu min; "
+                          L"last 15 min: wrote %.1f GB, temperature moved %.0f\x00B0%ls",
                 sp[i].disk, sp[i].letter, sp[i].model, sp[i].t, sp[i].tProp, sp[i].tLog, sn[0] ? sn : L" no extra sensors",
-                sp[i].changedAt ? (GetTickCount64() - sp[i].changedAt) / 60000 : 0ull);
+                sp[i].changedAt ? (GetTickCount64() - sp[i].changedAt) / 60000 : 0ull, sp[i].wGB, sp[i].wn ? sp[i].wSpan : 0.0f,
+                sp[i].stuck ? L" (NOT RESPONDING)" : L"");
         }
     }
     {

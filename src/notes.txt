@@ -587,3 +587,6 @@ v2.9.151
 - NVMe temperatures: read from the drive's own health log first, Windows' temperature property only as the fallback (a Corsair drive stayed at 54 C with every fan at 100% while the drive beside it cooled). Copy diagnostics lists both values, the drive's extra sensors and how long the reading has not moved.
 - A drive whose temperature has not moved for 15 minutes while the other drive (or the board) moved 3+ degrees is shown in Health as not trusted and logged.
 - The first window is no taller than three quarters of the screen (the page scales to fit); after that it opens where and as big as you left it.
+
+v2.9.152
+- NVMe "not trusted" now goes by the drive's own work: a drive that wrote 8 GB or more in 15 minutes without warming up by 2 degrees has a temperature that doesn't measure. A quiet drive that holds still (under the board's heatsink) is no longer flagged for not following the other drive. Copy diagnostics shows, per drive, what it wrote and how much its temperature moved in the last 15 minutes.
