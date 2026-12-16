@@ -509,3 +509,6 @@ v2.9.130
 - Hardware errors: the Windows log is read once a minute for WHEA-Logger records (corrected / fatal CPU, memory, PCIe errors) and display driver timeouts (event 4101, also counted as a crash for the GPU tuning in use); the Health list shows the last 30 days.
 - Stuck sensors: a CPU, coolant or GPU reading that has not moved for a long time while the rest of the PC did is not trusted; the fans following it run safe until it moves again, and the log says why.
 - Warnings for the hotspot, cooling and crashes now carry a short "why".
+
+v2.9.131
+- Text: one type scale for the whole app (captions 12, body 13.5, headings 15, titles 20), so the same kind of text is the same size everywhere; Segoe UI, the Windows UI font, which ClearType keeps sharp at every size. The Sensors list is back to its earlier style.

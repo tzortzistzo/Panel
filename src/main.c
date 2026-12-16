@@ -336,9 +336,11 @@ static HFONT uiFont(int px, int weight)
 {
     for (int i = 0; i < g_nfonts; i++)
         if (g_fonts[i].px == px && g_fonts[i].weight == weight) return g_fonts[i].f;
-    const wchar_t *face = L"Segoe UI";
-    int w = weight;
-    if (g_manrope >= 4) {
+    /* 2.9.131: Segoe UI, the Windows UI font: hinted for ClearType, so it stays sharp at every size and on an OLED.
+     * Manrope (embedded) was softer at the small sizes. Semibold is its own family name under GDI. */
+    const wchar_t *face = weight >= FW_BOLD ? L"Segoe UI" : weight >= FW_SEMIBOLD ? L"Segoe UI Semibold" : L"Segoe UI";
+    int w = weight >= FW_BOLD ? FW_BOLD : FW_NORMAL;
+    if (0 && g_manrope >= 4) {
         if (weight >= FW_BOLD) { face = L"Manrope"; w = FW_BOLD; }
         else if (weight >= FW_SEMIBOLD) { face = L"Manrope SemiBold"; w = FW_NORMAL; }
         else if (weight >= FW_MEDIUM) { face = L"Manrope Medium"; w = FW_NORMAL; }
@@ -356,11 +358,16 @@ static HFONT uiFont(int px, int weight)
 
 static int fw(int weight) { return weight >= 2 ? FW_BOLD : weight ? FW_SEMIBOLD : FW_NORMAL; }
 
+/* 2.9.131, one type scale for the whole app: every size asked for lands on one of four, so the same kind of text is the
+ * same size on every page. Secondary (captions, units, notes) 12, body 13.5, section headings 15, page titles / big
+ * figures 20. */
+static float typeSize(float size) { return size <= 11.75f ? 12.0f : size <= 13.75f ? 13.5f : size <= 17.0f ? 15.0f : 20.0f; }
+
 static void text(const wchar_t *s, float x, float y, float w, float h, float size, int weight, ARGB c, int align)
 {
     HDC dc = NULL;
     if (!G || GdipGetDC(G, &dc) != Ok || !dc) return;
-    HGDIOBJ old = SelectObject(dc, uiFont((int)(size * S + 0.5f), fw(weight)));
+    HGDIOBJ old = SelectObject(dc, uiFont((int)(typeSize(size) * S + 0.5f), fw(weight)));
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, RGB((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF));
     RECT r = { (LONG)(x * S + 0.5f), (LONG)(y * S + 0.5f), (LONG)((x + w) * S + 0.5f), (LONG)((y + h) * S + 0.5f) };
@@ -375,7 +382,7 @@ static void textWrap(const wchar_t *s, float x, float y, float w, float h, float
 {
     HDC dc = NULL;
     if (!G || GdipGetDC(G, &dc) != Ok || !dc) return;
-    HGDIOBJ old = SelectObject(dc, uiFont((int)(size * S + 0.5f), FW_NORMAL));
+    HGDIOBJ old = SelectObject(dc, uiFont((int)(typeSize(size) * S + 0.5f), FW_NORMAL));
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, RGB((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF));
     RECT r = { (LONG)(x * S + 0.5f), (LONG)(y * S + 0.5f), (LONG)((x + w) * S + 0.5f), (LONG)((y + h) * S + 0.5f) };
@@ -387,8 +394,8 @@ static void textWrap(const wchar_t *s, float x, float y, float w, float h, float
 static float textW(const wchar_t *s, float size, int weight)
 {
     HDC dc = NULL;
-    if (!G || GdipGetDC(G, &dc) != Ok || !dc) return lstrlenW(s) * size * 0.55f;
-    HGDIOBJ old = SelectObject(dc, uiFont((int)(size * S + 0.5f), fw(weight)));
+    if (!G || GdipGetDC(G, &dc) != Ok || !dc) return lstrlenW(s) * typeSize(size) * 0.55f;
+    HGDIOBJ old = SelectObject(dc, uiFont((int)(typeSize(size) * S + 0.5f), fw(weight)));
     SIZE sz = { 0, 0 };
     GetTextExtentPoint32W(dc, s, lstrlenW(s), &sz);
     SelectObject(dc, old);
@@ -2630,13 +2637,13 @@ static void sensorRow(float x, float y, const wchar_t *label, const wchar_t *sub
 {
     float R = x + COLW - 16;
     if (!first) sep(x, y);
-    if (sub && sub[0]) {                                 /* 2.9.129: larger and easier to read */
-        text(label, x + 16, y + FS_ROW / 2.0f - 18, 250, 19, 14, 1, T.text, 0);
-        text(sub, x + 16, y + FS_ROW / 2.0f + 1, 270, 16, 11.5f, 0, T.sub, 0);
-    } else text(label, x + 16, y, 250, FS_ROW, 14, 1, T.text, 0);
+    if (sub && sub[0]) {
+        text(label, x + 16, y + FS_ROW / 2.0f - 17, 250, 17, 12.5f, 0, T.text, 0);
+        text(sub, x + 16, y + FS_ROW / 2.0f + 1, 270, 15, 10.5f, 0, T.faint, 0);
+    } else text(label, x + 16, y, 250, FS_ROW, 12.5f, 0, T.text, 0);
     wchar_t v[16];
     fmtTemp(t, v);
-    text(v, R - 120, y, 120, FS_ROW, 16.5f, 1, T.text, 2);
+    text(v, R - 120, y, 120, FS_ROW, 13.5f, 1, T.text, 2);
 }
 
 static const wchar_t *sioHint(int s)
@@ -4676,7 +4683,7 @@ static void logShow(void)
         if (!g_logWnd) return;
         g_logEdit = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
                                     0, 0, 10, 10, g_logWnd, NULL, g_inst, NULL);
-        SendMessageW(g_logEdit, WM_SETFONT, (WPARAM)uiFont((int)(12.5f * g_dpiScale + 0.5f), FW_NORMAL), 0);
+        SendMessageW(g_logEdit, WM_SETFONT, (WPARAM)uiFont((int)(13.5f * g_dpiScale + 0.5f), FW_NORMAL), 0);
         SendMessageW(g_logEdit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM((int)(12 * g_dpiScale), (int)(12 * g_dpiScale)));
         BOOL d = T.dark;
         DwmSetWindowAttribute(g_logWnd, 20, &d, sizeof d);
@@ -5190,7 +5197,7 @@ static void syncTable(void)
     g_tblSig.sensor = curProf()->sensor; g_tblSig.dark = T.dark; g_tblSig.shown = shown; g_tblSig.s = S;
     destroyCells();
     if (!shown) return;
-    HFONT f = uiFont((int)(13 * S + 0.5f), FW_SEMIBOLD);
+    HFONT f = uiFont((int)(13.5f * S + 0.5f), FW_SEMIBOLD);
     int eh = (int)(13 * S * 1.45f + 0.5f);
     for (int i = 0; i < c->n; i++) {
         for (int col = 0; col < 2; col++) {
@@ -5419,7 +5426,7 @@ static void openNameEditAt(int mode)
     g_edit = CreateWindowExW(0, L"EDIT", mode == 1 ? g_radName : curProf()->name, WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL,
                              x0, y0, x1 - x0, y1 - y0, g_hwnd, (HMENU)100, g_inst, NULL);
     if (!g_edit) return;
-    SendMessageW(g_edit, WM_SETFONT, (WPARAM)uiFont((int)(12.5f * S + 0.5f), FW_SEMIBOLD), 0);
+    SendMessageW(g_edit, WM_SETFONT, (WPARAM)uiFont((int)(13.5f * S + 0.5f), FW_SEMIBOLD), 0);
     SendMessageW(g_edit, EM_SETLIMITTEXT, mode == 1 ? 46 : 30, 0);
     SendMessageW(g_edit, EM_SETSEL, 0, -1);
     g_editOld = (WNDPROC)SetWindowLongPtrW(g_edit, GWLP_WNDPROC, (LONG_PTR)EditProc);
@@ -5761,7 +5768,7 @@ static void openPicker(HWND owner, unsigned *dst)
     float x0 = 16, wf = PK_W - 32;
     g_pkHex = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
                               (int)((x0 + 62) * S), (int)((PK_ROW_Y + 9) * S), (int)((wf - 74) * S), (int)(19 * S), g_pk, NULL, g_inst, NULL);
-    SendMessageW(g_pkHex, WM_SETFONT, (WPARAM)uiFont((int)(13 * S + 0.5f), FW_SEMIBOLD), 0);
+    SendMessageW(g_pkHex, WM_SETFONT, (WPARAM)uiFont((int)(13.5f * S + 0.5f), FW_SEMIBOLD), 0);
     SendMessageW(g_pkHex, EM_SETLIMITTEXT, 7, 0);
     SetPropW(g_pkHex, L"old", (HANDLE)SetWindowLongPtrW(g_pkHex, GWLP_WNDPROC, (LONG_PTR)PickHexProc));
     pkSet(0);
@@ -5950,7 +5957,7 @@ static void openRpmEdit(int t)
                                 (int)(x0 * S), (int)(b[1] * S), (int)((b[2] - x0) * S), (int)((b[3] - b[1]) * S), g_hwnd, (HMENU)101, g_inst, NULL);
     if (!g_rpmEdit) return;
     g_rpmEditT = t;
-    SendMessageW(g_rpmEdit, WM_SETFONT, (WPARAM)uiFont((int)(12.5f * S + 0.5f), FW_SEMIBOLD), 0);
+    SendMessageW(g_rpmEdit, WM_SETFONT, (WPARAM)uiFont((int)(13.5f * S + 0.5f), FW_SEMIBOLD), 0);
     SendMessageW(g_rpmEdit, EM_SETLIMITTEXT, 4, 0);
     SendMessageW(g_rpmEdit, EM_SETSEL, 0, -1);
     g_rpmEditOld = (WNDPROC)SetWindowLongPtrW(g_rpmEdit, GWLP_WNDPROC, (LONG_PTR)RpmEditProc);
@@ -5970,7 +5977,7 @@ static void openSimEdit(int i)
                                 g_hwnd, (HMENU)102, g_inst, NULL);
     if (!g_rpmEdit) return;
     g_rpmEditT = 100 + i;
-    SendMessageW(g_rpmEdit, WM_SETFONT, (WPARAM)uiFont((int)(12.5f * S + 0.5f), FW_SEMIBOLD), 0);
+    SendMessageW(g_rpmEdit, WM_SETFONT, (WPARAM)uiFont((int)(13.5f * S + 0.5f), FW_SEMIBOLD), 0);
     SendMessageW(g_rpmEdit, EM_SETLIMITTEXT, 3, 0);
     SendMessageW(g_rpmEdit, EM_SETSEL, 0, -1);
     g_rpmEditOld = (WNDPROC)SetWindowLongPtrW(g_rpmEdit, GWLP_WNDPROC, (LONG_PTR)RpmEditProc);
@@ -6248,7 +6255,7 @@ static int menuMeasure(HWND hwnd, MEASUREITEMSTRUCT *mi)
     if (k < 0 || k >= MOD_N) return 0;
     if (!g_modTxt[k][0]) { mi->itemWidth = (UINT)(40 * S); mi->itemHeight = (UINT)(9 * S); return 1; }
     HDC dc = GetDC(hwnd);
-    HGDIOBJ old = SelectObject(dc, uiFont((int)(13 * S + 0.5f), FW_SEMIBOLD));
+    HGDIOBJ old = SelectObject(dc, uiFont((int)(13.5f * S + 0.5f), FW_SEMIBOLD));
     SIZE sz = { 0, 0 };
     GetTextExtentPoint32W(dc, g_modTxt[k], lstrlenW(g_modTxt[k]), &sz);
     SelectObject(dc, old);
@@ -6296,7 +6303,7 @@ static int menuDraw(DRAWITEMSTRUCT *d)
         SelectObject(dc, op);
         DeleteObject(pen);
     }
-    HGDIOBJ old = SelectObject(dc, uiFont((int)(13 * S + 0.5f), (d->itemState & ODS_CHECKED) ? FW_SEMIBOLD : FW_NORMAL));
+    HGDIOBJ old = SelectObject(dc, uiFont((int)(13.5f * S + 0.5f), (d->itemState & ODS_CHECKED) ? FW_SEMIBOLD : FW_NORMAL));
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, rgbOf(dis ? T.faint : T.text));
     RECT tr = { r.left + (int)(34 * S), r.top, r.right - (int)(14 * S), r.bottom };
