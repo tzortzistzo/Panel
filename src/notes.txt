@@ -531,3 +531,6 @@ v2.9.136
 
 v2.9.137
 - Icon: a cleaner GPU on the tray (chamfered shroud, two fans with curved blades, a vented bracket).
+
+v2.9.138
+- The ALFRED wordmark is in Airstrike Bold, the same letters as the PANEL one.
