@@ -5697,6 +5697,13 @@ static void sizeWindow(HWND hwnd, int center)
     if (adj) adj(&r, style, FALSE, 0, (UINT)(g_dpiScale * 96));
     else AdjustWindowRectEx(&r, style, FALSE, 0);
     int w = r.right - r.left, h = r.bottom - r.top;
+    if (center) {                                        /* 2.9.151: a first window no taller than 3/4 of the screen (the page scales to fit) */
+        RECT wa;
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+        int maxH = (wa.bottom - wa.top) * 3 / 4, maxW = (wa.right - wa.left) * 3 / 4;
+        if (h > maxH) { w = w * maxH / h; h = maxH; }
+        if (w > maxW) { h = h * maxW / w; w = maxW; }
+    }
     if (center) {
         RECT wa;
         SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
@@ -6582,7 +6589,7 @@ static void savePlace(HWND hwnd)
     LONG v[5] = { wp.rcNormalPosition.left, wp.rcNormalPosition.top, wp.rcNormalPosition.right, wp.rcNormalPosition.bottom, IsZoomed(hwnd) ? 1 : 0 };
     HKEY k;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) == ERROR_SUCCESS) {
-        RegSetValueExW(k, L"WinPlace", 0, REG_BINARY, (const BYTE *)v, sizeof v);
+        RegSetValueExW(k, L"WinPlace2", 0, REG_BINARY, (const BYTE *)v, sizeof v);
         RegCloseKey(k);
     }
 }
@@ -6593,7 +6600,7 @@ static void loadPlace(HWND hwnd)
     HKEY k; DWORD type, sz = sizeof v;
     int ok = 0;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, KEY_QUERY_VALUE, &k) == ERROR_SUCCESS) {
-        ok = RegQueryValueExW(k, L"WinPlace", NULL, &type, (BYTE *)v, &sz) == ERROR_SUCCESS && type == REG_BINARY && sz == sizeof v;
+        ok = RegQueryValueExW(k, L"WinPlace2", NULL, &type, (BYTE *)v, &sz) == ERROR_SUCCESS && type == REG_BINARY && sz == sizeof v;
         RegCloseKey(k);
     }
     if (!ok) return;

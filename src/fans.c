@@ -322,6 +322,8 @@ static int procScan(void)
 typedef struct {
     int disk; wchar_t letter; wchar_t model[48]; HANDLE h; float t; ULONGLONG at;
     int hOk; unsigned tmt1Cnt, tmt2Cnt, tmt1S, tmt2S, warnMin, critMin; int critWarn; ULONGLONG hAt;   /* the health log (2.9.130) */
+    float tProp, tLog, sen[8];                    /* 2.9.151: Windows' temperature property, the drive's own health log, its sensors 1-8 */
+    ULONGLONG changedAt;                          /* when the temperature last moved */
 } Ssd;
 static Ssd g_ssd[FAN_MAXSSD];                   /* the SSD thread's own (ssdThread) */
 static int g_nssd;
@@ -381,11 +383,15 @@ static int ssdScan(void)                        /* returns 1 if a drive is new (
     return fresh;
 }
 
-static float ssdTemp(HANDLE h)
+static float ssdTempLog(HANDLE h, float *sen);
+/* 2.9.151: the drive's own health log first (some drives / drivers answer Windows' temperature property with a value that
+ * stops moving: a Corsair drive sat at 54 C with every fan at 100% while the one beside it cooled); the property after */
+static float ssdTemp(HANDLE h, float *prop, float *log, float *sen)
 {
     BYTE buf[1024];
     DWORD ret = 0;
     STORAGE_PROPERTY_QUERY q;
+    *prop = NAN;
     memset(&q, 0, sizeof q);
     q.PropertyId = StorageDeviceTemperatureProperty;
     q.QueryType = PropertyStandardQuery;
@@ -393,9 +399,18 @@ static float ssdTemp(HANDLE h)
     if (DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, &q, sizeof q, buf, sizeof buf, &ret, NULL) &&
         ret >= sizeof(STORAGE_TEMPERATURE_DATA_DESCRIPTOR)) {
         STORAGE_TEMPERATURE_DATA_DESCRIPTOR *t = (STORAGE_TEMPERATURE_DATA_DESCRIPTOR *)buf;
-        if (t->InfoCount > 0) return (float)t->TemperatureInfo[0].Temperature;      /* index 0: the composite */
+        if (t->InfoCount > 0) *prop = (float)t->TemperatureInfo[0].Temperature;      /* index 0: the composite */
     }
-    /* the NVMe health log: bytes 1..2 = composite temperature in kelvin */
+    *log = ssdTempLog(h, sen);
+    return !isnan(*log) ? *log : *prop;
+}
+
+/* the NVMe health log: bytes 1..2 = composite temperature in kelvin, 200..215 = temperature sensors 1-8 (0 = none) */
+static float ssdTempLog(HANDLE h, float *sen)
+{
+    BYTE buf[1024];
+    DWORD ret = 0;
+    for (int i = 0; i < 8; i++) sen[i] = NAN;
     DWORD len = FIELD_OFFSET(STORAGE_PROPERTY_QUERY, AdditionalParameters) + sizeof(STORAGE_PROTOCOL_SPECIFIC_DATA) + 512;
     memset(buf, 0, sizeof buf);
     STORAGE_PROPERTY_QUERY *pq = (STORAGE_PROPERTY_QUERY *)buf;
@@ -411,6 +426,8 @@ static float ssdTemp(HANDLE h)
     STORAGE_PROTOCOL_DATA_DESCRIPTOR *dd = (STORAGE_PROTOCOL_DATA_DESCRIPTOR *)buf;
     BYTE *log = (BYTE *)&dd->ProtocolSpecificData + dd->ProtocolSpecificData.ProtocolDataOffset;
     if (dd->ProtocolSpecificData.ProtocolDataLength < 3 || log + 3 > buf + sizeof buf) return NAN;
+    if (dd->ProtocolSpecificData.ProtocolDataLength >= 216 && log + 216 <= buf + sizeof buf)
+        for (int i = 0; i < 8; i++) { int s = log[200 + 2 * i] | (log[201 + 2 * i] << 8); if (s > 0) sen[i] = (float)(s - 273); }
     int k = log[1] | (log[2] << 8);
     return k > 0 ? (float)(k - 273) : NAN;
 }
@@ -1203,6 +1220,19 @@ static DWORD WINAPI worker(LPVOID unused)
                 int moved = k == 0 || wHi[k] - wLo[k] >= (k == 2 ? 10.0f : 5.0f);   /* GPU: whole degrees; the hotspot must swing 10+ */
                 if (now - since[k] >= lim && moved) { v.srcStuck[i] = 1; v.src[i] = NAN; }
             }
+            /* 2.9.151, the drives: one that has not moved a degree for 15 minutes while the board or another drive moved 3+ */
+            static float sLast[FAN_MAXSSD] = { NAN, NAN, NAN, NAN }, sLo[FAN_MAXSSD], sHi[FAN_MAXSSD];
+            static ULONGLONG sSince[FAN_MAXSSD];
+            for (int k = 0; k < v.nssd && k < FAN_MAXSSD; k++) {
+                int i = FSRC_SSD0 + k;
+                float x = v.src[i], ref = v.src[FSRC_MB];
+                for (int o = 0; o < v.nssd && o < FAN_MAXSSD; o++)       /* another drive is the better witness */
+                    if (o != k && !isnan(v.src[FSRC_SSD0 + o])) { ref = v.src[FSRC_SSD0 + o]; break; }
+                if (isnan(x)) { sLast[k] = NAN; continue; }
+                if (isnan(sLast[k]) || x != sLast[k]) { sLast[k] = x; sSince[k] = now; sLo[k] = sHi[k] = isnan(ref) ? 0 : ref; continue; }
+                if (!isnan(ref)) { if (ref < sLo[k]) sLo[k] = ref; if (ref > sHi[k]) sHi[k] = ref; }
+                if (now - sSince[k] >= 900000ull && sHi[k] - sLo[k] >= 3.0f) v.srcStuck[i] = 1;   /* shown as not trusted; no curve uses it */
+            }
         }
         lstrcpyW(v.srcName[FSRC_CPU], L"CPU"); lstrcpyW(v.srcSub[FSRC_CPU], L"Tctl/Tdie");
         lstrcpyW(v.srcName[FSRC_GEDGE], L"GPU"); lstrcpynW(v.srcSub[FSRC_GEDGE], v.gpuName, 48);
@@ -1243,8 +1273,11 @@ static DWORD WINAPI ssdThread(LPVOID unused)
         if (now >= nextScan) { if (ssdScan()) nextSsd = now; nextScan = now + 60000; }
         if (now >= nextSsd) {
             for (int i = 0; i < g_nssd; i++) {
-                float t = ssdTemp(g_ssd[i].h);
-                if (plausible(t)) { g_ssd[i].t = t; g_ssd[i].at = GetTickCount64(); }
+                float t = ssdTemp(g_ssd[i].h, &g_ssd[i].tProp, &g_ssd[i].tLog, g_ssd[i].sen);
+                if (plausible(t)) {
+                    if (t != g_ssd[i].t || !g_ssd[i].changedAt) g_ssd[i].changedAt = GetTickCount64();
+                    g_ssd[i].t = t; g_ssd[i].at = GetTickCount64();
+                }
                 if (!g_ssd[i].hAt || GetTickCount64() - g_ssd[i].hAt >= 60000) { if (!ssdHealth(g_ssd[i].h, &g_ssd[i])) g_ssd[i].hAt = GetTickCount64(); }
             }
             nextSsd = now + 5000;
@@ -1425,7 +1458,13 @@ void fanDiag(wchar_t *out, int cap)
         int nsp = g_nssdPub;
         memcpy(sp, g_ssdPub, sizeof sp);
         LeaveCriticalSection(&g_ssdCs);
-        for (int i = 0; i < nsp; i++) cat(out, cap, L"NVMe: PhysicalDrive%d %lc: %ls = %.0f", sp[i].disk, sp[i].letter, sp[i].model, sp[i].t);
+        for (int i = 0; i < nsp; i++) {
+            wchar_t sn[120] = L"", p[16];
+            for (int k = 0; k < 8; k++) if (!isnan(sp[i].sen[k])) { swprintf(p, 16, L" s%d=%.0f", k + 1, sp[i].sen[k]); lstrcatW(sn, p); }
+            cat(out, cap, L"NVMe: PhysicalDrive%d %lc: %ls = %.0f (Windows property %.0f, drive health log %.0f;%ls) unchanged for %llu min",
+                sp[i].disk, sp[i].letter, sp[i].model, sp[i].t, sp[i].tProp, sp[i].tLog, sn[0] ? sn : L" no extra sensors",
+                sp[i].changedAt ? (GetTickCount64() - sp[i].changedAt) / 60000 : 0ull);
+        }
     }
     {
         static const wchar_t *sn[] = { L"off", L"waiting", L"Alfred", L"failsafe 100%", L"blocked (Fan Control)", L"not available", L"write failed" };
