@@ -538,3 +538,8 @@ v2.9.138
 v2.9.139
 - A normal window: dragging the edges gives the pages more room (wider columns, the footer at the bottom) instead of zooming everything. Text size: Ctrl + mouse wheel, Ctrl +/-, Ctrl 0 to reset, like a browser. The window remembers its size; on a small screen it starts smaller so it fits.
 - The Dark theme is now called Early.
+
+v2.9.140
+- Any PC (step 1): tabs for hardware that is not there are hidden (AIO without a supported hub, Volts without a Ryzen 7000 / 9000, GPU without a Radeon it can tune); once seen a tab stays. No AIO: no Liquid in the header, no AIO / pump curves.
+- A new install starts from plain defaults (Case Fans / CPU Fans); the one-off curve and name changes made for the first PC never run there.
+- Other boards: only the fan headers that have a fan turning are listed.

@@ -176,6 +176,7 @@ static FanCfg g_fcfg;                          /* Fans tab: the two curves and t
 static int g_gpuQuiet;                          /* the GPU fan curve in use is the Quiet one; the other is kept in GpuCurveAlt */
 static int g_cpuFansUi;                        /* fans on the board's CPU_FAN (the AIO hub has none): "Radiator Fans" */
 static int g_fcurve;
+static int g_freshInstall;                       /* 2.9.140: first start on this PC */
 static int aioSel(void);                           /* curve shown in the Fans tab editor: FT_CHASSIS or FT_GPU */
 static DWORD g_tcSavedAt;                      /* Tune Checker: "Saved" shown on the button */
 static int g_tcSignIn;                         /* started at sign-in: show the window if the tuning changed */
@@ -1321,6 +1322,7 @@ static int layoutHeight(void)
 static const wchar_t *gtStatus(const GtView *v, ARGB *c);
 static void paintGpuTune(void);
 
+static int tabShown(int pos);
 static void paintHeader(void)
 {
     wchar_t sub[160], v[24];
@@ -1410,10 +1412,12 @@ static void paintHeader(void)
         text(v, r - 110, HY + 30, 110, 34, 21, 1, isnan(g) ? T.faint : T.text, 2);
         text(L"GPU", r - 110, HY + 12, 110, 18, 11.5f, 0, T.sub, 2);
     }
-    r -= 72;
-    fmtTemp(g_st.liquid, v);
-    text(v, r - 110, HY + 30, 110, 34, 21, 1, T.text, 2);
-    text(L"Liquid", r - 110, HY + 12, 110, 18, 11.5f, 0, T.sub, 2);
+    if (tabShown(0)) {                                   /* no AIO: no liquid temperature */
+        r -= 72;
+        fmtTemp(g_st.liquid, v);
+        text(v, r - 110, HY + 30, 110, 34, 21, 1, T.text, 2);
+        text(L"Liquid", r - 110, HY + 12, 110, 18, 11.5f, 0, T.sub, 2);
+    }
     r -= 72;
     fmtTemp(g_st.cpu, v);
     text(v, r - 110, HY + 30, 110, 34, 21, 1, isnan(g_st.cpu) ? T.faint : T.text, 2);
@@ -2791,9 +2795,16 @@ static void fanSourceText(const FanView *v, const FanCurve *f, wchar_t *out)
     else lstrcpynW(out, srcLabel(v, f->src), 48);
 }
 
+/* the curve tabs that apply here (by position: Front/AIO, Top, GPU, Pump): no AIO, no AIO or pump curve (2.9.140) */
+static unsigned curveMask(void)
+{
+    if (tabShown(0)) return 0xF;
+    return g_cpuFansUi ? 0x7 : 0x6;
+}
 static void paintFans(void)
 {
     const FanView *v = fanView();
+    if (!((curveMask() >> (g_fcurve == 2 ? 0 : g_fcurve == 0 ? 1 : g_fcurve == 1 ? 2 : 3)) & 1)) g_fcurve = FT_GPU;
     float x = LCOL, R = x + COLW - 16;
 
     /* controls */
@@ -2817,7 +2828,7 @@ static void paintFans(void)
             int pct = c->pwm >= 0 ? (c->pwm * 100 + 127) / 255 : -1;
             int ft = i == 1 ? FT_CPU : FT_CHASSIS;
             int ctl = (i == 0 || i == 1) && v->canCtl[ft];
-            int titan = i == 1 && !lstrcmpW(c->name, L"CPU Fan") && !g_cpuFansUi; /* CPU_FAN with the Titan's tach lead only: the AIO card */
+            int titan = i == 1 && !lstrcmpW(c->name, L"CPU Fan") && !g_cpuFansUi && tabShown(0); /* CPU_FAN with the Titan's tach lead only: the AIO card */
             if (titan) {                                  /* the Titan's radiator fans: curve in the AIO tab, override here */
                 aioCard(cx, cy, cw);
                 k++;
@@ -2901,10 +2912,10 @@ static void paintFans(void)
     rowLabel(x, y, ROW, L"Curve", NULL, 60);
     {
         /* shown as Front, Top, GPU, Pump (2.9.117); g_fcurve keeps its values (0 top, 1 GPU, 2 front/AIO, 3 pump) */
-        const wchar_t *c4[4] = { g_cpuFansUi ? L"Front Fans" : L"AIO Fans", L"Top Fans", L"GPU Fans", L"Pump" };
+        const wchar_t *c4[4] = { g_cpuFansUi ? g_fcfg.c[FT_CPU].name : L"AIO Fans", g_fcfg.c[FT_CHASSIS].name, L"GPU Fans", L"Pump" };
         int shown = 0;
         for (int i = 0; i < 4; i++) if (kCurveOrder[i] == g_fcurve) shown = i;
-        seg(H_FCURVE, R, y + ROW / 2.0f, 80, c4, 4, shown, 0xFF);
+        seg(H_FCURVE, R, y + ROW / 2.0f, 80, c4, 4, shown, curveMask());
     }
 
     /* 2: the temperature it follows; for the GPU fan also Normal / Quiet */
@@ -4029,6 +4040,29 @@ static void navMark(float x, float ry, float w)
 static void navIcon(int i, float cx, float cy, ARGB c) { if (i >= 0 && i < 8) lucide(kNavIco[i], cx, cy, 19, c); }
 
 static int recOn(void);
+/* 2.9.140: Alfred runs on any PC. A tab for hardware that isn't there is hidden: the AIO tab without a supported hub,
+ * Volts without a Ryzen 7000 / 9000, GPU without a Radeon it can tune. Once seen, a tab stays (a hub unplugged for a
+ * moment, a driver restarting); until the first reading says otherwise, it shows. */
+static int hwSeen(const wchar_t *key, int now, int gone)
+{
+    static DWORD cache[3] = { 2, 2, 2 };
+    int i = key[0] == L'A' ? 0 : key[0] == L'C' ? 1 : 2;
+    if (cache[i] == 2) cache[i] = regGet(key, 0);
+    if (now && !cache[i]) { cache[i] = 1; regSet(key, 1); }
+    return cache[i] || !gone;
+}
+static int tabShown(int pos)                         /* pos: 0 AIO, 1 Volts, 2 GPU, 3 Fans & Temps, 4 Game Overlay */
+{
+    if (pos == 0) return hwSeen(L"AioSeen", g_st.state == LK_OK || g_st.state == LK_ICUE, g_st.state == LK_NOTFOUND);
+    if (pos == 1) { const TcView *v = tcView(); return hwSeen(L"CpuSeen", v->ok && v->cpu.state == CPU_OK, v->ok && v->cpu.state == CPU_UNSUPPORTED); }
+    if (pos == 2) { const GtView *v = gtView(); return hwSeen(L"GpuSeen", v->ok && v->cur.ok, v->ok && v->state == GT_NA); }
+    return 1;
+}
+/* the page shown is hidden (no such hardware): go to Fans & Temps, which every PC has */
+static void tabFix(void)
+{
+    if (g_tab < 5 && !tabShown(kTabOrder[g_tab])) g_tab = 2;
+}
 static void paintSidebar(void)
 {
     float x = 18, w = SIDE_W - 18, y = HY;
@@ -4040,9 +4074,12 @@ static void paintSidebar(void)
     static const wchar_t *names[5] = { L"AIO", L"Volts", L"GPU", L"Fans & Temps", L"Game Overlay" };
     float iy = y + 78;
     text(L"CONTROLS", x + 16, iy - 22, w - 32, 16, 10, 1, T.faint, 0);
+    tabFix();
+    int shown = 0;
     for (int i = 0; i < 5; i++) {
+        if (!tabShown(i)) continue;
         int on = g_tab < 5 && kTabOrder[g_tab] == i, hot = g_hot == H_TAB && g_hotSeg == i;
-        float ry = iy + i * 42;
+        float ry = iy + shown++ * 42;
         if (on) {
             fillRR(x + 8, ry, w - 16, 36, T.ocean ? 18 : 9, T.track);
             navMark(x, ry, w);
@@ -4053,7 +4090,7 @@ static void paintSidebar(void)
         zone(H_TAB, x + 8, ry, w - 16, 36, 0, i);
     }
     {                                                    /* Tests (2.9.98), under the controls */
-        float ry = iy + 5 * 42 + 14;
+        float ry = iy + shown * 42 + 14;
         int on = g_tab == 6, hot = g_hot == H_TAB && g_hotSeg == 6;
         text(L"TOOLS", x + 16, ry - 18, w - 32, 16, 10, 1, T.faint, 0);
         ry += 6;
@@ -6885,7 +6922,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                             L"Alfred", MB_OKCANCEL | MB_ICONQUESTION) == IDOK) gtResetStock();
             break;
         case H_FEN: if (val >= 0 && val < FAN_NT) { g_fcfg.en[val] = !g_fcfg.en[val]; changed(); } break;
-        case H_FCURVE: if (val >= 0 && val < 4) val = kCurveOrder[val]; else break;
+        case H_FCURVE: if (val >= 0 && val < 4 && ((curveMask() >> val) & 1)) val = kCurveOrder[val]; else break;
             if (val >= 0 && val <= FC_PUMP && val != g_fcurve) { SetFocus(hwnd); g_fcurve = val; redraw(); } break;
         case H_FSENSOR: fanSensorMenu(hwnd); break;
         case H_FADV: {                                   /* hysteresis, response, max, start delay */
@@ -7419,8 +7456,27 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
     GdiplusStartup(&tok, &si, NULL);
     g_st.liquid = g_st.cpu = g_st.sensorUsed = NAN;
     g_st.fanManual = -1;
+    {
+        /* 2.9.140: a new install (a friend's PC: no fan settings at all). The one-off changes made over time for the first
+         * PC (its curves, its fan names) never run here; it starts from plain defaults. */
+        HKEY k;
+        DWORD type, sz = 0;
+        int had = 0;
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, KEY_READ, &k) == ERROR_SUCCESS) {
+            had = RegQueryValueExW(k, L"FanCfg", NULL, &type, NULL, &sz) == ERROR_SUCCESS ||
+                  RegQueryValueExW(k, L"FanCfgBak", NULL, &type, NULL, &sz) == ERROR_SUCCESS;
+            RegCloseKey(k);
+        }
+        if (!had) {
+            static const wchar_t *once[] = { L"FanNames2", L"NoctuaNames1", L"NoctuaCurves1", L"NoctuaCurves2", L"NoctuaCurves3", L"NoctuaCurves4",
+                                             L"TopCurveM4", L"TopCurveP2", L"RadCurve5", L"GpuQuiet2", L"FanFix104", L"FanFix100" };
+            for (int i = 0; i < (int)ARRAYSIZE(once); i++) regSet(once[i], 1);
+            g_freshInstall = 1;
+        }
+    }
     loadSettings();
     loadFanCfg();
+    if (g_freshInstall) { g_fcurve = FT_GPU; saveFanCfg(); }
     applyTheme((int)regGet(L"Theme", (DWORD)defaultDark()));
 
     WNDCLASSEXW wc;

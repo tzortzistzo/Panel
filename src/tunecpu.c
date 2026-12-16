@@ -85,6 +85,7 @@ int cpuRead(CpuState *c)
         c->name[63] = 0;
         RegCloseKey(k);
     }
+    if (!wcsstr(c->name, L"Ryzen")) { c->state = CPU_UNSUPPORTED; return 0; }   /* 2.9.140: Intel or an older AMD: no Volts tab */
     if (!pioOpen(&c->state)) return 0;
 
     unsigned long long cn = (unsigned long long)-1;

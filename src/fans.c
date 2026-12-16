@@ -532,6 +532,13 @@ static int readBoard(FanView *v)
         int m = hwm(FAN_BANK[i] + 2);
         c->mode = m < 0 ? -1 : (m >> 4) & 0x0F;
     }
+    if (!isB850I()) {                                          /* 2.9.140, any other board: only the headers a fan has turned on (kept once seen) */
+        static unsigned seen;
+        for (int i = 0; i < FAN_MAXCH; i++) {
+            if (v->ch[i].rpm > 100 && v->ch[i].rpm < 10000) seen |= 1u << i;
+            v->ch[i].shown = (seen >> i) & 1;
+        }
+    }
     g_chCmd[0] = hwm(FAN_BANK[0] + 9);
     g_chCmd[1] = hwm(FAN_BANK[1] + 9);
     if (g_kind == 1 && isB850I()) {                            /* LHM: CPU = index 22, Motherboard = SYSTIN, T-Sensor = AUXTIN3 */
@@ -948,7 +955,7 @@ void fanDefaultCpu(FanCurve *f)
 {
     static const unsigned char cx[5] = { 25, 30, 34, 38, 42 }, cy[5] = { 25, 30, 40, 60, 100 };
     memset(f, 0, sizeof *f);
-    lstrcpyW(f->name, L"Radiator Fans");
+    lstrcpyW(f->name, L"CPU Fans");
     f->src = FSRC_COOL; f->mix = FMIX_ONE; f->mask = 1u << FSRC_COOL; f->hyst = 1; f->resp = 3; f->maxSpd = 100; f->tMin = 20; f->tMax = 60;
     f->cv.n = 5; memcpy(f->cv.x, cx, 5); memcpy(f->cv.y, cy, 5);
 }
@@ -964,7 +971,7 @@ void fanDefaults(FanCfg *c)
     c->en[FT_CHASSIS] = c->en[FT_GPU] = c->en[FT_CPU] = 1;
     c->cpuSync = 1;
     FanCurve *f = &c->c[FT_CHASSIS];
-    lstrcpyW(f->name, L"Top Intake");
+    lstrcpyW(f->name, L"Case Fans");
     f->src = FSRC_GEDGE; f->mix = FMIX_ONE; f->mask = 1u << FSRC_GEDGE; f->hyst = 3; f->resp = 3; f->maxSpd = 100; f->tMin = 20; f->tMax = 120;
     f->cv.n = 5; memcpy(f->cv.x, tx, 5); memcpy(f->cv.y, ty, 5);
     f = &c->c[FT_GPU];
