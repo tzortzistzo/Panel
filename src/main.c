@@ -71,6 +71,7 @@ static const Theme INK = { 1,
 
 static Theme T;
 static int TrackMenuOD(HMENU m, UINT f, int x, int y, int r, HWND h, const RECT *rc);
+#define TOGGLE_ON() (T.ink ? ARGBC(ACCENT_DARK) : C_ACCENT())   /* 2.9.145: an "on" switch in Ink is the old Panel blue, not grey */
 #define KNOB_C() (T.dark ? ARGBC(0xFFFFFF) : T.knob)   /* switch and slider knobs: cream, not white, in the light theme */
 #define C_AMBER (T.ocean ? ARGBC(0xE8BD62) : ARGBC(0xFF9F0A))
 #define C_RED   (T.ocean ? ARGBC(0xF2937C) : ARGBC(0xFF3B30))
@@ -1131,7 +1132,7 @@ static void segW(int id, float right, float cy, const float *sw, const wchar_t *
 static void toggle(int id, float right, float cy, int on)
 {
     float w = 42, h = 25, x = right - w, y = cy - h / 2;
-    fillRR(x, y, w, h, h / 2, on ? C_ACCENT() : (g_hot == id ? T.hover : T.track));
+    fillRR(x, y, w, h, h / 2, on ? TOGGLE_ON() : (g_hot == id ? T.hover : T.track));
     float kx = on ? x + w - h / 2 : x + h / 2;
     circle(kx, cy + 0.6f, h / 2 - 2.2f, 0x22000000);
     circle(kx, cy, h / 2 - 2.5f, KNOB_C());
@@ -2418,7 +2419,7 @@ static void ftoggle(int id, int val, float right, float cy, int on)
 {
     float w = 36, h = 21, x = right - w, y = cy - h / 2;
     int hot = g_hot == id && g_hotSeg == val;
-    fillRR(x, y, w, h, h / 2, on ? C_ACCENT() : (hot ? T.hover : T.track));
+    fillRR(x, y, w, h, h / 2, on ? TOGGLE_ON() : (hot ? T.hover : T.track));
     float kx = on ? x + w - h / 2 : x + h / 2;
     circle(kx, cy + 0.6f, h / 2 - 2.2f, 0x22000000);
     circle(kx, cy, h / 2 - 2.5f, KNOB_C());

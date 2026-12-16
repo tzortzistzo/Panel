@@ -563,3 +563,6 @@ v2.9.143
 v2.9.144
 - Moving the window: the page is not redrawn while it is dragged (the readings that changed are drawn when it stops), so it follows the mouse.
 - Logs > Health: "Alfred itself" shows its own memory, CPU, GDI objects, handles and threads (every 10 s). Over 100 MB, memory growing 40 MB+ since start, 3,000+ GDI objects or handles, over 2% CPU for minutes or 60+ threads: a warning in the log with the reason.
+
+v2.9.145
+- Ink: switches that are on are blue (the old Panel blue), so on and off are easy to tell apart.
