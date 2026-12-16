@@ -2149,7 +2149,7 @@ static void tcCheck(float x, float y, float pw, ARGB c)
 static void tcIcon(float cx, float cy, int st)
 {
     switch (st) {
-    case TS_OK: circle(cx, cy, 9, C_ACCENT()); tcCheck(cx - 4.5f, cy - 3.3f, 1.8f, KNOB_C()); break;
+    case TS_OK: circle(cx, cy, 9, TOGGLE_ON()); tcCheck(cx - 4.5f, cy - 3.3f, 1.8f, KNOB_C()); break;
     case TS_BAD:
         circle(cx, cy, 9, C_RED);
         line(cx - 3.3f, cy - 3.3f, cx + 3.3f, cy + 3.3f, 1.8f, KNOB_C());

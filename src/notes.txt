@@ -566,3 +566,6 @@ v2.9.144
 
 v2.9.145
 - Ink: switches that are on are blue (the old Panel blue), so on and off are easy to tell apart.
+
+v2.9.146
+- Ink: the ticks on the Volts page (Curve Optimizer and the rest) are blue too.
