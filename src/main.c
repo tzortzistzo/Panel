@@ -71,7 +71,7 @@ static const Theme INK = { 1,
 
 static Theme T;
 static int TrackMenuOD(HMENU m, UINT f, int x, int y, int r, HWND h, const RECT *rc);
-#define TOGGLE_ON() (T.ink ? ARGBC(ACCENT_DARK) : C_ACCENT())   /* 2.9.145: an "on" switch in Ink is the old Panel blue, not grey */
+#define TOGGLE_ON() (T.ink ? ARGBC(0x34C759) : C_ACCENT())   /* 2.9.147: an "on" switch (and a tick) in Ink is green, as on an iPhone */
 #define KNOB_C() (T.dark ? ARGBC(0xFFFFFF) : T.knob)   /* switch and slider knobs: cream, not white, in the light theme */
 #define C_AMBER (T.ocean ? ARGBC(0xE8BD62) : ARGBC(0xFF9F0A))
 #define C_RED   (T.ocean ? ARGBC(0xF2937C) : ARGBC(0xFF3B30))

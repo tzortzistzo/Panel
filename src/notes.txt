@@ -569,3 +569,6 @@ v2.9.145
 
 v2.9.146
 - Ink: the ticks on the Volts page (Curve Optimizer and the rest) are blue too.
+
+v2.9.147
+- Ink: switches that are on and the ticks on the Volts page are green (as on an iPhone) instead of blue.
