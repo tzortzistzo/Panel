@@ -534,3 +534,7 @@ v2.9.137
 
 v2.9.138
 - The ALFRED wordmark is in Airstrike Bold, the same letters as the PANEL one.
+
+v2.9.139
+- A normal window: dragging the edges gives the pages more room (wider columns, the footer at the bottom) instead of zooming everything. Text size: Ctrl + mouse wheel, Ctrl +/-, Ctrl 0 to reset, like a browser. The window remembers its size; on a small screen it starts smaller so it fits.
+- The Dark theme is now called Early.

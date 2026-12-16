@@ -84,8 +84,13 @@ static unsigned accentRgb(void) { return T.ink ? ACCENT_INK : T.ocean ? ACCENT_O
 
 /* ------------------------------------------------------------------ layout (DIP) */
 #define SIDE_W  176                 /* the navigation on the left (2.9.59) */
-#define WIN_W   (880 + SIDE_W)
-#define COLW    413
+#define WIN_W_BASE (880 + SIDE_W)  /* the smallest width the layout is drawn for */
+#define COLW_BASE  413
+/* 2.9.139: a normal window. Resizing gives the pages more room (wider columns, the footer at the bottom) instead of
+ * zooming everything; the text size changes only with Ctrl + wheel / Ctrl +/- / Ctrl 0, like a browser */
+static int g_winW = WIN_W_BASE, g_colW = COLW_BASE;
+#define WIN_W   g_winW
+#define COLW    g_colW
 #define RMARG   18                  /* right margin */
 #define LCOL    (SIDE_W + 18)
 #define RCOL    (LCOL + COLW + 18)
@@ -159,7 +164,7 @@ static const int kTabOrder[5] = { 0, 1, 3, 2, 4 };   /* tab position <-> g_tab (
 static float S = 1.0f, g_dpiScale = 1.0f, g_zoom = 1.0f;   /* S = DPI scale x the user's window size */
 static GpGraphics *G;
 static int g_hot = H_NONE, g_hotSeg = -1;
-static int g_winH = 660;
+static int g_winH = 660, g_winHBase = 660;
 static float g_pulseX, g_pulseY;
 static UINT g_msgShow;
 
@@ -3922,7 +3927,7 @@ static void paintSettings(void)
     toggle(H_FMASTER, R, y + ROW / 2.0f, g_fcfg.master);
     y += ROW; sep(x, y);
     rowLabel(x, y, ROW, L"Theme", NULL, 120);
-    static const wchar_t *th[3] = { L"Ink", L"Dark", L"Light" };
+    static const wchar_t *th[3] = { L"Ink", L"Early", L"Light" };
     seg(H_THEMESEG, R, y + ROW / 2.0f, 66, th, 3, T.ink ? 0 : T.dark ? 1 : 2, 7);
 
     /* updates */
@@ -5442,11 +5447,28 @@ static int defaultDark(void)
 
 typedef BOOL (WINAPI *PFN_AdjustForDpi)(LPRECT, DWORD, BOOL, DWORD, UINT);
 
+static void closeNameEdit(int commit);
+static void closeRpmEdit(int commit);
+static void frameSize(HWND hwnd, int *fw, int *fh);
 static void sizeWindow(HWND hwnd, int center)
 {
     PFN_AdjustForDpi adj = (PFN_AdjustForDpi)(void *)GetProcAddress(GetModuleHandleW(L"user32"), "AdjustWindowRectExForDpi");
     DWORD style = (DWORD)GetWindowLongPtrW(hwnd, GWL_STYLE);
     S = g_dpiScale * g_zoom;
+    if (center) {                                        /* a small screen (a laptop at 150%): smaller text so it fits, and no bigger than the screen */
+        RECT wa;
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+        int fw, fh;
+        frameSize(hwnd, &fw, &fh);
+        float zw = (wa.right - wa.left - fw) / (WIN_W_BASE * g_dpiScale), zh = (wa.bottom - wa.top - fh) / (g_winHBase * g_dpiScale);
+        float zf = zw < zh ? zw : zh;
+        if (g_zoom > zf) { g_zoom = zf < 0.7f ? 0.7f : zf; S = g_dpiScale * g_zoom; }
+        if (g_winW * S > wa.right - wa.left - fw) g_winW = (int)((wa.right - wa.left - fw) / S);
+        if (g_winH * S > wa.bottom - wa.top - fh) g_winH = (int)((wa.bottom - wa.top - fh) / S);
+        if (g_winW < WIN_W_BASE) g_winW = WIN_W_BASE;
+        if (g_winH < g_winHBase) g_winH = g_winHBase;
+        g_colW = (g_winW - LCOL - RMARG - 18) / 2;
+    }
     RECT r = { 0, 0, (LONG)(WIN_W * S + 0.5f), (LONG)(g_winH * S + 0.5f) };
     if (adj) adj(&r, style, FALSE, 0, (UINT)(g_dpiScale * 96));
     else AdjustWindowRectEx(&r, style, FALSE, 0);
@@ -5477,19 +5499,52 @@ static void frameSize(HWND hwnd, int *fw, int *fh)
 
 #define ZOOM_MIN 0.7f
 #define ZOOM_MAX 1.8f
-/* resizing keeps the layout's proportions: the whole window scales, like a zoom */
-static void onSizing(HWND hwnd, WPARAM edge, RECT *r)
+/* the smallest the window may get: the base layout at the current zoom, but never more than the screen's work area */
+static void minTrack(HWND hwnd, int *mw, int *mh)
 {
     int fw, fh;
     frameSize(hwnd, &fw, &fh);
-    float bw = WIN_W * g_dpiScale, bh = g_winH * g_dpiScale;
-    float zw = (r->right - r->left - fw) / bw, zh = (r->bottom - r->top - fh) / bh;
-    float z = (edge == WMSZ_TOP || edge == WMSZ_BOTTOM) ? zh : zw;
+    *mw = (int)(WIN_W_BASE * S + 0.5f) + fw;
+    *mh = (int)(g_winHBase * S + 0.5f) + fh;
+    RECT wa;
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+    if (*mw > wa.right - wa.left) *mw = wa.right - wa.left;
+    if (*mh > wa.bottom - wa.top) *mh = wa.bottom - wa.top;
+}
+/* the logical canvas from the client size: at least the base layout; the two columns share any extra width */
+static void canvasFromClient(int cw, int ch)
+{
+    int w = (int)(cw / S), h = (int)(ch / S);
+    g_winW = w > WIN_W_BASE ? w : WIN_W_BASE;
+    g_winH = h > g_winHBase ? h : g_winHBase;
+    g_colW = (g_winW - LCOL - RMARG - 18) / 2;
+    if (g_colW < COLW_BASE) g_colW = COLW_BASE;
+}
+#define ZOOM_MIN 0.7f
+#define ZOOM_MAX 1.6f
+static void setZoom(HWND hwnd, float z)
+{
     if (z < ZOOM_MIN) z = ZOOM_MIN;
     if (z > ZOOM_MAX) z = ZOOM_MAX;
-    int w = (int)(bw * z + 0.5f) + fw, h = (int)(bh * z + 0.5f) + fh;
-    if (edge == WMSZ_LEFT || edge == WMSZ_TOPLEFT || edge == WMSZ_BOTTOMLEFT) r->left = r->right - w; else r->right = r->left + w;
-    if (edge == WMSZ_TOP || edge == WMSZ_TOPLEFT || edge == WMSZ_TOPRIGHT) r->top = r->bottom - h; else r->bottom = r->top + h;
+    if (fabsf(z - g_zoom) < 0.001f) return;
+    if (g_edit) closeNameEdit(1);
+    if (g_rpmEdit) closeRpmEdit(1);
+    g_zoom = z;
+    S = g_dpiScale * g_zoom;
+    regSet(L"Zoom2", (DWORD)(g_zoom * 100 + 0.5f));
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    int mw, mh;
+    minTrack(hwnd, &mw, &mh);
+    RECT wr;
+    GetWindowRect(hwnd, &wr);
+    if (!IsZoomed(hwnd) && (wr.right - wr.left < mw || wr.bottom - wr.top < mh))   /* grow to fit the bigger text */
+        SetWindowPos(hwnd, NULL, 0, 0, wr.right - wr.left < mw ? mw : wr.right - wr.left, wr.bottom - wr.top < mh ? mh : wr.bottom - wr.top,
+                     SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE);
+    GetClientRect(hwnd, &rc);
+    canvasFromClient(rc.right, rc.bottom);
+    g_cacheOk = 0;
+    redraw();
 }
 
 static void relayout(void)
@@ -7190,31 +7245,46 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             tcRecheck();
         }
         return 0;
-    case WM_SIZING:
-        onSizing(hwnd, wp, (RECT *)lp);
-        return TRUE;
+    case WM_GETMINMAXINFO: {
+        if (g_dpiScale > 0 && g_winHBase > 0) {
+            int mw, mh;
+            minTrack(hwnd, &mw, &mh);
+            ((MINMAXINFO *)lp)->ptMinTrackSize.x = mw;
+            ((MINMAXINFO *)lp)->ptMinTrackSize.y = mh;
+        }
+        return 0;
+    }
     case WM_SIZE:
         if (wp != SIZE_MINIMIZED) {
             SetTimer(hwnd, TIMER_PULSE, 40, NULL);
             int cw = LOWORD(lp), ch = HIWORD(lp);
-            if (cw > 0 && g_dpiScale > 0) {
-                /* the content keeps its proportions: snapped to half a screen or maximized, it fits the smaller of
-                 * width and height and sits at the top left (the rest is background) */
-                float z = cw / (WIN_W * g_dpiScale);
-                if (ch > 0) { float zh = ch / (g_winH * g_dpiScale); if (zh < z) z = zh; }
-                if (z < ZOOM_MIN) z = ZOOM_MIN;
-                if (z > ZOOM_MAX) z = ZOOM_MAX;
-                if (fabsf(z - g_zoom) > 0.001f) {
-                    if (g_edit) closeNameEdit(1); if (g_rpmEdit) closeRpmEdit(1);
-                    g_zoom = z;
-                    S = g_dpiScale * g_zoom;
-                    redraw();
+            if (cw > 0 && ch > 0 && S > 0) {
+                int ow = g_winW, oh = g_winH;
+                canvasFromClient(cw, ch);
+                if (ow != g_winW || oh != g_winH) {
+                    if (g_edit) closeNameEdit(1);
+                    if (g_rpmEdit) closeRpmEdit(1);
                 }
+                g_cacheOk = 0;
+                redraw();
             }
         }
         break;
+    case WM_MOUSEWHEEL:
+        if (GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) {      /* Ctrl + wheel: text size, like a browser */
+            setZoom(hwnd, g_zoom + (GET_WHEEL_DELTA_WPARAM(wp) > 0 ? 0.1f : -0.1f));
+            return 0;
+        }
+        break;
+    case WM_KEYDOWN:
+        if (GetKeyState(VK_CONTROL) < 0) {
+            if (wp == VK_OEM_PLUS || wp == VK_ADD) { setZoom(hwnd, g_zoom + 0.1f); return 0; }
+            if (wp == VK_OEM_MINUS || wp == VK_SUBTRACT) { setZoom(hwnd, g_zoom - 0.1f); return 0; }
+            if (wp == '0' || wp == VK_NUMPAD0) { setZoom(hwnd, 1.0f); return 0; }
+        }
+        break;
     case WM_EXITSIZEMOVE:
-        if (!IsZoomed(hwnd)) regSet(L"Zoom", (DWORD)(g_zoom * 100 + 0.5f));
+        if (!IsZoomed(hwnd)) { regSet(L"WinW", (DWORD)g_winW); regSet(L"WinH", (DWORD)g_winH); }
         break;
     case WM_SHOWWINDOW:
         PostMessageW(hwnd, WM_X_STATUS, 0, 0);
@@ -7370,11 +7440,17 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
 
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_THICKFRAME | WS_CLIPCHILDREN;   /* maximize box: Windows snap needs it */
     {
-        DWORD zp = regGet(L"Zoom", 100);                 /* the window size the user left it at, 70-180 % */
-        if (zp < 70 || zp > 180) zp = 100;
+        DWORD zp = regGet(L"Zoom2", 100);                /* the text size set with Ctrl + wheel (the old zoom-by-resizing is gone) */
+        if (zp < 70 || zp > 160) zp = 100;
         g_zoom = zp / 100.0f;
     }
-    g_winH = layoutHeight();
+    g_winH = g_winHBase = layoutHeight();
+    {
+        int sw = (int)regGet(L"WinW", 0), sh = (int)regGet(L"WinH", 0);   /* the size it was left at */
+        if (sw > WIN_W_BASE && sw < 4000) g_winW = sw;
+        if (sh > g_winH && sh < 3000) g_winH = sh;
+        g_colW = (g_winW - LCOL - RMARG - 18) / 2;
+    }
     g_hwnd = CreateWindowExW(0, wc.lpszClassName, L"Alfred", style, CW_USEDEFAULT, CW_USEDEFAULT,
                              WIN_W, g_winH, NULL, NULL, hInst, NULL);
     typedef BOOL (WINAPI *PFN_MsgFilter)(HWND, UINT, DWORD, void *);
