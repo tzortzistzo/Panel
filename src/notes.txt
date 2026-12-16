@@ -572,3 +572,6 @@ v2.9.146
 
 v2.9.147
 - Ink: switches that are on and the ticks on the Volts page are green (as on an iPhone) instead of blue.
+
+v2.9.148
+- Ink: switches are boxes with two cells, OFF | ON; the one in force is filled (ON in green).

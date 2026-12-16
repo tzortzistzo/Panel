@@ -1129,8 +1129,29 @@ static void segW(int id, float right, float cy, const float *sw, const wchar_t *
     }
 }
 
+/* 2.9.148 Ink: a switch is a box with two cells, OFF | ON; the one in force is filled (ON in green) */
+static void inkSwitch(float x, float y, float w, float h, int on, int hot)
+{
+    fillRect(x, y, w, h, hot ? T.hover : T.track);
+    GpPen *pen = NULL;
+    GdipCreatePen1(ARGBC(0x363636), 1.0f * S, UnitPixel, &pen);
+    GdipDrawRectangle(G, pen, x * S, y * S, w * S, h * S);
+    GdipDeletePen(pen);
+    float cw = (w - 4) / 2;
+    if (on) fillRect(x + 2 + cw, y + 2, cw, h - 4, TOGGLE_ON());
+    else fillRect(x + 2, y + 2, cw, h - 4, ARGBC(0x3A3A3A));
+    text(L"OFF", x + 2, y, cw, h, 11.5f, 0, on ? T.faint : T.text, 1);
+    text(L"ON", x + 2 + cw, y, cw, h, 11.5f, on, on ? ARGBC(0x0B0B0B) : T.faint, 1);
+}
+
 static void toggle(int id, float right, float cy, int on)
 {
+    if (T.ink) {
+        float w = 76, h = 24, x = right - w, y = cy - h / 2;
+        inkSwitch(x, y, w, h, on, g_hot == id);
+        zone(id, x - 4, y - 4, w + 8, h + 8, 0, 0);
+        return;
+    }
     float w = 42, h = 25, x = right - w, y = cy - h / 2;
     fillRR(x, y, w, h, h / 2, on ? TOGGLE_ON() : (g_hot == id ? T.hover : T.track));
     float kx = on ? x + w - h / 2 : x + h / 2;
@@ -2417,8 +2438,14 @@ static float tuneBottomReserved(void)
 
 static void ftoggle(int id, int val, float right, float cy, int on)
 {
-    float w = 36, h = 21, x = right - w, y = cy - h / 2;
     int hot = g_hot == id && g_hotSeg == val;
+    if (T.ink) {
+        float w = 64, h = 22, x = right - w, y = cy - h / 2;
+        inkSwitch(x, y, w, h, on, hot);
+        zone(id, x - 4, y - 4, w + 8, h + 8, 0, val);
+        return;
+    }
+    float w = 36, h = 21, x = right - w, y = cy - h / 2;
     fillRR(x, y, w, h, h / 2, on ? TOGGLE_ON() : (hot ? T.hover : T.track));
     float kx = on ? x + w - h / 2 : x + h / 2;
     circle(kx, cy + 0.6f, h / 2 - 2.2f, 0x22000000);
