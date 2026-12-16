@@ -561,5 +561,5 @@ v2.9.143
 - The Logs link at the bottom right is gone: the Logs tab on the left has it.
 
 v2.9.144
-- Moving the window: the page is not redrawn while it is dragged (the readings that changed are drawn when it stops), so it follows the mouse.
-- Logs > Health: "Alfred itself" shows its own memory, CPU, GDI objects, handles and threads (every 10 s). Over 100 MB, memory growing 40 MB+ since start, 3,000+ GDI objects or handles, 2
+- Logs > Health: "Alfred itself" shows its own memory, CPU, GDI objects, handles and threads (every 10 s). Over 100 MB, memory growing 40 MB+ since start, 3,000+ GDI objects or handles, 2- Moving the window: the page is not redrawn while it is dragged (the readings that changed are drawn when it stops), so it follows the mouse.
+- Logs > Health: "Alfred itself" shows its own memory, CPU, GDI objects, handles and threads (every 10 s). Over 100 MB, memory growing 40 MB+ since start, 3,000+ GDI objects or handles, over 2% CPU for minutes or 60+ threads: a warning in the log with the reason.
