@@ -33,6 +33,7 @@
 #include "fans.h"
 #include "osd.h"
 #include "update.h"
+#include "pciwatch.h"
 
 /* ------------------------------------------------------------------ themes */
 #define ARGBC(rgb) ((ARGB)(0xFF000000u | (rgb)))
@@ -138,6 +139,7 @@ enum { H_NONE, H_TAB, H_EXITINFO, H_PUMPMODE, H_THEME, H_TARGET, H_FX, H_FX2, H_
 #define WM_X_GT     (WM_APP + 9)
 #define WM_X_OSD    (WM_APP + 10)
 #define WM_X_UPD    (WM_APP + 11)
+#define WM_X_LINK   (WM_APP + 41)        /* the drive-link watch: a fresh scan of the NVMe PCIe links (2.9.153) */
 #define WM_X_EVT    (WM_APP + 40)        /* the hardware-event thread: a WHEA error or a display driver timeout (2.9.130) */
 #define WM_X_RPM    (WM_APP + 12)
 #define TIMER_PULSE 1
@@ -192,6 +194,10 @@ static int g_drag = -1, g_dragSlider;
 static int g_autostart = -1;                   /* -1 unknown yet */
 static DWORD g_copiedAt;
 static NOTIFYICONDATAW g_nid;
+typedef struct { int n; PciLink l[8]; } LinkScan;
+static LinkScan g_links;                  /* the last scan (UI thread) */
+static int g_linksAt;                     /* 0 before the first scan */
+static int g_trayOk;
 
 typedef struct { int id; float x, y, w, h; int n, val; } Zone;
 static Zone g_z[96];
@@ -518,6 +524,14 @@ static int g_radCount = 1;                        /* how many fans on the header
 static float g_radEditY;                         /* where the radiator fans' row is (the name box opens over it) */
 static int titanFans(int *rpm, int *pct);
 static int g_editMode;                            /* the inline name box: 0 the profile name, 1 the radiator fans */
+static void regSetStr(const wchar_t *name, const wchar_t *v)
+{
+    HKEY k;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) == ERROR_SUCCESS) {
+        RegSetValueExW(k, name, 0, REG_SZ, (const BYTE *)v, (DWORD)((lstrlenW(v) + 1) * sizeof(wchar_t)));
+        RegCloseKey(k);
+    }
+}
 static void regSet(const wchar_t *name, DWORD v)
 {
     HKEY k;
@@ -4648,10 +4662,10 @@ static void healthRow(float x, float y, const wchar_t *name, const wchar_t *stat
 static void paintLogs(void)
 {
     float x = LCOL;
-    const ARGB OK = ARGBC(0x10B981), WARN = C_AMBER, NONE = T.faint;
+    const ARGB OK = ARGBC(0x10B981), WARN = C_AMBER, NONE = T.faint, BAD = C_RED;
     sectionTitleSub(L"Health", L"what Alfred watches", x, SEC_Y);
     const float rh = 50;
-    int nrows = 8;
+    int nrows = 9;
     group(x, G_Y, nrows * rh);
     float y = G_Y;
     wchar_t st[160];
@@ -4742,6 +4756,25 @@ static void paintLogs(void)
         if (bad) StringCchCatW(st, ARRAYSIZE(st), L": not moving, not trusted");
         else lstrcpyW(st, fv->ok ? L"All readings moving and in range" : L"Reading\x2026");
         healthRow(x, y, L"Sensors", st, !fv->ok ? NONE : bad ? WARN : OK, 0);
+        y += rh;
+    }
+    /* 9 the drives' PCIe links (2.9.153) */
+    {
+        int bad = 0;
+        st[0] = 0;
+        if (!g_linksAt) lstrcpyW(st, L"Checking\x2026");
+        else if (!g_links.n) lstrcpyW(st, L"No NVMe drives");
+        else for (int i = 0; i < g_links.n; i++) {
+            wchar_t p[96];
+            const wchar_t *nm = g_links.l[i].name;
+            swprintf(p, 96, L"%ls%.24ls x%d", i ? L" \x00B7 " : L"", nm, g_links.l[i].curW);
+            if (g_links.l[i].degraded) {
+                swprintf(p, 96, L"%ls%.24ls x%d (should be x%d)", i ? L" \x00B7 " : L"", nm, g_links.l[i].curW, g_links.l[i].expectW);
+                bad = 1;
+            }
+            StringCchCatW(st, ARRAYSIZE(st), p);
+        }
+        healthRow(x, y, L"Drive links", st, !g_linksAt ? NONE : bad ? BAD : OK, 0);
         y += rh;
     }
     /* 8 Alfred itself (2.9.144) */
@@ -5061,6 +5094,111 @@ static int gtWentDownLive(wchar_t *when, int n)
     SYSTEMTIME lt;
     if (found && SystemTimeToTzSpecificLocalTime(NULL, &st, &lt)) swprintf(when, n, L"%02d/%02d %02d:%02d", lt.wDay, lt.wMonth, lt.wHour, lt.wMinute);
     return found;
+}
+
+/* ---- 2.9.153 drive-link watch. Every NVMe drive's PCIe link, every minute: a drive running on fewer lanes than it and its
+ * slot can do (x2 instead of x4: half the speed, and the first sign of a bad M.2 slot), or a drive that has gone, sounds an
+ * alarm, shows a notification and goes to the log with the reason. It happened: the first B850-I's M.2_1 ran a Corsair at x2
+ * for weeks and then stopped seeing drives at all, and nothing said so. */
+static DWORD WINAPI linkThread(LPVOID unused)
+{
+    (void)unused;
+    Sleep(20000);                         /* after start-up: drives and Windows settled */
+    for (;;) {
+        LinkScan *s = (LinkScan *)calloc(1, sizeof *s);
+        if (s) {
+            s->n = pciNvmeLinks(s->l, 8);
+            if (s->n < 0 || !PostMessageW(g_hwnd, WM_X_LINK, 0, (LPARAM)s)) free(s);
+        }
+        Sleep(60000);
+    }
+    return 0;
+}
+static DWORD WINAPI alarmThread(LPVOID unused)    /* three warning sounds, apart, off the UI thread */
+{
+    (void)unused;
+    for (int i = 0; i < 3; i++) { MessageBeep(MB_ICONHAND); Sleep(900); }
+    return 0;
+}
+static void linkAlarm(const wchar_t *title, const wchar_t *msg)
+{
+    CloseHandle(CreateThread(NULL, 0, alarmThread, NULL, 0, NULL));
+    if (g_trayOk) {
+        g_nid.uFlags = NIF_INFO;
+        StringCchCopyW(g_nid.szInfoTitle, ARRAYSIZE(g_nid.szInfoTitle), title);
+        StringCchCopyW(g_nid.szInfo, ARRAYSIZE(g_nid.szInfo), msg);
+        g_nid.dwInfoFlags = NIIF_WARNING;
+        Shell_NotifyIconW(NIM_MODIFY, &g_nid);
+    }
+    g_hotAlert = 1;                       /* the Logs tab pulses amber */
+}
+static const wchar_t *genName(int s)
+{
+    static const wchar_t *g[] = { L"?", L"Gen1", L"Gen2", L"Gen3", L"Gen4", L"Gen5", L"Gen6" };
+    return s >= 1 && s <= 6 ? g[s] : g[0];
+}
+static void linkScanDone(LinkScan *s)
+{
+    static unsigned warned;               /* a degraded drive alarms once per run (by its place in the list) */
+    static int first = 1;
+    /* a drive that was here last time and isn't now: by name, kept between runs */
+    wchar_t now[600] = L"", seen[600] = L"";
+    for (int i = 0; i < s->n; i++) { StringCchCatW(now, ARRAYSIZE(now), s->l[i].name); StringCchCatW(now, ARRAYSIZE(now), L"|"); }
+    {
+        HKEY k; DWORD type, sz = sizeof seen - sizeof(wchar_t);
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, KEY_QUERY_VALUE, &k) == ERROR_SUCCESS) {
+            if (RegQueryValueExW(k, L"NvmeSeen", NULL, &type, (BYTE *)seen, &sz) != ERROR_SUCCESS || type != REG_SZ) seen[0] = 0;
+            seen[ARRAYSIZE(seen) - 1] = 0;
+            RegCloseKey(k);
+        }
+    }
+    const wchar_t *prev = first ? seen : NULL;
+    static wchar_t last[600];
+    if (!first) prev = last;
+    if (prev && prev[0]) {
+        const wchar_t *p = prev;
+        while (*p) {
+            const wchar_t *e = wcschr(p, L'|');
+            if (!e) break;
+            wchar_t nm[100];
+            int len = (int)(e - p) < 99 ? (int)(e - p) : 99;
+            memcpy(nm, p, len * sizeof(wchar_t)); nm[len] = 0;
+            int found = 0;
+            for (int i = 0; i < s->n; i++) if (!lstrcmpW(s->l[i].name, nm)) found = 1;
+            if (!found && nm[0]) {
+                wchar_t m[200];
+                swprintf(m, 200, L"%ls is no longer seen by Windows. A drive that drops out is a loose M.2 slot or a failing drive.", nm);
+                linkAlarm(L"Alfred: a drive has gone", m);
+                logWhy(LG_ERR, L"Why: this drive was there before and Windows no longer lists it. If you didn't remove it, the M.2 slot is losing "
+                               L"contact or the drive is failing: save your work, and check it in the BIOS at the next start.",
+                       first ? L"Drive missing since last start: %ls" : L"Drive dropped out: %ls", nm);
+            }
+            p = e + 1;
+        }
+    }
+    StringCchCopyW(last, ARRAYSIZE(last), now);
+    if (lstrcmpW(seen, now)) regSetStr(L"NvmeSeen", now);
+    for (int i = 0; i < s->n && i < 32; i++) {
+        PciLink *l = &s->l[i];
+        if (l->degraded && !(warned & (1u << i))) {
+            warned |= 1u << i;
+            wchar_t m[200];
+            swprintf(m, 200, L"%ls runs on PCIe %ls x%d; it should be x%d. Half the lanes: half the speed, and often a bad M.2 slot.",
+                     l->name, genName(l->curS), l->curW, l->expectW);
+            linkAlarm(L"Alfred: a drive is running at reduced width", m);
+            logWhy(LG_ERR, L"Why: an NVMe drive and its slot can do more lanes than they are using. It is how the first B850-I's M.2_1 failed: "
+                           L"x2 for weeks, then no drive at all. Reseat the drive once, carefully; if it stays below, the slot (or the drive) is faulty.",
+                   L"%ls: PCIe link x%d (%ls), should be x%d (%ls)", l->name, l->curW, genName(l->curS), l->expectW, genName(l->maxS));
+        } else if (!l->degraded && (warned & (1u << i))) {
+            warned &= ~(1u << i);
+            logAdd(LG_INFO, L"%ls: PCIe link back to x%d", l->name, l->curW);
+        }
+        if (first) logAdd(LG_INFO, L"Drive link: %ls PCIe %ls x%d (can do %ls x%d, slot x%d)", l->name, genName(l->curS), l->curW,
+                          genName(l->maxS), l->maxW, l->portW);
+    }
+    first = 0;
+    g_links = *s;
+    g_linksAt = 1;
 }
 
 static DWORD WINAPI evtThread(LPVOID unused)
@@ -5728,8 +5866,6 @@ static void frameSize(HWND hwnd, int *fw, int *fh)
     *fh = r.bottom - r.top - 100;
 }
 
-#define ZOOM_MIN 0.7f
-#define ZOOM_MAX 1.8f
 /* the smallest the window may get: the base layout at the current zoom, but never more than the screen's work area */
 static void minTrack(HWND hwnd, int *mw, int *mh)
 {
@@ -6533,7 +6669,6 @@ static void copySetup(HWND hwnd)
 }
 
 /* ------------------------------------------------------------------ tray */
-static int g_trayOk;
 static UINT g_wmTaskbarCreated;
 static void logAdd(int lvl, const wchar_t *fmt, ...);
 static void trayAdd(HWND hwnd)
@@ -6825,6 +6960,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (tcView()->tracked && tcView()->bad) { g_tab = 1; g_hot = H_NONE; showWin(hwnd); return 0; }
         }
         if (g_tab == 1 && IsWindowVisible(hwnd)) redraw();
+        return 0;
+    case WM_X_LINK:
+        if (lp) { linkScanDone((LinkScan *)lp); free((void *)lp); redraw(); }
         return 0;
     case WM_X_EVT:
         if (lp) { evtNote((EvtNote *)lp); free((void *)lp); }
@@ -7797,7 +7935,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
     testLoad();
     tcStart(g_hwnd, WM_X_TUNE);
     g_prevFilter = SetUnhandledExceptionFilter(fanCrash);   /* after lkStart: chains to its filter */
-    CloseHandle(CreateThread(NULL, 0, evtThread, NULL, 0, NULL));   /* hardware events from the Windows log (2.9.130) */
+    CloseHandle(CreateThread(NULL, 0, evtThread, NULL, 0, NULL));
+    CloseHandle(CreateThread(NULL, 0, linkThread, NULL, 0, NULL));   /* the drive-link watch (2.9.153) */   /* hardware events from the Windows log (2.9.130) */
     SetConsoleCtrlHandler(fanCtrl, TRUE);
     fanSetCfg(&g_fcfg);
     fanStart(g_hwnd, WM_X_FANS, startDelay);           /* started with Windows: wait the start delay first */

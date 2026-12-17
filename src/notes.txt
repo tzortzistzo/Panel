@@ -590,3 +590,6 @@ v2.9.151
 
 v2.9.152
 - NVMe "not trusted" now goes by the drive's own work: a drive that wrote 8 GB or more in 15 minutes without warming up by 2 degrees has a temperature that doesn't measure. A quiet drive that holds still (under the board's heatsink) is no longer flagged for not following the other drive. Copy diagnostics shows, per drive, what it wrote and how much its temperature moved in the last 15 minutes.
+
+v2.9.153
+- Drive-link watch: every minute Alfred reads each NVMe drive's PCIe link (lanes and generation) from Windows. A drive running on fewer lanes than it and its slot can do (x2 instead of x4), or a drive that has gone (since the last scan or since the last start), sounds three warning beeps, shows a notification, makes the Logs tab pulse and goes to the log with the reason. Logs > Health has a "Drive links" row (green / red). A drive in a slot wired for fewer lanes is not flagged.
