@@ -139,6 +139,8 @@ typedef struct {
     int ssdHealth[4];             /* 1 = the counters below were read */
     unsigned ssdTmt1Cnt[4], ssdTmt2Cnt[4], ssdTmt1S[4], ssdTmt2S[4], ssdWarnMin[4], ssdCritMin[4];
     int ssdCritWarn[4];           /* the critical warning byte */
+    int ssdSpare[4], ssdSpareMin[4], ssdUsed[4]; ULONGLONG ssdMedia[4];   /* 2.9.154 */
+    int gUse, gPow, gClk, gLanes, gThrT;   /* 2.9.154, from the driver's sensor list; -1 unknown (gThrT: held back by temperature) */
     /* 2.9.130: a sensor whose reading has not moved for too long (stuck): the curves treat it as lost */
     int srcStuck[FSRC_N];
 } FanView;

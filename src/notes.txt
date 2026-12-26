@@ -593,3 +593,11 @@ v2.9.152
 
 v2.9.153
 - Drive-link watch: every minute Alfred reads each NVMe drive's PCIe link (lanes and generation) from Windows. A drive running on fewer lanes than it and its slot can do (x2 instead of x4), or a drive that has gone (since the last scan or since the last start), sounds three warning beeps, shows a notification, makes the Logs tab pulse and goes to the log with the reason. Logs > Health has a "Drive links" row (green / red). A drive in a slot wired for fewer lanes is not flagged.
+
+v2.9.154
+- The program is now called Flux (name, F icon, wordmark, tray, start-up task). The old "Alfred" / "Panel" start-up task is replaced by itself.
+- Fault watch (faults.c), read-only and without load. GPU: PCIe lanes and generation while it works, Resizable BAR, slowing down from heat, stuck at a low clock, driver resets. CPU: fewer cores than before, heat limit, corrected errors with the core they came from, the board holding its speed back. Memory: a missing module, EXPO / XMP off, corrected errors. Drives: media errors, spare blocks, wear, read-only, resets and bad blocks from Windows' log, a slower PCIe generation. Fans and pump: stopped, or slower than when Flux learnt them; the AIO hub not answering. PC: devices with a problem code, the network cable at a lower speed, the screen at a lower refresh rate, blue screens and unclean restarts.
+- "What is normal" is learnt per PC: the best value seen is kept, falling below it is reported. "This is normal" (Logs) accepts today's values after a change on purpose.
+- An alarm sound of its own (one soft sound for a warning, a repeated one for a fault), with a switch and a test button on Logs.
+- Full check (Logs, about a minute, on request only): fast reads from every NVMe drive, every CPU core alone with results compared bit for bit, a memory pattern with every core busy.
+- A PC without an AIO no longer shows "AIO hub not connected" at the bottom.

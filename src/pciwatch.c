@@ -8,6 +8,7 @@
 #include <devpropdef.h>
 #include <setupapi.h>
 #include <string.h>
+#include <wchar.h>
 #include "pciwatch.h"
 
 DEFINE_DEVPROPKEY(PK_BaseClass,  0x3ab22e31, 0x8264, 0x4b4e, 0x9a, 0xf5, 0xa8, 0xd2, 0xd8, 0xe3, 0x3e, 0x62, 3);
@@ -66,7 +67,7 @@ int pciNvmeLinks(PciLink *out, int max)
         l->maxW = propU(s, &d, &PK_MaxWidth);
         l->curS = propU(s, &d, &PK_CurSpeed);
         l->maxS = propU(s, &d, &PK_MaxSpeed);
-        l->portW = -1;
+        l->portW = l->portS = -1;
         SetupDiGetDeviceInstanceIdW(s, &d, l->inst, ARRAYSIZE(l->inst), NULL);
         /* the port it is on: a slot wired for fewer lanes than the drive can do is expected, not a fault */
         wchar_t pid[256];
@@ -74,6 +75,7 @@ int pciNvmeLinks(PciLink *out, int max)
             HDEVINFO ps; SP_DEVINFO_DATA pd;
             if (openInst(pid, &ps, &pd)) {
                 l->portW = propU(ps, &pd, &PK_MaxWidth);
+                l->portS = propU(ps, &pd, &PK_MaxSpeed);
                 SetupDiDestroyDeviceInfoList(ps);
             }
         }
@@ -92,8 +94,106 @@ int pciNvmeLinks(PciLink *out, int max)
         if (l->portW > 0 && l->portW < exp) exp = l->portW;
         l->expectW = exp;
         l->degraded = l->curW > 0 && exp > 0 && l->curW < exp;
+        int es = l->maxS;
+        if (l->portS > 0 && l->portS < es) es = l->portS;
+        l->slow = l->curS > 0 && es > 0 && l->portS > 0 && l->curS < es;
         n++;
     }
     SetupDiDestroyDeviceInfoList(s);
     return n;
+}
+
+/* ---- 2.9.154 */
+static int vendorOf(const wchar_t *inst) { const wchar_t *p = wcsstr(inst, L"VEN_"); return p ? (int)wcstoul(p + 4, NULL, 16) : 0; }
+
+int pciGpuLink(PciLink *out)
+{
+    HDEVINFO s = SetupDiGetClassDevsW(NULL, L"PCI", NULL, DIGCF_PRESENT | DIGCF_ALLCLASSES);
+    if (s == INVALID_HANDLE_VALUE) return -1;
+    SP_DEVINFO_DATA d;
+    d.cbSize = sizeof d;
+    int found = 0;                                /* 2: a card for sure; 1: maybe the CPU's own graphics */
+    for (DWORD i = 0; found < 2 && SetupDiEnumDeviceInfo(s, i, &d); i++) {
+        if (propU(s, &d, &PK_BaseClass) != 0x03) continue;
+        PciLink l;
+        memset(&l, 0, sizeof l);
+        l.portW = l.portS = -1;
+        SetupDiGetDeviceInstanceIdW(s, &d, l.inst, ARRAYSIZE(l.inst), NULL);
+        if (!propStr(s, &d, &PK_Friendly, l.name, ARRAYSIZE(l.name))) propStr(s, &d, &PK_DevDesc, l.name, ARRAYSIZE(l.name));
+        int ven = vendorOf(l.inst), sw = 0;
+        l.curW = propU(s, &d, &PK_CurWidth); l.maxW = propU(s, &d, &PK_MaxWidth);
+        l.curS = propU(s, &d, &PK_CurSpeed); l.maxS = propU(s, &d, &PK_MaxSpeed);
+        /* up through the card's own bridges, to the first device of another maker: the slot's port */
+        wchar_t pid[256], nx[256];
+        int more = propStr(s, &d, &PK_Parent, pid, ARRAYSIZE(pid));
+        for (int hop = 0; more && hop < 4; hop++) {
+            HDEVINFO ps; SP_DEVINFO_DATA pd;
+            if (!openInst(pid, &ps, &pd)) break;
+            int w = propU(ps, &pd, &PK_MaxWidth), sp = propU(ps, &pd, &PK_MaxSpeed);
+            if (vendorOf(pid) == ven && w > 0) {
+                sw = 1;
+                l.curW = propU(ps, &pd, &PK_CurWidth); l.maxW = w;
+                l.curS = propU(ps, &pd, &PK_CurSpeed); l.maxS = sp;
+                more = propStr(ps, &pd, &PK_Parent, nx, ARRAYSIZE(nx));
+                if (more) lstrcpyW(pid, nx);
+            } else { l.portW = w; l.portS = sp; more = 0; }
+            SetupDiDestroyDeviceInfoList(ps);
+        }
+        if (l.maxW <= 0) continue;                /* graphics inside an Intel CPU: no link of its own */
+        l.expectW = l.portW > 0 && l.portW < l.maxW ? l.portW : l.maxW;
+        l.degraded = l.curW > 0 && l.curW < l.expectW;
+        int sure = sw || ven != 0x1002 ? 2 : 1;
+        if (sure > found) { *out = l; found = sure; }
+    }
+    SetupDiDestroyDeviceInfoList(s);
+    return found ? 1 : 0;
+}
+
+/* down from a device to the first drive, graphics card or network card under it */
+static int nameUnder(HDEVINFO s, SP_DEVINFO_DATA *d, wchar_t *out, int cch, int depth)
+{
+    int c = propU(s, d, &PK_BaseClass);
+    if (c == 1 || c == 2 || c == 3) {
+        wchar_t kid[256];
+        if (c == 1 && propStr(s, d, &PK_Children, kid, ARRAYSIZE(kid))) {
+            HDEVINFO cs; SP_DEVINFO_DATA cd;
+            if (openInst(kid, &cs, &cd)) {
+                int ok = propStr(cs, &cd, &PK_Friendly, out, (DWORD)cch);
+                SetupDiDestroyDeviceInfoList(cs);
+                if (ok) return 1;
+            }
+        }
+        return propStr(s, d, &PK_Friendly, out, (DWORD)cch) || propStr(s, d, &PK_DevDesc, out, (DWORD)cch);
+    }
+    if (depth >= 5) return 0;
+    wchar_t kids[1024];
+    memset(kids, 0, sizeof kids);
+    if (!propStr(s, d, &PK_Children, kids, ARRAYSIZE(kids) - 1)) return 0;
+    for (const wchar_t *k = kids; *k; k += lstrlenW(k) + 1) {
+        HDEVINFO cs; SP_DEVINFO_DATA cd;
+        if (!openInst(k, &cs, &cd)) continue;
+        int ok = nameUnder(cs, &cd, out, cch, depth + 1);
+        SetupDiDestroyDeviceInfoList(cs);
+        if (ok) return 1;
+    }
+    return 0;
+}
+
+int pciBehind(int bus, int dev, int fn, wchar_t *out, int cch)
+{
+    out[0] = 0;
+    HDEVINFO s = SetupDiGetClassDevsW(NULL, L"PCI", NULL, DIGCF_PRESENT | DIGCF_ALLCLASSES);
+    if (s == INVALID_HANDLE_VALUE) return 0;
+    SP_DEVINFO_DATA d;
+    d.cbSize = sizeof d;
+    int ok = 0;
+    for (DWORD i = 0; SetupDiEnumDeviceInfo(s, i, &d); i++) {
+        DWORD b = 0, a = 0;
+        if (!SetupDiGetDeviceRegistryPropertyW(s, &d, SPDRP_BUSNUMBER, NULL, (BYTE *)&b, sizeof b, NULL) || (int)b != bus) continue;
+        if (!SetupDiGetDeviceRegistryPropertyW(s, &d, SPDRP_ADDRESS, NULL, (BYTE *)&a, sizeof a, NULL) || a != (((DWORD)dev << 16) | (DWORD)fn)) continue;
+        ok = nameUnder(s, &d, out, cch, 0);
+        break;
+    }
+    SetupDiDestroyDeviceInfoList(s);
+    return ok;
 }

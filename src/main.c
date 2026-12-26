@@ -34,6 +34,7 @@
 #include "osd.h"
 #include "update.h"
 #include "pciwatch.h"
+#include "faults.h"
 
 /* ------------------------------------------------------------------ themes */
 #define ARGBC(rgb) ((ARGB)(0xFF000000u | (rgb)))
@@ -127,7 +128,7 @@ static int g_winW = WIN_W_BASE, g_colW = COLW_BASE;
 enum { H_NONE, H_TAB, H_EXITINFO, H_PUMPMODE, H_THEME, H_TARGET, H_FX, H_FX2, H_FX3, H_FX4, H_GROUP, H_SLOT, H_SWATCH, H_PALETTE, H_BRIGHT, H_SPEED, H_SYNC, H_PROFILE, H_COPY,
        H_SENSOR, H_VIEW, H_CURVE, H_POINT, H_GRAPH, H_ADDPT, H_DELPT, H_AUTOSTART, H_QUITICUE, H_CPUINFO, H_TCSAVE, H_TCCHECK, H_TCINFO, H_FCOPY,
        H_FMASTER, H_FEN, H_FCURVE, H_FSENSOR, H_FSTEP, H_FSLIDER, H_FAUTO, H_FRPM, H_FGQUIET, H_SENSORDD, H_PUMPDD, H_FADV, H_RGBON, H_GOCURVES, H_RADROW, H_VERINST, H_THEMESEG, H_SIZESEG,
-       H_GTSTEP, H_GTSLIDER, H_GTAPPLY, H_GTRESET, H_GTCUR, H_GTSTART, H_GTCOPY, H_GTSLOT, H_GTSAVE, H_GTCLEAR, H_OSDON, H_OSDITEM, H_GTAUTO, H_RTSSSTART, H_GTLOCK, H_STATUS, H_LOGS, H_CVEDIT, H_CVREVERT, H_CVDONE, H_UPDATE, H_UPDCHECK, H_UPDLOCK, H_UPDVERS, H_LEDCAL, H_LEDCORR, H_REC, H_TESTCOPY, H_SIMBOX, H_SIMAPPLY, H_SIMRESET, H_LOGFULL, H_LOGFILT };
+       H_GTSTEP, H_GTSLIDER, H_GTAPPLY, H_GTRESET, H_GTCUR, H_GTSTART, H_GTCOPY, H_GTSLOT, H_GTSAVE, H_GTCLEAR, H_OSDON, H_OSDITEM, H_GTAUTO, H_RTSSSTART, H_GTLOCK, H_STATUS, H_LOGS, H_CVEDIT, H_CVREVERT, H_CVDONE, H_UPDATE, H_UPDCHECK, H_UPDLOCK, H_UPDVERS, H_LEDCAL, H_LEDCORR, H_REC, H_TESTCOPY, H_SIMBOX, H_SIMAPPLY, H_SIMRESET, H_LOGFULL, H_LOGFILT, H_FCHECK, H_FSOUND, H_FTEST, H_FACCEPT };
 
 #define WM_X_STATUS (WM_APP + 1)
 #define WM_X_EDIT   (WM_APP + 2)
@@ -139,6 +140,7 @@ enum { H_NONE, H_TAB, H_EXITINFO, H_PUMPMODE, H_THEME, H_TARGET, H_FX, H_FX2, H_
 #define WM_X_GT     (WM_APP + 9)
 #define WM_X_OSD    (WM_APP + 10)
 #define WM_X_UPD    (WM_APP + 11)
+#define WM_X_FAULT  (WM_APP + 42)        /* the fault watch (faults.c, 2.9.154) */
 #define WM_X_LINK   (WM_APP + 41)        /* the drive-link watch: a fresh scan of the NVMe PCIe links (2.9.153) */
 #define WM_X_EVT    (WM_APP + 40)        /* the hardware-event thread: a WHEA error or a display driver timeout (2.9.130) */
 #define WM_X_RPM    (WM_APP + 12)
@@ -879,7 +881,7 @@ static void schtasks(const wchar_t *args, int *rc)
     if (rc) *rc = r;
 }
 
-static int taskExists(void) { int rc = -1; schtasks(L"/query /tn \"Alfred\"", &rc); return rc == 0; }
+static int taskExists(void) { int rc = -1; schtasks(L"/query /tn \"Flux\"", &rc); return rc == 0; }
 
 /* the installed copy: %ProgramFiles%\Panel\Panel.exe (only administrators can change it) */
 static void installDir(wchar_t *dir)              /* dir: MAX_PATH */
@@ -937,7 +939,7 @@ static int createTask(void)
     swprintf(xml, 8192,
         L"<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n"
         L"<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n"
-        L"<RegistrationInfo><Description>Starts Alfred at sign-in</Description></RegistrationInfo>\r\n"
+        L"<RegistrationInfo><Description>Starts Flux at sign-in</Description></RegistrationInfo>\r\n"
         L"<Triggers><LogonTrigger><Enabled>true</Enabled><UserId>%ls</UserId></LogonTrigger></Triggers>\r\n"
         L"<Principals><Principal id=\"Author\"><UserId>%ls</UserId><LogonType>InteractiveToken</LogonType>"
         L"<RunLevel>HighestAvailable</RunLevel></Principal></Principals>\r\n"
@@ -964,7 +966,7 @@ static int createTask(void)
     WriteFile(f, xml, (DWORD)(lstrlenW(xml) * sizeof(wchar_t)), &w, NULL);
     CloseHandle(f);                                    /* closed first: schtasks can't read a file we still hold for writing */
     wchar_t args[MAX_PATH + 80];
-    StringCchPrintfW(args, ARRAYSIZE(args), L"/create /tn \"Alfred\" /xml \"%ls\" /f", path);
+    StringCchPrintfW(args, ARRAYSIZE(args), L"/create /tn \"Flux\" /xml \"%ls\" /f", path);
     int rc = -1;
     schtasks(args, &rc);
     DeleteFileW(path);
@@ -998,13 +1000,24 @@ static DWORD WINAPI autostartThread(LPVOID arg)
     schtasks(L"/query /tn \"AIOControl\"", &aioRc);            /* the task from when the app was called AIO Control */
     if (what == 0 && oldRc == 0) { schtasks(L"/delete /tn \"TitanControl\" /f", NULL); createTask(); }
     else if (what == 0 && aioRc == 0) { schtasks(L"/delete /tn \"AIOControl\" /f", NULL); createTask(); }
+    else if (what == 0 && !taskExists()) {             /* 2.9.154: the task from when the app was called Alfred or Panel */
+        int a = -1, p = -1;
+        schtasks(L"/query /tn \"Alfred\"", &a);
+        schtasks(L"/query /tn \"Panel\"", &p);
+        if ((a == 0 || p == 0) && createTask()) {
+            if (a == 0) schtasks(L"/delete /tn \"Alfred\" /f", NULL);
+            if (p == 0) schtasks(L"/delete /tn \"Panel\" /f", NULL);
+        } else if (a != 0 && p != 0 && runKeyPresent()) { removeRunKey(); createTask(); }
+    }
     else if (what == 0 && runKeyPresent()) { removeRunKey(); createTask(); }   /* upgrade from the first release */
     else if (what == 0 && taskExists()) createTask();  /* keep the installed copy and the task up to date */
     int failed = 0;
     if (what == 1) { removeRunKey(); failed = !createTask(); }
     if (what == 2) {
         removeRunKey();
+        schtasks(L"/delete /tn \"Flux\" /f", NULL);
         schtasks(L"/delete /tn \"Alfred\" /f", NULL);
+        schtasks(L"/delete /tn \"Panel\" /f", NULL);
         schtasks(L"/delete /tn \"AIOControl\" /f", NULL);
         schtasks(L"/delete /tn \"TitanControl\" /f", NULL);
     }
@@ -1252,7 +1265,7 @@ static void gauge(float cx, float cy, float r, float pw, int pct, ARGB c)
     GdipDeletePen(pen);
 }
 
-/* the white "ALFRED" wordmark (resource 4), tinted to the theme's text colour */
+/* the white "FLUX" wordmark (resource 4), tinted to the theme's text colour */
 static GpImage *wordmarkImage(void)
 {
     static GpImage *img;
@@ -1282,20 +1295,20 @@ static float wordmarkAspect(void)
     GpImage *img = wordmarkImage();
     UINT iw = 0, ih = 0;
     if (img) { GdipGetImageWidth(img, &iw); GdipGetImageHeight(img, &ih); }
-    return iw && ih ? (float)iw / (float)ih : 751.0f / 120.0f;
+    return iw && ih ? (float)iw / (float)ih : 434.0f / 85.0f;
 }
 
 static void drawWordmark(float x, float y, float w, float h)
 {
     GpImage *img = wordmarkImage();
     if (!img || !G) {
-        text(L"ALFRED", x, y, w, h, h * 0.72f, 1, T.text, 0);
+        text(L"FLUX", x, y, w, h, h * 0.72f, 1, T.text, 0);
         return;
     }
     UINT iw = 0, ih = 0;
     GdipGetImageWidth(img, &iw);
     GdipGetImageHeight(img, &ih);
-    if (!iw || !ih) { text(L"ALFRED", x, y, w, h, h * 0.72f, 1, T.text, 0); return; }
+    if (!iw || !ih) { text(L"FLUX", x, y, w, h, h * 0.72f, 1, T.text, 0); return; }
     ColorMatrix cm;
     memset(&cm, 0, sizeof cm);
     cm.m[0][0] = ((T.text >> 16) & 0xFF) / 255.0f;
@@ -1343,6 +1356,7 @@ static float gpuBottomReserved(void);
 /* a fixed client height for every tab: the tallest of Titan (current content), Tune Checker
  * (16 cores) and the Fans tab with space reserved for its cards and sensors, plus the footer.
  * Tab switches and appearing/hiding rows do not change the window; only a DPI change does. */
+#define HRH_ 39
 static int layoutHeight(void)
 {
     float titanL = devTop() + 28 + devRows() * DROW;
@@ -1355,6 +1369,8 @@ static int layoutHeight(void)
     if (gpu > bottom) bottom = gpu;
     if (fans > bottom) bottom = fans;
     if (tune > bottom) bottom = tune;
+    float logs = G_Y + 15 * HRH_ + 30 + 37 + 34;            /* the Logs page: fifteen Health rows, the check (2.9.154) */
+    if (logs > bottom) bottom = logs;
     float tests = G_Y + 3 * ROW + 68 + 66 + 16 * 25 + 4 * 8 + 14;   /* the Tests page (three tests) with two SSDs */
     if (tests > bottom) bottom = tests;
     return (int)(bottom + 14 + 46);
@@ -1387,11 +1403,11 @@ static void paintHeader(void)
         if (!gv->ok) lstrcpyW(sub, L"Reading\x2026");
         else swprintf(sub, 160, L"%ls \x00B7 %ls", gv->cur.name[0] ? gv->cur.name : L"Radeon", gtStatus(gv, &c));
     } else if (g_tab == 5) {
-        swprintf(sub, 160, L"Alfred %ls \x00B7 start-up and updates", PANEL_VERSION);
+        swprintf(sub, 160, L"Flux %ls \x00B7 start-up and updates", PANEL_VERSION);
     } else if (g_tab == 6) {
         lstrcpyW(sub, L"Record everything while you play, then compare two runs");
     } else if (g_tab == 7) {
-        lstrcpyW(sub, L"What Alfred watches, what it saw, and why it thinks so");
+        lstrcpyW(sub, L"What Flux watches, what it saw, and why it thinks so");
     } else if (g_tab == 4) {
         const OsdView *ov = osdView();
         lstrcpyW(sub, !ov->ok ? L"Reading\x2026" : !ov->rtssProc ? L"RTSS is not running" : ov->rtss == RT_OK ? L"Showing in games through RTSS" :
@@ -1403,7 +1419,7 @@ static void paintHeader(void)
         else {
             int on = 0;
             for (int t = 0; t < FAN_NT; t++) if (fv->ctl[t] == FCTL_ON || fv->ctl[t] == FCTL_SAFE) on = 1;
-            swprintf(sub, 160, L"%ls \x00B7 %ls", fv->board, on ? L"Alfred control" : L"BIOS control");
+            swprintf(sub, 160, L"%ls \x00B7 %ls", fv->board, on ? L"Flux control" : L"BIOS control");
         }
     } else switch (g_st.state) {
     case LK_OK: {
@@ -1943,7 +1959,7 @@ static void paintPump(void)
         } else if (cs.state == CAL_DONE || cs.state == CAL_FAILED) {
             textWrap(cs.msg, x + 16, yy + 6, COLW - 32, ROW - 8, 11.5f, cs.state == CAL_FAILED ? C_AMBER : T.sub);
         } else {
-            textWrap(L"About 60\x2013" L"90 min, PC idle. Alfred cycles the lights by itself "
+            textWrap(L"About 60\x2013" L"90 min, PC idle. Flux cycles the lights by itself "
                      L"and waits for the liquid to settle at each step.", x + 16, yy + 6, COLW - 32, ROW - 8, 11, T.sub);
         }
     }
@@ -2131,7 +2147,7 @@ static void paintFooter(void)
     {                                                    /* the version; an update shows here too (Settings has the rest) */
         wchar_t uv[24], uw[96], ut[80];
         int us = updState(uv, 24, uw, 96);
-        swprintf(ut, 80, L"Alfred %ls", PANEL_VERSION);
+        swprintf(ut, 80, L"Flux %ls", PANEL_VERSION);
         text(ut, x + 16, fy + 6, 140, 28, 11.5f, 0, T.faint, 0);
         float ux = x + 16 + textW(ut, 11.5f, 0) + 20;   /* room for the dot between, both sides alike */
         if (us == UPD_AVAILABLE) {
@@ -2255,7 +2271,7 @@ static void paintTune(void)
     if (v->ok) zone(H_TCSAVE, x, by, 160, 36, 0, 0);
     button(H_TCCHECK, x + 170, by + 4, 104, 28, L"Check now");
     textWrap(L"Read-only: reads the Curve Optimizer (PawnIO + RyzenSMU), the memory speed (SMBIOS) and the Radeon tuning (AMD ADLX), "
-             L"and compares them with the setup you saved. When Alfred starts with Windows it checks again a minute later "
+             L"and compares them with the setup you saved. When Flux starts with Windows it checks again a minute later "
              L"and opens this tab if something changed.",
              x + 16, by + 50, COLW - 32, 80, 11, T.faint);
 
@@ -2286,7 +2302,7 @@ static void paintTune(void)
         lstrcpyW(r.label, L"Fans");
         if (!fv->ok) r.st = TS_WAIT;
         else if (fv->chkSt == 0) { r.st = TS_NA; lstrcpyW(r.val, L"BIOS / driver"); }
-        else if (GetTickCount64() - fv->at > 8000) { r.st = TS_BAD; lstrcpyW(r.sub, L"Alfred's fan loop has stopped"); }
+        else if (GetTickCount64() - fv->at > 8000) { r.st = TS_BAD; lstrcpyW(r.sub, L"Flux's fan loop has stopped"); }
         else if (fv->chkSt == 1) { r.st = TS_OK; lstrcpynW(r.sub, fv->chk, 120); }
         else { r.st = TS_BAD; lstrcpynW(r.sub, fv->chk, 120); }
         float fy = G_Y + 4 * ROW + 16;
@@ -2509,7 +2525,7 @@ static void cpuFansCheck(void)
     g_cpuFansUi = on;
     fanSetCpuFans(on);
     regSet(L"CpuFansOnBoard", (DWORD)on);
-    logAdd(LG_INFO, on ? L"Fans found on the board's CPU_FAN and none on the AIO hub: Alfred controls them as Radiator Fans (AIO fan curve)"
+    logAdd(LG_INFO, on ? L"Fans found on the board's CPU_FAN and none on the AIO hub: Flux controls them as Radiator Fans (AIO fan curve)"
                        : L"The AIO hub has its own fans again: CPU_FAN goes back to BIOS");
     if (!on && g_fcurve == FT_CPU) g_fcurve = FT_CHASSIS;
     redraw();
@@ -2771,7 +2787,7 @@ static const wchar_t *ctlTag(const FanView *v, int t, ARGB *c, wchar_t *buf)
             return buf;
         }
     case FCTL_SAFE: *c = C_AMBER; return L"Sensor lost \x00B7 100%";
-    case FCTL_WAIT: if (v->waitS > 0) { swprintf(buf, 48, L"Alfred in %d s", v->waitS); return buf; } return L"Waiting for the sensor";
+    case FCTL_WAIT: if (v->waitS > 0) { swprintf(buf, 48, L"Flux in %d s", v->waitS); return buf; } return L"Waiting for the sensor";
     case FCTL_BLOCKED: *c = C_AMBER; return L"Fan Control is running";
     case FCTL_ERR: *c = C_RED; return L"Write failed";
     default: return t == FT_GPU ? L"Driver" : L"BIOS";
@@ -2795,7 +2811,7 @@ static const wchar_t *sioHint(int s)
 {
     switch (s) {
     case SIO_NO_PAWNIO: return L"Install LibreHardwareMonitor once (it sets up PawnIO)";
-    case SIO_NO_ACCESS: return L"Run Alfred as administrator";
+    case SIO_NO_ACCESS: return L"Run Flux as administrator";
     case SIO_NO_MODULE: return L"PawnIO refused the LpcIO module";
     case SIO_BUSY: return L"Another program holds the ISA bus; retrying";
     case SIO_NOT_FOUND: return L"No Nuvoton Super I/O at 0x2E / 0x4E";
@@ -2912,7 +2928,7 @@ static void paintFans(void)
         k++;
     }
     float wy = G_Y + k * FROW_H + 8;
-    if (v->fanControlRunning) { text(L"Fan Control is running \x2014 close it to let Alfred control the fans", x + 4, wy, COLW, 18, 11, 0, C_AMBER, 0); wy += 18; }
+    if (v->fanControlRunning) { text(L"Fan Control is running \x2014 close it to let Flux control the fans", x + 4, wy, COLW, 18, 11, 0, C_AMBER, 0); wy += 18; }
     if (v->warn[0]) { text(v->warn, x + 4, wy, COLW, 18, 11, 0, C_AMBER, 0); wy += 18; }
 
     /* sensors */
@@ -3018,12 +3034,12 @@ static void paintFans(void)
     } else switch (v->ctl[t]) {
     case FCTL_ON: fmtTemp(v->inT[t], tv); swprintf(nowS, 120, L"Now %ls \x2192 %d%%", tv, v->outPct[t]); break;
     case FCTL_SAFE: nc = C_AMBER; lstrcpyW(nowS, L"Sensor lost \x2014 running at 100%"); break;
-    case FCTL_WAIT: if (v->waitS > 0) swprintf(nowS, 120, L"Alfred takes over in %d s", v->waitS); else lstrcpyW(nowS, L"Waiting for the sensor"); break;
-    case FCTL_BLOCKED: nc = C_AMBER; lstrcpyW(nowS, L"Close Fan Control to let Alfred control the fans"); break;
+    case FCTL_WAIT: if (v->waitS > 0) swprintf(nowS, 120, L"Flux takes over in %d s", v->waitS); else lstrcpyW(nowS, L"Waiting for the sensor"); break;
+    case FCTL_BLOCKED: nc = C_AMBER; lstrcpyW(nowS, L"Close Fan Control to let Flux control the fans"); break;
     case FCTL_ERR: nc = C_RED; lstrcpyW(nowS, L"Couldn't write the fan setting"); break;
     case FCTL_NA: lstrcpyW(nowS, t == FT_GPU ? L"The Radeon's fan tuning isn't available" : L"This fan can't be controlled here"); break;
     default:
-        if (!g_fcfg.master) lstrcpyW(nowS, L"Turn on Alfred control to use the curves");
+        if (!g_fcfg.master) lstrcpyW(nowS, L"Turn on Flux control to use the curves");
         else lstrcpyW(nowS, t == FT_GPU ? L"Off for the GPU \x2014 the driver keeps control" : L"Off for this fan \x2014 BIOS keeps control");
     }
     float bw = pumpFixedShown() ? 0 : cvButtons(x, y);
@@ -3146,9 +3162,9 @@ static const wchar_t *gtStatus(const GtView *v, ARGB *c)
     switch (v->state) {
     case GT_NA: return L"No Radeon with manual tuning";
     case GT_WAIT: { static wchar_t b[48]; swprintf(b, 48, L"Applying in %d s", v->waitS); return b; }
-    case GT_APPLIED: *c = C_ACCENT(); return v->matches ? L"Applied by Alfred" : L"Applying\x2026";
+    case GT_APPLIED: *c = C_ACCENT(); return v->matches ? L"Applied by Flux" : L"Applying\x2026";
     case GT_REAPPLIED: *c = C_ACCENT(); return L"Re-applied (changed externally)";
-    case GT_BLOCKED: *c = C_AMBER; return L"Close MSI Afterburner to let Alfred apply";
+    case GT_BLOCKED: *c = C_AMBER; return L"Close MSI Afterburner to let Flux apply";
     case GT_CRASH: *c = C_AMBER; return L"Last apply may have crashed. Apply again?";
     case GT_PAUSED: *c = C_AMBER; return L"Changed externally 3 times in a minute \x00B7 paused";
     case GT_ERROR: *c = C_RED; return L"Apply failed \x00B7 see Copy diagnostics";
@@ -3156,7 +3172,7 @@ static const wchar_t *gtStatus(const GtView *v, ARGB *c)
         static wchar_t b[96];
         static const wchar_t *const kn[GK_N] = { L"Core voltage", L"Power limit", L"Max core clock", L"Min core clock", L"VRAM clock", L"TDC" };
         *c = C_AMBER;
-        if (v->rejKey == GK_FMAX && v->rejHave > v->rejWant) swprintf(b, 96, L"Max core clock: %+d is the lowest Alfred can set (Adrenalin goes lower)", v->rejHave);
+        if (v->rejKey == GK_FMAX && v->rejHave > v->rejWant) swprintf(b, 96, L"Max core clock: %+d is the lowest Flux can set (Adrenalin goes lower)", v->rejHave);
         else if (v->rejKey >= 0 && v->rejKey < GK_N) swprintf(b, 96, L"The card didn't take %ls %+d (kept %+d)", kn[v->rejKey], v->rejWant, v->rejHave);
         else lstrcpyW(b, L"The card didn't take the profile");
         return b;
@@ -3803,7 +3819,7 @@ static void paintGpuTune(void)
             if (ov->cf[i].what & CF_GPU) { if (cl[0]) wcsncat(cl, L", ", 159 - wcslen(cl)); wcsncat(cl, ov->cf[i].name, 159 - wcslen(cl)); }
         if (cl[0]) {
             wchar_t t2[200];
-            swprintf(t2, 200, L"Also tuning the GPU: %ls%ls", cl, v->afterburner ? L" (Alfred waits until it closes)" : L"");
+            swprintf(t2, 200, L"Also tuning the GPU: %ls%ls", cl, v->afterburner ? L" (Flux waits until it closes)" : L"");
             text(t2, x + 16, ny, COLW - 32, 18, 11.5f, 1, C_AMBER, 0);
             ny += 22;
         } else if (v->afterburner) { text(L"MSI Afterburner is running", x + 16, ny, COLW - 32, 18, 11.5f, 1, C_AMBER, 0); ny += 22; }
@@ -3819,7 +3835,7 @@ static void paintGpuTune(void)
         ny += 22;
     }
     textWrap(L"Test new values with a stress test and games before turning on Apply at startup. "
-             L"If the driver crashes it resets to stock, and Alfred stops applying.",
+             L"If the driver crashes it resets to stock, and Flux stops applying.",
              x + 16, ny, COLW - 32 - 124, 64, 11, T.faint);
     {
         int copied = g_copiedAt && GetTickCount() - g_copiedAt < 1600;
@@ -3956,7 +3972,7 @@ static void paintOverlay(void)
     y = G_Y + (OI_N - OI_VRAM) * 44.0f + 16;
     sectionTitle(L"Other software", x, y);
     y = conflictList(x, y + 28, CF_GPU | CF_OSD | CF_FANS | CF_AIO, 4) + 10;
-    textWrap(L"Alfred only sends text to RTSS: nothing is added to the game, so anti-cheat sees the same RTSS as before. "
+    textWrap(L"Flux only sends text to RTSS: nothing is added to the game, so anti-cheat sees the same RTSS as before. "
              L"Keep RTSS installed and starting with Windows after removing Afterburner.",
              x + 22, y, COLW - 44, 60, 11, T.faint);
 }
@@ -3965,7 +3981,7 @@ static void paintOverlay(void)
 static void paintSettings(void)
 {
     float x = LCOL, R = x + COLW - 16, y;
-    sectionTitleSub(L"General", L"Alfred itself", x, SEC_Y);
+    sectionTitleSub(L"General", L"Flux itself", x, SEC_Y);
     group(x, G_Y, 4 * ROW);
     y = G_Y;
     rowLabel(x, y, ROW, L"Start with Windows", L"runs in the tray after sign-in", 260);
@@ -4014,7 +4030,7 @@ static void paintSettings(void)
     if (us == UPD_AVAILABLE) {
         wchar_t b[48];
         swprintf(b, 48, L"Update to %ls", uv);
-        rowLabel(x, y, ROW, L"Update", L"installs and restarts Alfred", 220);
+        rowLabel(x, y, ROW, L"Update", L"installs and restarts Flux", 220);
         button(H_UPDATE, R - 150, y + ROW / 2.0f - 16, 150, 32, b);
     } else {
         rowLabel(x, y, ROW, L"Check now", NULL, 160);
@@ -4086,7 +4102,7 @@ static void navMark(float x, float ry, float w)
 static void navIcon(int i, float cx, float cy, ARGB c) { if (i >= 0 && i < 8) lucide(kNavIco[i], cx, cy, 19, c); }
 
 static int recOn(void);
-/* 2.9.140: Alfred runs on any PC. A tab for hardware that isn't there is hidden: the AIO tab without a supported hub,
+/* 2.9.140: Flux runs on any PC. A tab for hardware that isn't there is hidden: the AIO tab without a supported hub,
  * Volts without a Ryzen 7000 / 9000, GPU without a Radeon it can tune. Once seen, a tab stays (a hub unplugged for a
  * moment, a driver restarting); until the first reading says otherwise, it shows. */
 static int hwSeen(const wchar_t *key, int now, int gone)
@@ -4499,7 +4515,7 @@ static void paintTests(void)
         }
     }
     textWrap(L"Start, then play for 15 minutes or more. It records every second and stops by itself 20 s after the game closes. "
-             L"Compare \"last 4 min\": the steady state under load. Green: the best of the tests. Files: %LOCALAPPDATA%\\Alfred\\tests",
+             L"Compare \"last 4 min\": the steady state under load. Green: the best of the tests. Files: %LOCALAPPDATA%\\Panel\\tests",
              x + 16, G_Y + TEST_N * ROW + 6, W - 32, 30, 11, T.sub);
 
     /* the table (roomier since 2.9.126): the readings in four blocks (temperatures, GPU work, board and drives,
@@ -4588,9 +4604,10 @@ static void paintTests(void)
 /* ---- the Logs page (2.9.130): on the left what Panel watches and how each stands, on the right the log, newest first,
  * each line with the reasoning under it */
 static int g_logFilt;                                 /* 0 all, 1 warnings and errors */
+static volatile LONG g_stoN30 = -1, g_bootN30 = -1;     /* 2.9.154: storage problems; blue screens and unclean restarts */
 static volatile LONG g_wheaN30, g_tdrN30;            /* defined with the hardware-event thread below */
 static int g_ssdNew[4];
-/* ---- Alfred's own use of the PC (2.9.144): memory, CPU, GDI objects, handles, threads, every 10 s. Over a limit, or memory
+/* ---- Flux's own use of the PC (2.9.144): memory, CPU, GDI objects, handles, threads, every 10 s. Over a limit, or memory
  * that keeps growing, goes to the log once with the numbers (a leak shows long before anything goes wrong). */
 static struct { ULONGLONG at; float mb, cpu, base; DWORD gdi, user, handles, threads; int bad; } g_self;
 static void selfTick(void)
@@ -4637,45 +4654,57 @@ static void selfTick(void)
     if (!g_self.base && now - startAt > 600000) g_self.base = g_self.mb;   /* settled, 10 minutes in */
     int bad = 0;
 #define SELFWARN(bit, cond, why, ...) do { if (cond) { bad = 1; if (!(warned & (bit))) { warned |= (bit); logWhy(LG_WARN, why, __VA_ARGS__); } } } while (0)
-    SELFWARN(1, g_self.mb > 100, L"Why: Alfred normally needs 20-40 MB. More than 100 MB means something inside keeps memory it should give back. "
-             L"Restarting Alfred frees it; the numbers help find the cause.", L"Alfred itself: %.0f MB of memory (normal: 20-40 MB)", g_self.mb);
-    SELFWARN(2, g_self.base > 0 && g_self.mb > g_self.base + 40, L"Why: the memory Alfred uses grows steadily instead of staying level: the sign of a leak, long "
-             L"before it gets big.", L"Alfred itself: memory grew from %.0f to %.0f MB since start", g_self.base, g_self.mb);
+    SELFWARN(1, g_self.mb > 100, L"Why: Flux normally needs 20-40 MB. More than 100 MB means something inside keeps memory it should give back. "
+             L"Restarting Flux frees it; the numbers help find the cause.", L"Flux itself: %.0f MB of memory (normal: 20-40 MB)", g_self.mb);
+    SELFWARN(2, g_self.base > 0 && g_self.mb > g_self.base + 40, L"Why: the memory Flux uses grows steadily instead of staying level: the sign of a leak, long "
+             L"before it gets big.", L"Flux itself: memory grew from %.0f to %.0f MB since start", g_self.base, g_self.mb);
     SELFWARN(4, g_self.gdi > 3000, L"Why: GDI objects are fonts, pens and bitmaps for drawing; Windows stops a program at 10,000. Growing ones are a drawing leak.",
-             L"Alfred itself: %lu GDI objects (normal: under 1,000)", g_self.gdi);
-    SELFWARN(8, g_self.handles > 3000, L"Why: handles are files, threads and events Alfred holds open; a growing count is a leak.",
-             L"Alfred itself: %lu handles (normal: under 1,500)", g_self.handles);
-    SELFWARN(16, cpuAvg > 2.0f && now - startAt > 300000, L"Why: Alfred reads its sensors once a second and should stay well under 1% of the CPU; more on average "
-             L"for minutes means a loop is spinning (or the window is repainting all the time).", L"Alfred itself: %.1f%% CPU on average for the last minutes", cpuAvg);
-    SELFWARN(32, g_self.threads > 60, L"Why: Alfred runs about 10-20 threads; many more means threads are started and never end.",
-             L"Alfred itself: %lu threads (normal: 10-20)", g_self.threads);
+             L"Flux itself: %lu GDI objects (normal: under 1,000)", g_self.gdi);
+    SELFWARN(8, g_self.handles > 3000, L"Why: handles are files, threads and events Flux holds open; a growing count is a leak.",
+             L"Flux itself: %lu handles (normal: under 1,500)", g_self.handles);
+    SELFWARN(16, cpuAvg > 2.0f && now - startAt > 300000, L"Why: Flux reads its sensors once a second and should stay well under 1% of the CPU; more on average "
+             L"for minutes means a loop is spinning (or the window is repainting all the time).", L"Flux itself: %.1f%% CPU on average for the last minutes", cpuAvg);
+    SELFWARN(32, g_self.threads > 60, L"Why: Flux runs about 10-20 threads; many more means threads are started and never end.",
+             L"Flux itself: %lu threads (normal: 10-20)", g_self.threads);
 #undef SELFWARN
     g_self.bad = bad;
 }
+#define HRH HRH_                                       /* a Health row: thirteen fit since 2.9.154 */
 static void healthRow(float x, float y, const wchar_t *name, const wchar_t *state, ARGB dot, int first)
 {
     if (!first) sep(x, y);
-    fillRR(x + 16, y + 20, 8, 8, 4, dot);
-    text(name, x + 32, y + 6, COLW - 48, 18, 13, 1, T.text, 0);
-    text(state, x + 32, y + 24, COLW - 48, 18, 11.5f, 0, T.sub, 0);
+    fillRR(x + 16, y + HRH / 2.0f - 4, 8, 8, 4, dot);
+    text(name, x + 32, y, 104, HRH, 12.5f, 1, T.text, 0);
+    float w = COLW - 138 - 14;
+    if (textW(state, 11.5f, 0) <= w - 2) text(state, x + 138, y, w, HRH, 11.5f, 0, T.sub, 0);
+    else textWrap(state, x + 138, y + 5, w, HRH - 8, 11, T.sub);          /* a longer one: two lines */
 }
 static void paintLogs(void)
 {
     float x = LCOL;
     const ARGB OK = ARGBC(0x10B981), WARN = C_AMBER, NONE = T.faint, BAD = C_RED;
-    sectionTitleSub(L"Health", L"what Alfred watches", x, SEC_Y);
-    const float rh = 50;
-    int nrows = 9;
+    sectionTitleSub(L"Health", L"what Flux watches", x, SEC_Y);
+    const float rh = HRH;
+    int nrows = 15;
     group(x, G_Y, nrows * rh);
     float y = G_Y;
-    wchar_t st[160];
+    wchar_t st[240];
+    /* the fault watch (faults.c, 2.9.154): what is wrong now, against what this PC normally is */
+    {
+        static const wchar_t *const fn[FR_N] = { L"GPU", L"CPU", L"Memory", L"Drive health", L"Fans and pump", L"PC" };
+        for (int i = 0; i < FR_N; i++) {
+            const FaultRow *f = faultRow(i);
+            healthRow(x, y, fn[i], f->text, f->st == FS_BAD ? BAD : f->st == FS_WARN ? WARN : f->st == FS_OK ? OK : NONE, i == 0);
+            y += rh;
+        }
+    }
     /* 1 the GPU tuning in use */
     {
         TlRec *r = tlCur();
         if (r) swprintf(st, 160, L"%+d mV \x00B7 %+d MHz \x00B7 %+d%% \x00B7 %.1f h played \x00B7 %u crash%ls", r->volt, r->fmax, r->pwr,
                          r->playS / 3600.0f, r->crashes, r->crashes == 1 ? L"" : L"es");
         else lstrcpyW(st, L"Reading the tuning\x2026");
-        healthRow(x, y, L"GPU tuning stability", st, !r ? NONE : r->crashes >= 2 ? WARN : r->playS < 5 * 3600 ? NONE : OK, 1);
+        healthRow(x, y, L"GPU tuning", st, !r ? NONE : r->crashes >= 2 ? WARN : r->playS < 5 * 3600 ? NONE : OK, 0);
         y += rh;
     }
     /* 2 the hotspot gap */
@@ -4687,8 +4716,8 @@ static void paintLogs(void)
         int same = 0;
         float base = last ? hdBaseFor(last, &same) : NAN, v = last ? hdNorm(last) : NAN;
         ARGB d = NONE;
-        if (isnan(v)) lstrcpyW(st, L"Collecting: each day after 4 min at 200 W+");
-        else if (isnan(base)) { swprintf(st, 160, L"%.1f\x00B0 at 250 W \x00B7 the reference forms over the first 3 days", v); d = OK; }
+        if (isnan(v)) lstrcpyW(st, L"Collecting (each day after 4 min at 200 W+)");
+        else if (isnan(base)) { swprintf(st, 160, L"%.1f\x00B0 at 250 W \x00B7 learning the first 3 days", v); d = OK; }
         else { swprintf(st, 160, L"%.1f\x00B0 at 250 W \x00B7 %+.1f\x00B0 against the first days", v, v - base); d = v >= 30 || v - base >= 5 ? WARN : OK; }
         healthRow(x, y, L"GPU hotspot", st, d, 0);
         y += rh;
@@ -4703,10 +4732,10 @@ static void paintLogs(void)
         ARGB d = NONE;
         if (last && hdCoolRef(last, &g, &l, &gr, &fr)) {
             float dg = hdCool(last, 0) - g, dl = hdCool(last, 1) - l;
-            swprintf(st, 160, L"GPU %+.1f\x00B0, liquid %+.1f\x00B0 over the case air, against the first days", dg, dl);
+            swprintf(st, 160, L"GPU %+.1f\x00B0, liquid %+.1f\x00B0 against the first days", dg, dl);
             d = dg >= 4 || dl >= 3 ? WARN : OK;
-        } else lstrcpyW(st, L"Collecting: compared once there are days to compare");
-        healthRow(x, y, L"Cooling and dust", st, d, 0);
+        } else lstrcpyW(st, L"Collecting days to compare");
+        healthRow(x, y, L"Dust, cooling", st, d, 0);
         y += rh;
     }
     /* 4 fans */
@@ -4729,22 +4758,28 @@ static void paintLogs(void)
         for (int i = 0; i < fv->nssd && i < 4; i++) {
             if (!fv->ssdHealth[i]) continue;
             wchar_t p[60];
-            swprintf(p, 60, L"%ls%ls %u slow-downs in its life", any ? L" \x00B7 " : L"", fv->srcName[FSRC_SSD0 + i], fv->ssdTmt1Cnt[i] + fv->ssdTmt2Cnt[i]);
+            swprintf(p, 60, L"%ls%ls %u slow-downs", any ? L" \x00B7 " : L"", fv->srcName[FSRC_SSD0 + i], fv->ssdTmt1Cnt[i] + fv->ssdTmt2Cnt[i]);
             StringCchCatW(st, ARRAYSIZE(st), p);
             any = 1;
             news += g_ssdNew[i];
         }
         if (!any) lstrcpyW(st, fv->nssd ? L"Reading the drives' heat counters\x2026" : L"No NVMe drives");
         else if (news) { wchar_t p[40]; swprintf(p, 40, L" \x00B7 %d new", news); StringCchCatW(st, ARRAYSIZE(st), p); }
-        healthRow(x, y, L"Drives (heat slow-downs)", st, !any ? NONE : news ? WARN : OK, 0);
+        healthRow(x, y, L"Drive heat", st, !any ? NONE : news ? WARN : OK, 0);
         y += rh;
     }
     /* 6 hardware errors */
     {
-        LONG w = g_wheaN30, t = g_tdrN30;
+        LONG w = g_wheaN30, t = g_tdrN30, d = g_stoN30, bt = g_bootN30;
         if (w < 0) lstrcpyW(st, L"Reading the Windows log\x2026");
-        else swprintf(st, 160, L"Last 30 days: %ld hardware error%ls (WHEA) \x00B7 %ld display driver timeout%ls", w, w == 1 ? L"" : L"s", t, t == 1 ? L"" : L"s");
-        healthRow(x, y, L"Hardware errors", st, w < 0 ? NONE : w || t ? WARN : OK, 0);
+        else if (!w && !t && d <= 0 && bt <= 0) lstrcpyW(st, L"None in the last 30 days");
+        else {
+            st[0] = 0;
+            const LONG v[4] = { w, t, d, bt };
+            static const wchar_t *const nm[4] = { L"hardware", L"driver reset", L"drive", L"bad restart" };
+            for (int i = 0; i < 4; i++) if (v[i] > 0) { wchar_t p[50]; swprintf(p, 50, L"%ls%ld %ls", st[0] ? L" \x00B7 " : L"30 days: ", v[i], nm[i]); StringCchCatW(st, ARRAYSIZE(st), p); }
+        }
+        healthRow(x, y, L"Windows log", st, w < 0 ? NONE : w > 0 || t > 0 || d > 0 || bt > 0 ? WARN : OK, 0);
         y += rh;
     }
     /* 7 sensors */
@@ -4767,9 +4802,9 @@ static void paintLogs(void)
         else for (int i = 0; i < g_links.n; i++) {
             wchar_t p[96];
             const wchar_t *nm = g_links.l[i].name;
-            swprintf(p, 96, L"%ls%.24ls x%d", i ? L" \x00B7 " : L"", nm, g_links.l[i].curW);
+            swprintf(p, 96, L"%ls%.18ls x%d", i ? L" \x00B7 " : L"", nm, g_links.l[i].curW);
             if (g_links.l[i].degraded) {
-                swprintf(p, 96, L"%ls%.24ls x%d (should be x%d)", i ? L" \x00B7 " : L"", nm, g_links.l[i].curW, g_links.l[i].expectW);
+                swprintf(p, 96, L"%ls%.18ls x%d (should be x%d)", i ? L" \x00B7 " : L"", nm, g_links.l[i].curW, g_links.l[i].expectW);
                 bad = 1;
             }
             StringCchCatW(st, ARRAYSIZE(st), p);
@@ -4777,16 +4812,29 @@ static void paintLogs(void)
         healthRow(x, y, L"Drive links", st, !g_linksAt ? NONE : bad ? BAD : OK, 0);
         y += rh;
     }
-    /* 8 Alfred itself (2.9.144) */
+    /* 8 Flux itself (2.9.144) */
     {
-        if (g_self.at) swprintf(st, 160, L"%.0f MB RAM \x00B7 %.1f%% CPU \x00B7 %lu GDI \x00B7 %lu handles \x00B7 %lu threads",
-                                g_self.mb, g_self.cpu, g_self.gdi, g_self.handles, g_self.threads);
+        if (g_self.at) swprintf(st, 160, L"%.0f MB RAM \x00B7 %.1f%% CPU \x00B7 %lu threads", g_self.mb, g_self.cpu, g_self.threads);
         else lstrcpyW(st, L"Measuring\x2026");
-        healthRow(x, y, L"Alfred itself", st, !g_self.at ? NONE : g_self.bad ? WARN : OK, 0);
+        healthRow(x, y, L"Flux itself", st, !g_self.at ? NONE : g_self.bad ? WARN : OK, 0);
         y += rh;
     }
-    textWrap(L"Green: fine. Amber: worth a look (the log on the right says why). Grey: still learning this PC.",
-             x + 16, y + 8, COLW - 32, 34, 11, T.faint);
+    textWrap(L"Green fine, amber worth a look, red a fault, grey learning.",
+             x + 16, y + 6, COLW - 32, 18, 11, T.faint);
+    /* the full check, the sound, and "this is normal" after a change on purpose */
+    {
+        wchar_t step[80];
+        int busy = faultCheckBusy(step, 80), cs = 0;
+        const wchar_t *last = faultCheckLast(&cs);
+        float by = y + 30, R0 = x + COLW;
+        button(H_FCHECK, x, by, 104, 30, busy ? L"Stop" : L"Full check");
+        button(H_FTEST, x + 112, by, 90, 30, L"Test sound");
+        if (faultCanAccept()) button(H_FACCEPT, x + 210, by, 112, 30, L"This is normal");
+        else text(L"Alarms", R0 - 84 - 110, by, 100, 30, 11.5f, 0, T.sub, 2);
+        toggle(H_FSOUND, R0, by + 15, faultSoundOn());
+        textWrap(busy ? step : last[0] ? last : L"Full check: every drive, CPU core and the memory, about a minute. Not while you play.",
+                 x + 16, by + 37, COLW - 32, 34, 11, busy ? T.text : cs == FS_BAD ? C_RED : cs == FS_WARN ? C_AMBER : T.faint);
+    }
 
     /* the log, newest first, with its reasoning */
     x = RCOL;
@@ -4802,10 +4850,10 @@ static void paintLogs(void)
         int i = (g_logHead + k) % LOG_N;
         if (g_logFilt && g_log[i].lvl == LG_INFO) continue;
         float tw = COLW - 32 - 62;
-        int l1 = (int)(textW(g_log[i].s, 12, 0) / (tw - 8)) + 1, l2 = g_log[i].d[0] ? (int)(textW(g_log[i].d, 11, 0) / (tw - 8)) + 1 : 0;
+        int l1 = (int)(textW(g_log[i].s, 12, 0) / (tw - 8)) + 1, l2 = g_log[i].d[0] ? (int)(textW(g_log[i].d, 11, 0) / (tw - 20)) + 1 : 0;
         if (l1 > 3) l1 = 3;
-        if (l2 > 4) l2 = 4;
-        float h = l1 * 17 + (l2 ? l2 * 15 + 4 : 0) + 10;
+        if (l2 > 8) l2 = 8;                              /* the reason in full (2.9.154) */
+        float h = l1 * 17 + (l2 ? l2 * 17 + 4 : 0) + 10;
         if (ly + h > bottom - 8) break;
         if (shown) line(x + 16, ly - 5, R, ly - 5, 1, T.line);
         wchar_t tm[12];
@@ -4814,7 +4862,7 @@ static void paintLogs(void)
         text(tm, x + 16, ly, 44, 17, 11, 0, T.faint, 0);
         fillRR(x + 56, ly + 5, 6, 6, 3, lc);
         textWrap(g_log[i].s, x + 70, ly, tw, l1 * 17 + 2, 12, g_log[i].lvl == LG_INFO ? T.sub : T.text);
-        if (l2) textWrap(g_log[i].d, x + 70, ly + l1 * 17 + 3, tw, l2 * 15 + 2, 11, T.faint);
+        if (l2) textWrap(g_log[i].d, x + 70, ly + l1 * 17 + 3, tw, l2 * 17 + 2, 11, T.faint);
         ly += h + 6;
         shown++;
     }
@@ -4885,7 +4933,7 @@ static int statusEval(wchar_t *msg, int n)
         return ST_CHECKING;
     }
     /* first problem wins: hardware first, then settings, then other software */
-    if (g_st.state != LK_OK) { lstrcpynW(msg, g_st.state == LK_ICUE ? L"iCUE is running" : L"AIO hub not connected", n); g_stTab = 0; return ST_WARN; }
+    if (g_st.state != LK_OK && tabShown(0)) { lstrcpynW(msg, g_st.state == LK_ICUE ? L"iCUE is running" : L"AIO hub not connected", n); g_stTab = 0; return ST_WARN; }
     for (int t = 0; t < FAN_NT; t++)
         if (fv->ctl[t] == FCTL_SAFE || fv->ctl[t] == FCTL_ERR) { lstrcpynW(msg, L"A fan is in safe mode", n); g_stTab = 2; return ST_WARN; }
     if (GetTickCount64() - fv->at > 8000) { lstrcpynW(msg, L"Fan loop stopped", n); g_stTab = 2; return ST_WARN; }
@@ -4903,6 +4951,13 @@ static int statusEval(wchar_t *msg, int n)
     for (int i = 0; i < ov->ncf; i++)
         if (ov->cf[i].sure) { swprintf(msg, n, L"%ls overlay also showing", ov->cf[i].name); g_stTab = 4; return ST_WARN; }
     if (g_osd.on && !ov->rtssProc) { lstrcpynW(msg, L"RTSS is not running", n); g_stTab = 4; return ST_WARN; }
+    if (g_linksAt) for (int i = 0; i < g_links.n; i++)
+        if (g_links.l[i].degraded) { swprintf(msg, n, L"A drive is on x%d, not x%d", g_links.l[i].curW, g_links.l[i].expectW); g_stTab = 7; return ST_WARN; }
+    {
+        wchar_t fm[240];
+        int fs = faultWorst(fm, 240);
+        if (fs >= FS_WARN) { swprintf(msg, n, L"%.38ls%ls", fm, lstrlenW(fm) > 38 ? L"\x2026" : L""); g_stTab = 7; return ST_WARN; }
+    }
     lstrcpynW(msg, L"All checks passed", n);
     return ST_OK;
 }
@@ -4965,7 +5020,7 @@ static void logShow(void)
         RECT r;
         GetWindowRect(g_hwnd, &r);
         int w = (int)(620 * g_dpiScale), hh = (int)(420 * g_dpiScale);
-        g_logWnd = CreateWindowExW(0, L"PanelLogs", L"Alfred · logs", WS_OVERLAPPEDWINDOW, r.left + 40, r.top + 60, w, hh, g_hwnd, NULL, g_inst, NULL);
+        g_logWnd = CreateWindowExW(0, L"PanelLogs", L"Flux · logs", WS_OVERLAPPEDWINDOW, r.left + 40, r.top + 60, w, hh, g_hwnd, NULL, g_inst, NULL);
         if (!g_logWnd) return;
         g_logEdit = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
                                     0, 0, 10, 10, g_logWnd, NULL, g_inst, NULL);
@@ -4990,7 +5045,7 @@ static void logShow(void)
 static DWORD WINAPI healFans(LPVOID p) { (void)p; fanRestoreBoard(); return 0; }
 static void selfRestart(const wchar_t *why, const wchar_t *flag)
 {
-    logAdd(LG_ERR, L"%ls: restarting Alfred", why);
+    logAdd(LG_ERR, L"%ls: restarting Flux", why);
     HANDLE ft = CreateThread(NULL, 0, healFans, NULL, 0, NULL);   /* the stuck thread may hold the port lock: wait 2 s at most */
     if (ft) { WaitForSingleObject(ft, 2000); CloseHandle(ft); }
     wchar_t self[MAX_PATH], cl[MAX_PATH + 64];
@@ -5028,9 +5083,38 @@ static int healAllowed(void)
  * driver timeouts (Display 4101). A thread reads the System event log once a minute (wevtapi, loaded on demand) for
  * records newer than the last one seen; the first time, the last 30 days are counted once. */
 #include <winevt.h>
-typedef struct { int kind, id; wchar_t when[24]; } EvtNote;   /* kind 0: WHEA, 1: display driver timeout, 2: the 30-day count (id) */
+/* 2.9.154: also the storage drivers, the file system, blue screens, unclean restarts and the firmware holding the CPU back;
+ * the same event many times in a minute is one note with a count */
+enum { EV_WHEA, EV_TDR, EV_DISK, EV_NTFS, EV_BUGCHECK, EV_UNCLEAN, EV_CPULIMIT };
+typedef struct { int kind, id, n; wchar_t when[24]; wchar_t det[120]; int core, bank; } EvtNote;
 static volatile LONG g_wheaN30 = -1;                 /* WHEA records in the last 30 days (-1: not read) */
 static volatile LONG g_tdrN30 = -1;
+/* <Data Name='X'>value</Data> */
+static int evtData(const wchar_t *xml, const wchar_t *name, wchar_t *out, int n)
+{
+    wchar_t a[60];
+    out[0] = 0;
+    swprintf(a, 60, L"Name='%ls'>", name);
+    const wchar_t *p = wcsstr(xml, a);
+    if (!p) { swprintf(a, 60, L"Name=\"%ls\">", name); p = wcsstr(xml, a); }
+    if (!p) return 0;
+    p += wcslen(a);
+    int i = 0;
+    while (*p && *p != L'<' && i < n - 1) out[i++] = *p++;
+    out[i] = 0;
+    return i > 0;
+}
+static int evtNum(const wchar_t *xml, const wchar_t *name) { wchar_t v[40]; return evtData(xml, name, v, 40) ? (int)wcstoul(v, NULL, 0) : -1; }
+static int evtKind(const wchar_t *xml, int id)
+{
+    if (wcsstr(xml, L"WHEA-Logger")) return EV_WHEA;
+    if (wcsstr(xml, L"Kernel-Processor-Power")) return EV_CPULIMIT;
+    if (wcsstr(xml, L"WER-SystemErrorReporting")) return EV_BUGCHECK;
+    if (id == 41) return EV_UNCLEAN;
+    if (id == 4101) return EV_TDR;
+    if (id == 55) return EV_NTFS;
+    return EV_DISK;
+}
 static int evtTag(const wchar_t *xml, const wchar_t *tag, wchar_t *out, int n)
 {
     wchar_t open[40];
@@ -5108,29 +5192,33 @@ static DWORD WINAPI linkThread(LPVOID unused)
         LinkScan *s = (LinkScan *)calloc(1, sizeof *s);
         if (s) {
             s->n = pciNvmeLinks(s->l, 8);
+            int low = 0;
+            for (int i = 0; i < s->n; i++) if (s->l[i].degraded || s->l[i].slow) low = 1;
+            if (low) { Sleep(5000); s->n = pciNvmeLinks(s->l, 8); }      /* never on one reading (2.9.154) */
             if (s->n < 0 || !PostMessageW(g_hwnd, WM_X_LINK, 0, (LPARAM)s)) free(s);
         }
         Sleep(60000);
     }
     return 0;
 }
-static DWORD WINAPI alarmThread(LPVOID unused)    /* three warning sounds, apart, off the UI thread */
+/* a fault: the sound (faults.c), a notification with its text, the amber Logs tab. sev 1 soft, 2 the alarm */
+static void faultAlarm(int sev, const wchar_t *title, const wchar_t *msg)
 {
-    (void)unused;
-    for (int i = 0; i < 3; i++) { MessageBeep(MB_ICONHAND); Sleep(900); }
-    return 0;
-}
-static void linkAlarm(const wchar_t *title, const wchar_t *msg)
-{
-    CloseHandle(CreateThread(NULL, 0, alarmThread, NULL, 0, NULL));
+    faultSound(sev, 0);
     if (g_trayOk) {
         g_nid.uFlags = NIF_INFO;
-        StringCchCopyW(g_nid.szInfoTitle, ARRAYSIZE(g_nid.szInfoTitle), title);
+        swprintf(g_nid.szInfoTitle, ARRAYSIZE(g_nid.szInfoTitle), L"Flux: %ls", title);
         StringCchCopyW(g_nid.szInfo, ARRAYSIZE(g_nid.szInfo), msg);
-        g_nid.dwInfoFlags = NIIF_WARNING;
+        g_nid.dwInfoFlags = (sev >= 2 ? NIIF_ERROR : NIIF_WARNING) | NIIF_NOSOUND;   /* Flux makes its own sound */
         Shell_NotifyIconW(NIM_MODIFY, &g_nid);
     }
-    g_hotAlert = 1;                       /* the Logs tab pulses amber */
+    g_hotAlert = 1;
+    regSet(L"HotAlertOn", 1);
+}
+static void faultRaise(int sev, const wchar_t *title, const wchar_t *msg, const wchar_t *why)      /* from faults.c, on the UI thread */
+{
+    logWhy(sev >= 2 ? LG_ERR : sev == 1 ? LG_WARN : LG_INFO, why, L"%ls", msg);
+    if (sev >= 1) faultAlarm(sev, title, msg);
 }
 static const wchar_t *genName(int s)
 {
@@ -5139,7 +5227,7 @@ static const wchar_t *genName(int s)
 }
 static void linkScanDone(LinkScan *s)
 {
-    static unsigned warned;               /* a degraded drive alarms once per run (by its place in the list) */
+    static struct { wchar_t inst[200]; int w, s; } told[8];   /* a degraded drive alarms once per run; by its controller (2.9.154) */
     static int first = 1;
     /* a drive that was here last time and isn't now: by name, kept between runs */
     wchar_t now[600] = L"", seen[600] = L"";
@@ -5168,7 +5256,7 @@ static void linkScanDone(LinkScan *s)
             if (!found && nm[0]) {
                 wchar_t m[200];
                 swprintf(m, 200, L"%ls is no longer seen by Windows. A drive that drops out is a loose M.2 slot or a failing drive.", nm);
-                linkAlarm(L"Alfred: a drive has gone", m);
+                faultAlarm(2, L"A drive has gone", m);
                 logWhy(LG_ERR, L"Why: this drive was there before and Windows no longer lists it. If you didn't remove it, the M.2 slot is losing "
                                L"contact or the drive is failing: save your work, and check it in the BIOS at the next start.",
                        first ? L"Drive missing since last start: %ls" : L"Drive dropped out: %ls", nm);
@@ -5180,17 +5268,30 @@ static void linkScanDone(LinkScan *s)
     if (lstrcmpW(seen, now)) regSetStr(L"NvmeSeen", now);
     for (int i = 0; i < s->n && i < 32; i++) {
         PciLink *l = &s->l[i];
-        if (l->degraded && !(warned & (1u << i))) {
-            warned |= 1u << i;
+        int k = 0;
+        while (k < 7 && told[k].inst[0] && lstrcmpiW(told[k].inst, l->inst)) k++;
+        if (lstrcmpiW(told[k].inst, l->inst)) { memset(&told[k], 0, sizeof told[k]); lstrcpynW(told[k].inst, l->inst, 200); }
+        if (l->slow && !told[k].s) {
+            told[k].s = 1;
+            int es = l->portS < l->maxS ? l->portS : l->maxS;
+            wchar_t m[200];
+            swprintf(m, 200, L"%ls runs at PCIe %ls; drive and slot can both do %ls.", l->name, genName(l->curS), genName(es));
+            faultAlarm(1, L"A drive's link is slower", m);
+            logWhy(LG_WARN, L"Why: the link fell back to a slower generation. Either the slot's Link Mode is set lower in the BIOS, or the signal is too weak for the full speed: "
+                            L"a drive that isn't fully in, dirt on the contacts, or a slot that is failing.",
+                   L"%ls: PCIe %ls, should be %ls", l->name, genName(l->curS), genName(es));
+        } else if (!l->slow) told[k].s = 0;
+        if (l->degraded && !told[k].w) {
+            told[k].w = 1;
             wchar_t m[200];
             swprintf(m, 200, L"%ls runs on PCIe %ls x%d; it should be x%d. Half the lanes: half the speed, and often a bad M.2 slot.",
                      l->name, genName(l->curS), l->curW, l->expectW);
-            linkAlarm(L"Alfred: a drive is running at reduced width", m);
+            faultAlarm(2, L"A drive is on fewer PCIe lanes", m);
             logWhy(LG_ERR, L"Why: an NVMe drive and its slot can do more lanes than they are using. It is how the first B850-I's M.2_1 failed: "
                            L"x2 for weeks, then no drive at all. Reseat the drive once, carefully; if it stays below, the slot (or the drive) is faulty.",
                    L"%ls: PCIe link x%d (%ls), should be x%d (%ls)", l->name, l->curW, genName(l->curS), l->expectW, genName(l->maxS));
-        } else if (!l->degraded && (warned & (1u << i))) {
-            warned &= ~(1u << i);
+        } else if (!l->degraded && told[k].w) {
+            told[k].w = 0;
             logAdd(LG_INFO, L"%ls: PCIe link back to x%d", l->name, l->curW);
         }
         if (first) logAdd(LG_INFO, L"Drive link: %ls PCIe %ls x%d (can do %ls x%d, slot x%d)", l->name, genName(l->curS), l->curW,
@@ -5211,7 +5312,14 @@ static DWORD WINAPI evtThread(LPVOID unused)
     BOOL (WINAPI *rd)(EVT_HANDLE, EVT_HANDLE, DWORD, DWORD, PVOID, PDWORD, PDWORD) = (void *)GetProcAddress(m, "EvtRender");
     BOOL (WINAPI *cl)(EVT_HANDLE) = (void *)GetProcAddress(m, "EvtClose");
     if (!q || !nx || !rd || !cl) return 0;
-    static const wchar_t *kSel = L"(Provider[@Name='Microsoft-Windows-WHEA-Logger'] or (Provider[@Name='Display'] and EventID=4101))";
+    /* Level 1-3: critical, error, warning (WHEA also logs that it started) */
+    static const wchar_t *kSel = L"(Level=1 or Level=2 or Level=3) and (Provider[@Name='Microsoft-Windows-WHEA-Logger'] or (Provider[@Name='Display'] and EventID=4101) or "
+        L"(Provider[@Name='disk'] and (EventID=7 or EventID=11 or EventID=51 or EventID=52 or EventID=153 or EventID=157)) or "
+        L"((Provider[@Name='stornvme'] or Provider[@Name='storahci']) and (EventID=11 or EventID=129)) or "
+        L"((Provider[@Name='Ntfs'] or Provider[@Name='Microsoft-Windows-Ntfs']) and EventID=55) or "
+        L"(Provider[@Name='Microsoft-Windows-WER-SystemErrorReporting'] and EventID=1001) or "
+        L"(Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=41) or "
+        L"(Provider[@Name='Microsoft-Windows-Kernel-Processor-Power'] and EventID=37))";
     Sleep(20000);                                        /* not during start-up */
     ULONGLONG last = 0;
     {
@@ -5227,9 +5335,9 @@ static DWORD WINAPI evtThread(LPVOID unused)
         static ULONGLONG countAt;
         if (!countAt || GetTickCount64() - countAt > 3600000) {
             countAt = GetTickCount64();
-            wchar_t qq[400];
-            LONG nw = 0, nt = 0;
-            swprintf(qq, 400, L"*[System[%ls and TimeCreated[timediff(@SystemTime) <= 2592000000]]]", kSel);
+            static wchar_t qq[1600];
+            LONG nw = 0, nt = 0, ns = 0, nb = 0;
+            swprintf(qq, 1600, L"*[System[%ls and TimeCreated[timediff(@SystemTime) <= 2592000000]]]", kSel);
             EVT_HANDLE r = q(NULL, L"System", qq, EvtQueryChannelPath);
             if (r) {
                 EVT_HANDLE ev[16]; DWORD got = 0;
@@ -5239,7 +5347,10 @@ static DWORD WINAPI evtThread(LPVOID unused)
                         if (rd(NULL, ev[i], EvtRenderEventXml, sizeof xml, xml, &used, &props)) {
                             wchar_t id[16] = L"";
                             evtTag(xml, L"EventID", id, 16);
-                            if (_wtoi(id) == 4101) nt++; else nw++;
+                            switch (evtKind(xml, _wtoi(id))) {
+                            case EV_WHEA: nw++; break; case EV_TDR: nt++; break;
+                            case EV_DISK: case EV_NTFS: ns++; break; case EV_BUGCHECK: case EV_UNCLEAN: nb++; break;
+                            }
                         }
                         cl(ev[i]);
                     }
@@ -5247,12 +5358,16 @@ static DWORD WINAPI evtThread(LPVOID unused)
                 cl(r);
                 InterlockedExchange(&g_wheaN30, nw);
                 InterlockedExchange(&g_tdrN30, nt);
+                InterlockedExchange(&g_stoN30, ns);
+                InterlockedExchange(&g_bootN30, nb);
             }
         }
         /* new records since the last one seen */
-        wchar_t qq[400];
-        if (last) swprintf(qq, 400, L"*[System[%ls and EventRecordID > %llu]]", kSel, (unsigned long long)last);
-        else swprintf(qq, 400, L"*[System[%ls]]", kSel);
+        static wchar_t qq[1600];
+        if (last) swprintf(qq, 1600, L"*[System[%ls and EventRecordID > %llu]]", kSel, (unsigned long long)last);
+        else swprintf(qq, 1600, L"*[System[%ls]]", kSel);
+        EvtNote *pend[24];
+        int np = 0;
         EVT_HANDLE r = q(NULL, L"System", qq, EvtQueryChannelPath);
         ULONGLONG maxRec = last;
         int first = last == 0;
@@ -5271,13 +5386,31 @@ static DWORD WINAPI evtThread(LPVOID unused)
                         ULONGLONG rn = _wcstoui64(rec, NULL, 10);
                         if (rn > maxRec) maxRec = rn;
                         if (!first && rn > last) {           /* the first run only learns where the log is */
-                            EvtNote *e = (EvtNote *)malloc(sizeof *e);
-                            if (e) {
-                                e->id = _wtoi(id);
-                                e->kind = e->id == 4101 ? 1 : 0;
-                                lstrcpynW(e->when, tm, 24);
-                                if (!PostMessageW(g_hwnd, WM_X_EVT, 0, (LPARAM)e)) free(e);
+                            EvtNote t;
+                            memset(&t, 0, sizeof t);
+                            t.id = _wtoi(id);
+                            t.kind = evtKind(xml, t.id);
+                            t.n = 1; t.core = t.bank = -1;
+                            lstrcpynW(t.when, tm, 24);
+                            if (t.kind == EV_WHEA) {
+                                int apic = evtNum(xml, L"ApicId"), bus = evtNum(xml, L"Bus");
+                                t.bank = evtNum(xml, L"MCABank");
+                                if (t.id != 17 && apic >= 0) t.core = apic;
+                                if (bus >= 0) {
+                                    int sb = evtNum(xml, L"SecondaryBus");
+                                    if (!pciBehind(bus, evtNum(xml, L"Device"), evtNum(xml, L"Function"), t.det, 120) && sb > 0) pciBehind(sb, 0, 0, t.det, 120);
+                                }
+                            } else if (t.kind == EV_BUGCHECK) evtData(xml, L"param1", t.det, 120);
+                            else if (t.kind == EV_UNCLEAN) { int c = evtNum(xml, L"BugcheckCode"); if (c > 0) swprintf(t.det, 120, L"0x%X", c); }
+                            else if (t.kind == EV_DISK) {                /* the first data: \Device\Harddisk1\DR1 */
+                                const wchar_t *hd = wcsstr(xml, L"Harddisk");
+                                if (hd) { int dn = _wtoi(hd + 8); swprintf(t.det, 120, L"disk %d", dn); }
+                                else if (wcsstr(xml, L"stornvme")) lstrcpyW(t.det, L"an NVMe drive");
                             }
+                            int k = 0;
+                            while (k < np && !(pend[k]->kind == t.kind && pend[k]->id == t.id && pend[k]->core == t.core && !lstrcmpW(pend[k]->det, t.det))) k++;
+                            if (k < np) { pend[k]->n++; lstrcpyW(pend[k]->when, t.when); }
+                            else if (np < 24) { pend[np] = (EvtNote *)malloc(sizeof t); if (pend[np]) *pend[np++] = t; }
                         }
                     }
                     cl(ev[i]);
@@ -5285,6 +5418,7 @@ static DWORD WINAPI evtThread(LPVOID unused)
             }
             cl(r);
         }
+        for (int k = 0; k < np; k++) if (!PostMessageW(g_hwnd, WM_X_EVT, 0, (LPARAM)pend[k])) free(pend[k]);
         if (maxRec != last) {
             last = maxRec;
             HKEY k;
@@ -5299,25 +5433,136 @@ static DWORD WINAPI evtThread(LPVOID unused)
 static void tlCrash(void);
 static void evtNote(EvtNote *e)                       /* on the UI thread */
 {
-    if (e->kind == 1) {
-        logWhy(LG_WARN, L"Why: Windows restarts the display driver when the GPU stops answering for ~2 s (a TDR). With an undervolt this is the classic sign "
-                        L"of too little voltage; it can also be the game or the driver. It counts as a crash for the tuning in use.",
-               L"Windows: the display driver stopped responding and was recovered (event 4101, %ls UTC)", e->when);
-        tlCrash();
-    } else {
-        const wchar_t *what = e->id == 17 ? L"a corrected PCIe error" : e->id == 18 ? L"a fatal CPU / machine check error" :
-                              e->id == 19 ? L"a corrected CPU / memory error" : e->id == 20 ? L"a fatal hardware error" :
-                              e->id == 47 ? L"a corrected memory error" : L"a hardware error";
-        const wchar_t *why = e->id == 17 ? L"Why: the PCIe link (GPU or an NVMe drive) had to repeat data. Once is harmless; many point at a riser, a PCIe setting (Gen 5 / 4) or a seated card."
-                           : e->id == 19 || e->id == 47 ? L"Why: the CPU or the memory corrected a wrong bit. Repeated ones are the early sign of an unstable memory profile (EXPO), "
-                                                          L"Curve Optimizer or memory controller voltage, before any crash. Worth noting what changed in the BIOS."
-                           : L"Why: Windows' hardware error architecture (WHEA) logged it. A fatal one usually ends in a restart; note what ran and what changed lately.";
-        g_logDetail = why;
-        logAdd(e->id == 18 || e->id == 20 ? LG_ERR : LG_WARN, L"Hardware: Windows logged %ls (WHEA-Logger event %d, %ls UTC)", what, e->id, e->when);
-        g_hotAlert = 1;
-        regSet(L"HotAlertOn", 1);
-        InterlockedIncrement(&g_wheaN30);
+    wchar_t m[240], tms[24] = L"", at[24], c[60] = L"";
+    const wchar_t *why, *title;
+    int sev = 1, row = -1;
+    {   /* the event's own time, in local time */
+        SYSTEMTIME u, l;
+        memset(&u, 0, sizeof u);
+        int y, mo, d, h, mi, sc;
+        lstrcpyW(at, e->when);
+        if (swscanf(e->when, L"%d-%d-%dT%d:%d:%d", &y, &mo, &d, &h, &mi, &sc) == 6) {
+            u.wYear = (WORD)y; u.wMonth = (WORD)mo; u.wDay = (WORD)d; u.wHour = (WORD)h; u.wMinute = (WORD)mi; u.wSecond = (WORD)sc;
+            if (SystemTimeToTzSpecificLocalTime(NULL, &u, &l)) swprintf(at, 24, L"%02d/%02d %02d:%02d", l.wDay, l.wMonth, l.wHour, l.wMinute);
+        }
     }
+    if (e->n > 1) swprintf(tms, 24, L" \x00D7%d", e->n);
+    switch (e->kind) {
+    case EV_TDR:
+        row = FR_GPU; title = L"The display driver was reset";
+        why = L"Why: Windows restarts the display driver when the GPU stops answering for ~2 s (a TDR). With an undervolt this is the classic sign "
+              L"of too little voltage; it can also be the game or the driver. It counts as a crash for the tuning in use.";
+        swprintf(m, 240, L"The display driver stopped responding and was recovered%ls (%ls)", tms, at);
+        break;
+    case EV_DISK:
+        row = FR_DRIVE;
+        sev = e->id == 7 || e->id == 52 || e->id == 157 ? 2 : 1;
+        title = e->id == 157 ? L"A drive disappeared" : L"A drive had a problem";
+        why = e->id == 7 ? L"Why: Windows found a bad block. Back up what matters now, then look at the drive's health on this page."
+            : e->id == 52 ? L"Why: the drive itself predicts that it will fail. Back up now and replace it."
+            : e->id == 157 ? L"Why: Windows lost the drive while running. For an M.2 drive: the slot or its contact, or the drive. For a USB drive: the cable."
+            : e->id == 129 ? L"Why: the drive did not answer in time and Windows reset it (a short freeze). Once is little; repeated ones point at the drive, its slot, its firmware or an unstable CPU / memory setting."
+            : L"Why: a read or write had to be repeated or failed. Repeated ones point at the drive, its slot or cable.";
+        swprintf(m, 240, L"Windows: %ls on %ls%ls (event %d, %ls)", e->id == 7 ? L"a bad block" : e->id == 52 ? L"a failure predicted" : e->id == 157 ? L"the drive was removed without warning" :
+                 e->id == 129 ? L"the drive had to be reset" : L"a read / write problem", e->det[0] ? e->det : L"a drive", tms, e->id, at);
+        break;
+    case EV_NTFS:
+        row = FR_DRIVE; sev = 2; title = L"A volume is damaged";
+        why = L"Why: the file system's own structure doesn't add up: after a hard power-off, or a drive or memory that returns wrong data. Run: chkdsk C: /scan (the letter of the volume), and check the memory with the full check.";
+        swprintf(m, 240, L"Windows: the file system on a volume is damaged%ls (event 55, %ls)", tms, at);
+        break;
+    case EV_BUGCHECK:
+        title = L"There was a blue screen";
+        why = L"Why: Windows stopped itself to protect the data. The first number is the kind: 0x124 is hardware (CPU, voltage), 0x1A / 0x50 often memory, 0x116 / 0x119 the graphics card or its driver.";
+        swprintf(m, 240, L"Blue screen%ls: %.60ls (%ls)", tms, e->det[0] ? e->det : L"code unknown", at);
+        break;
+    case EV_UNCLEAN:
+        title = L"The PC went down without shutting down";
+        why = L"Why: a power cut, the reset or power button, a freeze, or a protection that switched the PC off (heat, power supply). If you didn't do it, look at what ran then: load on the GPU points at power, idle at the CPU's undervolt.";
+        swprintf(m, 240, L"The PC restarted without shutting down%ls%ls%ls (%ls)", tms, e->det[0] ? L", blue screen " : L"", e->det, at);
+        break;
+    case EV_CPULIMIT:
+        row = FR_CPU; title = L"The CPU is being held back";
+        why = L"Why: the board's firmware limits the CPU's speed: heat (its own or the voltage regulators'), a power limit, or a BIOS setting.";
+        swprintf(m, 240, L"The board's firmware limited the CPU's speed%ls (%ls)", tms, at);
+        break;
+    default: {
+        int mem = e->id == 47 || e->bank >= 19;          /* memory controller banks sit high on Ryzen; 47 is memory by itself */
+        int pci = e->id == 17 || e->det[0];
+        int cpu = !pci && !mem;
+        row = pci ? FR_SYS : mem ? FR_MEM : FR_CPU;
+        if (pci && wcsstr(e->det, L"Radeon")) row = FR_GPU;
+        if (pci && wcsstr(e->det, L"GeForce")) row = FR_GPU;
+        sev = e->id == 18 || e->id == 20 ? 2 : 1;
+        title = pci ? L"A PCIe error was corrected" : mem ? L"A memory error" : L"A CPU error";
+        if (pci && sev == 2) title = L"A PCIe error";
+        if (cpu && e->core >= 0) {                        /* APIC ids: two per core with SMT on */
+            SYSTEM_INFO si;
+            GetSystemInfo(&si);
+            const TcView *tv = tcView();
+            int smt = tv->cpu.ncores > 0 && (int)si.dwNumberOfProcessors > tv->cpu.ncores ? 2 : tv->cpu.ncores > 0 ? 1 : 2;
+            swprintf(c, 60, L" on core %d", e->core / smt);
+        }
+        why = pci ? L"Why: the PCIe link had to repeat data. Once is harmless; many point at a riser, a card or drive that isn't fully seated, or a link speed (Gen 5 / 4) the slot can't hold."
+            : mem ? L"Why: a wrong bit in memory. The early sign of a memory profile (EXPO) that is a little too tight, before any crash."
+            : L"Why: the core reported a wrong result to Windows. With Curve Optimizer on, that core's value is probably too low: raise it by 5. At stock settings, look at the memory profile first.";
+        swprintf(m, 240, L"Hardware: %ls %ls%ls%ls%ls%ls (WHEA %d, %ls)", sev == 2 ? L"a fatal" : L"a corrected", pci ? L"PCIe error" : mem ? L"memory error" : L"CPU error", c,
+                 e->det[0] ? L", " : L"", e->det, tms, e->id, at);
+        InterlockedExchangeAdd(&g_wheaN30, e->n);
+        break;
+    }
+    }
+    faultEvent(row, e->n);
+    /* a flood of the same corrected error: the sound once every ten minutes, the log every time */
+    static ULONGLONG lastAt[8]; static int lastId[8];
+    ULONGLONG now = GetTickCount64();
+    int k = e->kind & 7, quiet = sev < 2 && lastAt[k] && lastId[k] == e->id && now - lastAt[k] < 600000;
+    logWhy(sev >= 2 ? LG_ERR : LG_WARN, why, L"%ls", m);
+    if (!quiet) { faultAlarm(sev, title, m); lastAt[k] = now; lastId[k] = e->id; }
+    if (e->kind == EV_TDR) tlCrash();
+}
+
+/* what the fault watch looks at, once a second (2.9.154) */
+static void faultFeedTick(void)
+{
+    static FaultFeed f;
+    const FanView *fv = fanView();
+    memset(&f, 0, sizeof f);
+    f.cpu = !isnan(g_st.cpu) ? g_st.cpu : fv->ok ? fv->src[FSRC_CPU] : NAN;
+    f.gpuOk = fv->ok && fv->gpuOk;
+    f.gUse = f.gPow = f.gClk = f.gLanes = f.gThrT = -1;
+    f.gHot = f.gMem = NAN;
+    f.hub = g_st.state == LK_OK ? 1 : -1;
+    static int hubSeen;
+    if (g_st.state == LK_OK) hubSeen = 1;
+    else if (hubSeen && (g_st.state == LK_ERROR || g_st.state == LK_NOTFOUND)) f.hub = 0;
+#define FADD(nm, r, p, pu) do { if (f.nfan < 16) { FaultFan *q = &f.fan[f.nfan++]; lstrcpynW(q->name, nm, 40); q->rpm = r; q->pct = p; q->pump = pu; } } while (0)
+    if (g_st.state == LK_OK) for (int i = 0; i < g_st.ndev; i++) {
+        const LkDev *d = &g_st.dev[i];
+        wchar_t nm[40];
+        if (!d->hasSpeed) continue;
+        if (d->isPump) swprintf(nm, 40, L"Pump"); else swprintf(nm, 40, L"%.28ls (hub %d)", d->name, d->channel);
+        FADD(nm, d->rpm, d->pct, d->isPump);
+    }
+    if (fv->ok && GetTickCount64() - fv->at < 5000) {
+        for (int i = 0; i < fv->nch && i < FAN_MAXCH; i++) {
+            wchar_t nm[40];
+            swprintf(nm, 40, L"%.30ls", fv->ch[i].name[0] ? fv->ch[i].name : L"Board fan");
+            FADD(nm, fv->ch[i].rpm, fv->ch[i].pwm >= 0 ? (int)lroundf(fv->ch[i].pwm / 2.55f) : -1, 0);
+        }
+        if (f.gpuOk) FADD(L"GPU fans", fv->gRpm, fv->gPct, 0);
+        f.gUse = fv->gUse; f.gPow = fv->gPow; f.gClk = fv->gClk; f.gLanes = fv->gLanes; f.gThrT = fv->gThrT;
+        f.gHot = fv->gHot; f.gMem = fv->gMem;
+        f.nssd = fv->nssd < 4 ? fv->nssd : 4;
+        for (int i = 0; i < f.nssd; i++) {
+            FaultSsd *d = &f.ssd[i];
+            lstrcpynW(d->name, fv->srcSub[FSRC_SSD0 + i][0] ? fv->srcSub[FSRC_SSD0 + i] : fv->srcName[FSRC_SSD0 + i], 48);
+            d->ok = fv->ssdHealth[i]; d->crit = fv->ssdCritWarn[i];
+            d->spare = fv->ssdSpare[i]; d->spareMin = fv->ssdSpareMin[i]; d->used = fv->ssdUsed[i]; d->media = fv->ssdMedia[i];
+        }
+    }
+#undef FADD
+    faultTick(&f);
 }
 
 /* ---- SSD heat (2.9.130): each NVMe drive counts by itself how often and how long it slowed down from heat. Panel keeps
@@ -5407,14 +5652,14 @@ static void statusTick(void)
         for (int t = 0; t < FAN_NT; t++) {
             int c = fv->ctl[t];
             if (c == lastCtl[t]) continue;
-            const wchar_t *d = c == FCTL_ON ? L"controlled by Alfred" : c == FCTL_WAIT ? L"waiting (start delay)" : c == FCTL_SAFE ? L"SAFE MODE: sensor lost, 100%" :
+            const wchar_t *d = c == FCTL_ON ? L"controlled by Flux" : c == FCTL_WAIT ? L"waiting (start delay)" : c == FCTL_SAFE ? L"SAFE MODE: sensor lost, 100%" :
                                c == FCTL_BLOCKED ? L"blocked: Fan Control is running" : c == FCTL_ERR ? L"write failed" : c == FCTL_NA ? L"not available" : L"BIOS / driver";
             logAdd(c == FCTL_SAFE || c == FCTL_ERR ? LG_ERR : c == FCTL_BLOCKED ? LG_WARN : LG_INFO, L"%ls: %ls", fn[t], d);
             lastCtl[t] = c;
         }
         static int lastGl;
         if (fv->gpuGlitch != lastGl) {
-            if (fv->gpuGlitch > lastGl) logAdd(LG_WARN, L"GPU fan: a reading from the AMD driver failed; Alfred kept control with the last reading (%d so far)", fv->gpuGlitch);
+            if (fv->gpuGlitch > lastGl) logAdd(LG_WARN, L"GPU fan: a reading from the AMD driver failed; Flux kept control with the last reading (%d so far)", fv->gpuGlitch);
             lastGl = fv->gpuGlitch;
         }
         int stalled = GetTickCount64() - fv->at > 8000;
@@ -6042,7 +6287,7 @@ static void profileMenu(HWND hwnd)
     else if (cmd == 3 && g_set.nprof > 1) {
         wchar_t q[96];
         StringCchPrintfW(q, ARRAYSIZE(q), L"Delete the profile \"%ls\"?", curProf()->name);
-        if (MessageBoxW(hwnd, q, L"Alfred", MB_OKCANCEL | MB_ICONQUESTION) == IDOK) {
+        if (MessageBoxW(hwnd, q, L"Flux", MB_OKCANCEL | MB_ICONQUESTION) == IDOK) {
             for (int i = g_set.active; i < g_set.nprof - 1; i++) g_set.prof[i] = g_set.prof[i + 1];
             g_set.nprof--;
             if (g_set.active >= g_set.nprof) g_set.active = g_set.nprof - 1;
@@ -6622,7 +6867,7 @@ static void copySetup(HWND hwnd)
     const Profile *p = curProf();
     const wchar_t *sens = p->sensor == SENS_CPU ? L"CPU" : L"liquid";
 #define ADD(...) do { if (n < 5999) { int k_ = swprintf(s + n, 6000 - n, __VA_ARGS__); if (k_ > 0) n += k_; else { n = 5999; s[n] = 0; } } } while (0)
-    ADD(L"Alfred \x2014 current setup\r\n");
+    ADD(L"Flux \x2014 current setup\r\n");
     ADD(L"Cooler: %ls (hub firmware %ls)\r\n", g_st.aioName[0] ? g_st.aioName : L"?", g_st.fw[0] ? g_st.fw : L"?");
     ADD(L"Profile: %ls \x2014 curves follow the %ls temperature\r\n\r\n", p->name, sens);
     {
@@ -6682,7 +6927,7 @@ static void trayAdd(HWND hwnd)
     g_nid.hIcon = (HICON)LoadImageW(g_inst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
                                     GetSystemMetrics(SM_CYSMICON), 0);
     if (!g_nid.hIcon) g_nid.hIcon = LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
-    lstrcpyW(g_nid.szTip, L"Alfred");
+    lstrcpyW(g_nid.szTip, L"Flux");
     g_trayOk = Shell_NotifyIconW(NIM_ADD, &g_nid) != FALSE;
     /* at sign-in Panel can start before the taskbar is ready and the add fails: TIMER_STATUS retries every second */
 }
@@ -6704,9 +6949,9 @@ static void trayTip(void)
     wchar_t tip[128], l[16], c[16];
     fmtTemp(g_st.liquid, l);
     fmtTemp(g_st.cpu, c);
-    if (g_st.state == LK_OK) swprintf(tip, 128, L"Alfred\nLiquid %ls \x00B7 CPU %ls\n%ls", l, c, curProf()->name);
-    else if (g_st.state == LK_ICUE) lstrcpyW(tip, L"Alfred \x2014 paused, iCUE is running");
-    else lstrcpyW(tip, L"Alfred \x2014 hub not connected");
+    if (g_st.state == LK_OK) swprintf(tip, 128, L"Flux\nLiquid %ls \x00B7 CPU %ls\n%ls", l, c, curProf()->name);
+    else if (g_st.state == LK_ICUE) lstrcpyW(tip, L"Flux \x2014 paused, iCUE is running");
+    else lstrcpyW(tip, L"Flux \x2014 hub not connected");
     if (lstrcmpW(tip, g_nid.szTip)) {
         lstrcpynW(g_nid.szTip, tip, 128);
         g_nid.uFlags = NIF_TIP;
@@ -6771,7 +7016,7 @@ static void trayMenu(HWND hwnd)
     HMENU m = CreatePopupMenu(), pm = CreatePopupMenu();
     for (int i = 0; i < g_set.nprof; i++)
         AppendMenuW(pm, MF_STRING | (i == g_set.active ? MF_CHECKED : 0), 100 + i, g_set.prof[i].name);
-    AppendMenuW(m, MF_STRING, 1, L"Open Alfred");
+    AppendMenuW(m, MF_STRING, 1, L"Open Flux");
     AppendMenuW(m, MF_POPUP, (UINT_PTR)pm, L"Profile");
     AppendMenuW(m, MF_STRING | (g_autostart == 1 ? MF_CHECKED : 0), 2, L"Start with Windows");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
@@ -6961,6 +7206,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         if (g_tab == 1 && IsWindowVisible(hwnd)) redraw();
         return 0;
+    case WM_X_FAULT:
+        faultMsg(wp, lp);
+        if (g_tab == 7) redraw();
+        return 0;
     case WM_X_LINK:
         if (lp) { linkScanDone((LinkScan *)lp); free((void *)lp); redraw(); }
         return 0;
@@ -7009,8 +7258,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 }
                 if (!IsWindowVisible(hwnd)) {               /* in the tray: say so once per version */
                     g_nid.uFlags = NIF_INFO;
-                    swprintf(g_nid.szInfoTitle, 64, L"Alfred %ls is available", uv);
-                    lstrcpyW(g_nid.szInfo, L"Open Alfred and click \"Update\" at the bottom.");
+                    swprintf(g_nid.szInfoTitle, 64, L"Flux %ls is available", uv);
+                    lstrcpyW(g_nid.szInfo, L"Open Flux and click \"Update\" at the bottom.");
                     g_nid.dwInfoFlags = NIIF_INFO;
                     Shell_NotifyIconW(NIM_MODIFY, &g_nid);
                 }
@@ -7031,7 +7280,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (IsWindowVisible(hwnd) && !IsIconic(hwnd)) swprintf(ra, 80, L"--updated --tab=%d --at=%ld,%ld", g_tab, wr.left, wr.top);   /* same page, same place */
             else lstrcpyW(ra, L"--tray --updated");
             if (updRelaunch(ra)) { DestroyWindow(hwnd); return 0; }
-            logAdd(LG_WARN, L"Updated to %ls, but it couldn't be started: start Alfred again", uv);
+            logAdd(LG_WARN, L"Updated to %ls, but it couldn't be started: start Flux again", uv);
         }
         if (IsWindowVisible(hwnd) && !IsIconic(hwnd)) redraw();
         return 0;
@@ -7063,7 +7312,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         g_autostart = (int)wp;
         if (lp) MessageBoxW(hwnd, L"Windows Task Scheduler didn't accept the start-up task, so this is still off.\n\n"
                                   L"Make sure the app runs as administrator (it asks when it starts) and try again.",
-                            L"Alfred", MB_OK | MB_ICONWARNING);
+                            L"Flux", MB_OK | MB_ICONWARNING);
         redraw();
         return 0;
     case WM_X_STATUS: {
@@ -7182,7 +7431,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (tcView()->bad && tcView()->tracked &&
                 MessageBoxW(hwnd, L"Some values are different from what you saved before.\n\n"
                                   L"Save what is applied right now as your setup instead?",
-                            L"Alfred", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) break;
+                            L"Flux", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) break;
             tcSaveBaseline();
             g_tcSavedAt = GetTickCount();
             if (!g_tcSavedAt) g_tcSavedAt = 1;
@@ -7194,8 +7443,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             MessageBoxW(hwnd, L"The CPU/RAM tab reads the Curve Optimizer values straight from the CPU through PawnIO, "
                               L"the small signed driver LibreHardwareMonitor installs.\n\n"
                               L"\x2022 Install LibreHardwareMonitor once (it sets up PawnIO), and\n"
-                              L"\x2022 run Alfred as administrator (it asks when it starts).",
-                        L"Alfred", MB_OK | MB_ICONINFORMATION);
+                              L"\x2022 run Flux as administrator (it asks when it starts).",
+                        L"Flux", MB_OK | MB_ICONINFORMATION);
             break;
         case H_FMASTER:                                  /* in Settings since 2.9.8x: changed() only reached the fans from the Fans tab */
             g_fcfg.master = !g_fcfg.master;
@@ -7225,10 +7474,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             break;
         case H_GTSTART:
             gtEditSync();
-            if (!g_gtEdit.atStartup && MessageBoxW(hwnd, L"Apply this profile every time Alfred starts (and after sleep)?\n\n"
+            if (!g_gtEdit.atStartup && MessageBoxW(hwnd, L"Apply this profile every time Flux starts (and after sleep)?\n\n"
                                                         L"Turn this on only after the values held up in a stress test and in games. "
-                                                        L"If the driver crashes, Alfred stops applying until you press Apply again.",
-                                                  L"Alfred", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) break;
+                                                        L"If the driver crashes, Flux stops applying until you press Apply again.",
+                                                  L"Flux", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) break;
             g_gtEdit.atStartup = !g_gtEdit.atStartup; gtSetProfile(&g_gtEdit); redraw();
             break;
         case H_GTCUR: {
@@ -7262,6 +7511,20 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             redraw();
             break;
         case H_LOGFULL: logShow(); break;
+        case H_FCHECK: {
+            wchar_t sp[8];
+            if (faultCheckBusy(sp, 8)) { faultCheckStop(); redraw(); break; }
+            const FanView *fv = fanView();
+            if (recOn() || (fv->ok && fv->gUse >= 60)) {
+                MessageBoxW(hwnd, L"The full check loads the CPU, the memory and the drives for about a minute. Close the game (or stop the recording) first.", L"Flux", MB_OK | MB_ICONINFORMATION);
+                break;
+            }
+            faultCheckStart(); redraw();
+            break;
+        }
+        case H_FSOUND: faultSoundSet(!faultSoundOn()); redraw(); break;
+        case H_FTEST: faultSound(2, 1); break;
+        case H_FACCEPT: faultAccept(); logAdd(LG_INFO, L"The values of today are the new normal"); redraw(); break;
         case H_LOGFILT: if (val == 0 || val == 1) { g_logFilt = val; redraw(); } break;
         case H_UPDCHECK: g_updNow = 1; updCheckNow(); redraw(); break;   /* found: install at once (asked for by this click) */
         case H_UPDLOCK: {
@@ -7295,8 +7558,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case H_OSDON: g_osd.on = !g_osd.on; saveOsd(); redraw(); break;
         case H_OSDITEM: if (val >= 0 && val < OI_N) { g_osd.mask ^= 1u << val; saveOsd(); redraw(); } break;
         case H_GTRESET:
-            if (MessageBoxW(hwnd, L"Set the values Alfred changes (the profile's) back to the card's stock values?",
-                            L"Alfred", MB_OKCANCEL | MB_ICONQUESTION) == IDOK) gtResetStock();
+            if (MessageBoxW(hwnd, L"Set the values Flux changes (the profile's) back to the card's stock values?",
+                            L"Flux", MB_OKCANCEL | MB_ICONQUESTION) == IDOK) gtResetStock();
             break;
         case H_FEN: if (val >= 0 && val < FAN_NT) { g_fcfg.en[val] = !g_fcfg.en[val]; changed(); } break;
         case H_FCURVE: if (val >= 0 && val < 4 && ((curveMask() >> val) & 1)) val = kCurveOrder[val]; else break;
@@ -7334,6 +7597,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case H_FCOPY: {
             static wchar_t dg[24576];
             fanDiag(dg, 24576);
+            { wchar_t fd[3000]; faultDiag(fd, 3000); StringCchCatW(dg, 24576, L"\r\n"); StringCchCatW(dg, 24576, fd); }
             copyWide(hwnd, dg);
             break;
         }
@@ -7381,8 +7645,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             int n = updList(it, UPD_LISTMAX);
             if (val < 0 || val >= n) break;
             wchar_t q[160];
-            swprintf(q, 160, L"Install Alfred %ls now? Alfred restarts with it.", it[val].ver);
-            if (MessageBoxW(hwnd, q, L"Alfred", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) break;
+            swprintf(q, 160, L"Install Flux %ls now? Flux restarts with it.", it[val].ver);
+            if (MessageBoxW(hwnd, q, L"Flux", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) break;
             logAdd(LG_INFO, L"Installing %ls from Settings (now %ls)", it[val].ver, PANEL_VERSION);
             updInstallItem(&it[val]);
             redraw();
@@ -7428,8 +7692,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             LkCalStatus cs;
             lkCalGet(&cs);
             if (cs.state == CAL_RUNNING) lkCalCancel();
-            else if (MessageBoxW(hwnd, L"Alfred will measure how much the pump's LEDs warm the liquid sensor.\n\n"
-                                 L"Leave the PC idle for about 60\x2013" L"90 minutes (no games, no heavy work); each step waits until the liquid has settled. Alfred turns the LEDs off, "
+            else if (MessageBoxW(hwnd, L"Flux will measure how much the pump's LEDs warm the liquid sensor.\n\n"
+                                 L"Leave the PC idle for about 60\x2013" L"90 minutes (no games, no heavy work); each step waits until the liquid has settled. Flux turns the LEDs off, "
                                  L"then red, green, blue, white 50% and white 100%, waiting each time for the liquid to settle, "
                                  L"and holds the pump and fans steady meanwhile. Your lighting comes back at the end.\n\nStart now?",
                                  L"Calibrate LED heat", MB_OKCANCEL | MB_ICONINFORMATION) == IDOK) {
@@ -7576,17 +7840,17 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case H_DELPT: delPoint(val); break;
         case H_AUTOSTART: if (g_autostart >= 0) { autostartAsync(g_autostart == 1 ? 2 : 1); g_autostart = -1; redraw(); } break;
         case H_QUITICUE:
-            if (MessageBoxW(hwnd, L"Close iCUE now? Alfred will take over the lighting and the fan curves.\n\n"
+            if (MessageBoxW(hwnd, L"Close iCUE now? Flux will take over the lighting and the fan curves.\n\n"
                                   L"To keep it that way, uninstall iCUE (or turn off its \"Start with Windows\").",
-                            L"Alfred", MB_OKCANCEL | MB_ICONINFORMATION) == IDOK) quitIcue();
+                            L"Flux", MB_OKCANCEL | MB_ICONINFORMATION) == IDOK) quitIcue();
             break;
         case H_CPUINFO:
-            MessageBoxW(hwnd, L"Alfred reads the CPU temperature directly through PawnIO, the small driver "
+            MessageBoxW(hwnd, L"Flux reads the CPU temperature directly through PawnIO, the small driver "
                               L"LibreHardwareMonitor installs. It shows up when:\n\n"
                               L"\x2022 PawnIO is installed (Settings \x2192 Apps should list it), and\n"
-                              L"\x2022 Alfred runs as administrator (it asks for this when it starts).\n\n"
+                              L"\x2022 Flux runs as administrator (it asks for this when it starts).\n\n"
                               L"If PawnIO isn't there, LibreHardwareMonitor's Remote Web Server (port 8085) works as a fallback.",
-                        L"Alfred", MB_OK | MB_ICONINFORMATION);
+                        L"Flux", MB_OK | MB_ICONINFORMATION);
             break;
         default:
             ReleaseCapture();
@@ -7634,6 +7898,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             else { g_gaugeMoving = 0; redrawArea(LCOL, G_Y, 96, fansCards(fanView()) * FROW_H); }   /* only the meters (2.9.142) */
         } else if (wp == TIMER_STATUS) {
             selfTick();
+            faultFeedTick();
             {   /* a tuning applied and kept: noted once a minute (gtLiveSet) */
                 static unsigned tick;
                 const GtView *gv = gtView();
@@ -7731,7 +7996,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (!regGet(L"TrayTipShown", 0)) {
             regSet(L"TrayTipShown", 1);
             g_nid.uFlags = NIF_INFO;
-            lstrcpyW(g_nid.szInfoTitle, L"Alfred is still running");
+            lstrcpyW(g_nid.szInfoTitle, L"Flux is still running");
             lstrcpyW(g_nid.szInfo, L"It keeps your curves and lighting going from the tray. Right-click the icon to exit.");
             g_nid.dwInfoFlags = NIIF_INFO;
             Shell_NotifyIconW(NIM_MODIFY, &g_nid);
@@ -7748,7 +8013,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_DESTROY:
         KillTimer(hwnd, TIMER_SAVE);
-        recStop(L"Alfred closed");
+        recStop(L"Flux closed");
         fanRestoreAll(1);
         gtStop();
         gtLiveSet(0);
@@ -7788,7 +8053,7 @@ static LONG WINAPI fanCrash(EXCEPTION_POINTERS *e)
         for (const wchar_t *q = mod; *q; q++) if (*q == L'\\') base = q + 1;
         SYSTEMTIME st;
         GetLocalTime(&st);
-        swprintf(line, 400, L"%04d-%02d-%02d %02d:%02d:%02d  ERROR  Alfred crashed: %08lX in %ls+0x%llX (thread %lu); restarting",
+        swprintf(line, 400, L"%04d-%02d-%02d %02d:%02d:%02d  ERROR  Flux crashed: %08lX in %ls+0x%llX (thread %lu); restarting",
                  st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, (unsigned long)code, base, (unsigned long long)off,
                  (unsigned long)GetCurrentThreadId());
         logFile(line);
@@ -7798,7 +8063,7 @@ static LONG WINAPI fanCrash(EXCEPTION_POINTERS *e)
     if (th) { WaitForSingleObject(th, 1500); CloseHandle(th); }
     wchar_t self[MAX_PATH], cl[MAX_PATH + 40];
     if (!healAllowed()) {                                /* crashing again and again (at start-up): stop after 3 in 30 min */
-        logFile(L"Alfred crashed 3 times in 30 minutes: not restarting by itself. The fans are back with the BIOS and the driver.");
+        logFile(L"Flux crashed 3 times in 30 minutes: not restarting by itself. The fans are back with the BIOS and the driver.");
     } else if (GetModuleFileNameW(NULL, self, MAX_PATH)) {
         swprintf(cl, MAX_PATH + 40, L"\"%ls\" --tray --aftercrash", self);
         STARTUPINFOW si;
@@ -7910,7 +8175,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
         if (sh > g_winH && sh < 3000) g_winH = sh;
         g_colW = (g_winW - LCOL - RMARG - 18) / 2;
     }
-    g_hwnd = CreateWindowExW(0, wc.lpszClassName, L"Alfred", style, CW_USEDEFAULT, CW_USEDEFAULT,
+    g_hwnd = CreateWindowExW(0, wc.lpszClassName, L"Flux", style, CW_USEDEFAULT, CW_USEDEFAULT,
                              WIN_W, g_winH, NULL, NULL, hInst, NULL);
     typedef BOOL (WINAPI *PFN_MsgFilter)(HWND, UINT, DWORD, void *);
     PFN_MsgFilter mf = (PFN_MsgFilter)(void *)GetProcAddress(GetModuleHandleW(L"user32"), "ChangeWindowMessageFilterEx");
@@ -7936,6 +8201,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
     tcStart(g_hwnd, WM_X_TUNE);
     g_prevFilter = SetUnhandledExceptionFilter(fanCrash);   /* after lkStart: chains to its filter */
     CloseHandle(CreateThread(NULL, 0, evtThread, NULL, 0, NULL));
+    faultStart(g_hwnd, WM_X_FAULT, faultRaise);                         /* the fault watch (2.9.154) */
     CloseHandle(CreateThread(NULL, 0, linkThread, NULL, 0, NULL));   /* the drive-link watch (2.9.153) */   /* hardware events from the Windows log (2.9.130) */
     SetConsoleCtrlHandler(fanCtrl, TRUE);
     fanSetCfg(&g_fcfg);
@@ -7957,10 +8223,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
     osdStart(g_hwnd, WM_X_OSD);
     /* the status dot: red until the start delay (started with Windows) or a few seconds of readings have passed */
     g_checksAt = g_startAt + (ULONGLONG)(startDelay ? (g_fcfg.delay > 5 ? g_fcfg.delay : 5) : 5) * 1000;
-    if (updated) logAdd(LG_INFO, L"Alfred %ls started after an update", PANEL_VERSION);
-    else if (healed) logAdd(LG_WARN, L"Alfred %ls started again by itself (self-healing): the fan loop had stopped", PANEL_VERSION);
-    else if (afterCrash) logAdd(LG_WARN, L"Alfred %ls started again after a crash (GPU tuning: not applied by itself; Apply when ready)", PANEL_VERSION);
-    else logAdd(LG_INFO, L"Alfred %ls started%ls", PANEL_VERSION, startHidden ? L" with Windows" : L"");
+    if (updated) logAdd(LG_INFO, L"Flux %ls started after an update", PANEL_VERSION);
+    else if (healed) logAdd(LG_WARN, L"Flux %ls started again by itself (self-healing): the fan loop had stopped", PANEL_VERSION);
+    else if (afterCrash) logAdd(LG_WARN, L"Flux %ls started again after a crash (GPU tuning: not applied by itself; Apply when ready)", PANEL_VERSION);
+    else logAdd(LG_INFO, L"Flux %ls started%ls", PANEL_VERSION, startHidden ? L" with Windows" : L"");
     updStart(g_hwnd, WM_X_UPD);
     updSetLocked(regGet(L"UpdLocked", 0) != 0);
     g_cpuFansUi = regGet(L"CpuFansOnBoard", 0) != 0;
@@ -8111,7 +8377,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
         regSet(L"GpuQuiet2", 1);
         logAdd(LG_INFO, L"GPU fan: new Quiet curve in use (30/18 56/24 63/27 68/29 72/31 77/38 82/55 87/100); Normal kept as it was");
     }
-    if (g_fanCfgFromBak) { logAdd(LG_WARN, L"Fan settings were unreadable (an older Alfred ran?): restored from the backup copy"); saveFanCfg(); }
+    if (g_fanCfgFromBak) { logAdd(LG_WARN, L"Fan settings were unreadable (an older Flux ran?): restored from the backup copy"); saveFanCfg(); }
     if (!regGet(L"FanFix104", 0)) {                      /* 2.9.104, once: the rest of what the old Panel 2.9.7 reset on 13 Dec:
                                                           * the names and the top fans' curve (the last one set: 2.9.53) */
         static const unsigned char dx[5] = { 40, 55, 65, 72, 80 }, dy[5] = { 30, 35, 45, 60, 100 };

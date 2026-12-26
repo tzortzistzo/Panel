@@ -242,7 +242,8 @@ typedef struct {
 } AdlInfoX2;
 typedef struct { int supported, value; } AdlSensor;
 typedef struct { int size; AdlSensor sensors[256]; } AdlPmLog;
-enum { PM_EDGE = 8, PM_MEM = 9, PM_FAN_RPM = 14, PM_FAN_PCT = 15, PM_HOTSPOT = 27 };
+enum { PM_EDGE = 8, PM_MEM = 9, PM_FAN_RPM = 14, PM_FAN_PCT = 15, PM_HOTSPOT = 27,
+       PM_GFXCLK = 1, PM_USE = 19, PM_POWER = 23, PM_LANES = 41, PM_THR_GFX = 52, PM_THR_MEM = 53, PM_THR_VR = 54, PM_BOARDPWR = 73 };   /* 2.9.154, adl_defines.h */
 typedef int (*PFN_Create)(ADL_MALLOC, int, void **);
 typedef int (*PFN_InfoX4)(void *, int, int *, AdlInfoX2 **);
 typedef int (*PFN_PmLog)(void *, int, AdlPmLog *);
@@ -324,6 +325,7 @@ typedef struct {
     int hOk; unsigned tmt1Cnt, tmt2Cnt, tmt1S, tmt2S, warnMin, critMin; int critWarn; ULONGLONG hAt;   /* the health log (2.9.130) */
     float tProp, tLog, sen[8];                    /* 2.9.151: Windows' temperature property, the drive's own health log, its sensors 1-8 */
     ULONGLONG changedAt;                          /* when the temperature last moved */
+    int spare, spareMin, used; ULONGLONG media;   /* 2.9.154: spare blocks left %, the maker's limit, life used %, media errors */
     /* 2.9.152: what it wrote and its temperature, every 5 s for the last 15 minutes: a drive that wrote a lot and did not
      * warm up by even 2 degrees has a temperature that doesn't measure (a quiet drive that holds still is fine) */
     ULONGLONG wr[180]; float wt[180]; int wn, wi;
@@ -463,6 +465,8 @@ static int ssdHealth(HANDLE h, Ssd *s)
     if (dd->ProtocolSpecificData.ProtocolDataLength < 232 || log + 232 > buf + sizeof buf) return 0;
 #define U32(o) ((unsigned)log[o] | ((unsigned)log[(o) + 1] << 8) | ((unsigned)log[(o) + 2] << 16) | ((unsigned)log[(o) + 3] << 24))
     s->critWarn = log[0];
+    s->spare = log[3]; s->spareMin = log[4]; s->used = log[5];
+    s->media = (ULONGLONG)U32(160) | ((ULONGLONG)U32(164) << 32);
     s->warnMin = U32(192); s->critMin = U32(196);
     s->tmt1Cnt = U32(216); s->tmt2Cnt = U32(220); s->tmt1S = U32(224); s->tmt2S = U32(228);
 #undef U32
@@ -887,13 +891,13 @@ static void control(FanView *v, const GpuFanInfo *gi, ULONGLONG now)
             const wchar_t *nm = ch ? L"CPU Fan" : L"Chassis Fan";
             if (c->taken && now - c->wroteAt > 2000) {
                 if (v->ch[ch].mode > 0) swprintf(why, 120, L"%ls: %ls mode, not manual", nm, fanModeName(v->ch[ch].mode));
-                else if (v->ch[ch].pwm >= 0 && abs(v->ch[ch].pwm - c->lastPwm) > 1) swprintf(why, 120, L"%ls: PWM %d, Alfred wrote %d", nm, v->ch[ch].pwm, c->lastPwm);
+                else if (v->ch[ch].pwm >= 0 && abs(v->ch[ch].pwm - c->lastPwm) > 1) swprintf(why, 120, L"%ls: PWM %d, Flux wrote %d", nm, v->ch[ch].pwm, c->lastPwm);
             }
         }
         c = &g_c[FT_GPU];
         if (!why[0] && c->taken && gi->nst && now - c->wroteAt > 4000) {
             for (int i = 0; i < gi->nst && !why[0]; i++)
-                if (abs(gi->stSpd[i] - c->lastPct) > 1) swprintf(why, 120, L"GPU: driver curve at %d%%, Alfred set %d%%", gi->stSpd[i], c->lastPct);
+                if (abs(gi->stSpd[i] - c->lastPct) > 1) swprintf(why, 120, L"GPU: driver curve at %d%%, Flux set %d%%", gi->stSpd[i], c->lastPct);
             if (!why[0] && g_gsave.zeroSup && gi->zeroOn) lstrcpyW(why, L"GPU: zero RPM is on again");
         }
         if (!why[0] && (g_procs & PR_FANCONTROL)) lstrcpyW(why, L"Fan Control is running");
@@ -905,10 +909,10 @@ static void control(FanView *v, const GpuFanInfo *gi, ULONGLONG now)
             else if (v->ctl[t] == FCTL_ERR) swprintf(why, 120, L"%ls: the last write failed", t == FT_GPU ? L"GPU" : t == FT_CPU ? L"CPU Fan" : L"Chassis Fan");
         v->chkSt = why[0] ? 2 : 1;
         if (why[0]) lstrcpyW(v->chk, why);
-        else if (v->manual[FT_CHASSIS] >= 0) swprintf(v->chk, 120, L"Controlled by Alfred \x00B7 Manual %d%%", v->manual[FT_CHASSIS]);
-        else if (v->manual[FT_CPU] >= 0) swprintf(v->chk, 120, L"Controlled by Alfred \x00B7 CPU Fan manual %d%%", v->manual[FT_CPU]);
-        else if (v->manual[FT_GPU] >= 0) swprintf(v->chk, 120, L"Controlled by Alfred \x00B7 GPU manual %d%%", v->manual[FT_GPU]);
-        else lstrcpyW(v->chk, L"Controlled by Alfred");
+        else if (v->manual[FT_CHASSIS] >= 0) swprintf(v->chk, 120, L"Controlled by Flux \x00B7 Manual %d%%", v->manual[FT_CHASSIS]);
+        else if (v->manual[FT_CPU] >= 0) swprintf(v->chk, 120, L"Controlled by Flux \x00B7 CPU Fan manual %d%%", v->manual[FT_CPU]);
+        else if (v->manual[FT_GPU] >= 0) swprintf(v->chk, 120, L"Controlled by Flux \x00B7 GPU manual %d%%", v->manual[FT_GPU]);
+        else lstrcpyW(v->chk, L"Controlled by Flux");
     }
     LeaveCriticalSection(&g_ctlCs);
 }
@@ -1169,6 +1173,15 @@ static DWORD WINAPI worker(LPVOID unused)
             if (v.gRpm < 0 && g_pm.sensors[PM_FAN_RPM].supported) v.gRpm = g_pm.sensors[PM_FAN_RPM].value;
             if (g_pm.sensors[PM_FAN_PCT].supported) v.gPct = g_pm.sensors[PM_FAN_PCT].value;
         }
+        /* 2.9.154: what the fault watch needs from the same reading */
+        v.gUse = v.gPow = v.gClk = v.gLanes = v.gThrT = -1;
+        if (g_pmOk) {
+#define PMV(i) (g_pm.sensors[i].supported ? g_pm.sensors[i].value : -1)
+            v.gUse = PMV(PM_USE); v.gClk = PMV(PM_GFXCLK); v.gLanes = PMV(PM_LANES);
+            v.gPow = PMV(PM_BOARDPWR) > 0 ? PMV(PM_BOARDPWR) : PMV(PM_POWER);
+            for (int k = PM_THR_GFX; k <= PM_THR_VR; k++) if (PMV(k) > v.gThrT) v.gThrT = PMV(k);
+#undef PMV
+        }
         if (!plausible(v.gEdge)) v.gEdge = NAN;
         if (!plausible(v.gHot)) v.gHot = NAN;
         if (!plausible(v.gMem)) v.gMem = NAN;
@@ -1197,6 +1210,7 @@ static DWORD WINAPI worker(LPVOID unused)
                 v.ssdHealth[i] = sp[i].hOk;
                 v.ssdTmt1Cnt[i] = sp[i].tmt1Cnt; v.ssdTmt2Cnt[i] = sp[i].tmt2Cnt; v.ssdTmt1S[i] = sp[i].tmt1S; v.ssdTmt2S[i] = sp[i].tmt2S;
                 v.ssdWarnMin[i] = sp[i].warnMin; v.ssdCritMin[i] = sp[i].critMin; v.ssdCritWarn[i] = sp[i].critWarn;
+                v.ssdSpare[i] = sp[i].spare; v.ssdSpareMin[i] = sp[i].spareMin; v.ssdUsed[i] = sp[i].used; v.ssdMedia[i] = sp[i].media;
             }
         }
 
@@ -1407,7 +1421,7 @@ void fanDiag(wchar_t *out, int cap)
     GpuFanInfo gi = g_gpu;
     LeaveCriticalSection(&g_cs);
 
-    cat(out, cap, L"Alfred Fans diagnostics");
+    cat(out, cap, L"Flux Fans diagnostics");
     cat(out, cap, L"Board: %ls", g_board);
     cat(out, cap, L"Super I/O: %ls (%ls)", g_chip[0] ? g_chip : L"\x2013", sioText(g_sio));
     cat(out, cap, L"Chip ID %02X revision %02X, config port %ls, HWM base %04X (raw %04X, alternate %04X), LDN 0x0B active %02X, config 0x28 %02X",
@@ -1482,7 +1496,7 @@ void fanDiag(wchar_t *out, int cap)
         }
     }
     {
-        static const wchar_t *sn[] = { L"off", L"waiting", L"Alfred", L"failsafe 100%", L"blocked (Fan Control)", L"not available", L"write failed" };
+        static const wchar_t *sn[] = { L"off", L"waiting", L"Flux", L"failsafe 100%", L"blocked (Fan Control)", L"not available", L"write failed" };
         EnterCriticalSection(&g_ctlCs);
         cat(out, cap, L"Control: master %d, start delay %d s, halted %d, left %d s", g_cfg.master, g_cfg.delay, (int)g_halt, v.waitS);
         for (int t = 0; t < FAN_NT; t++) {
