@@ -136,10 +136,11 @@ static int httpGet(const wchar_t *apiPath, char **out, DWORD max)
     return httpGetHost(L"raw.githubusercontent.com", raw, 0, out, max);
 }
 
-/* "2.9.7" -> 2009007; 0 if malformed */
+/* "2.9.7" -> 2009007; 0 if malformed (digits and dots only: it becomes part of a download path) */
 static long verNum(const wchar_t *v)
 {
     int a = 0, b = 0, c = 0;
+    for (const wchar_t *p = v; *p; p++) if (!((*p >= L'0' && *p <= L'9') || *p == L'.')) return 0;
     if (swscanf(v, L"%d.%d.%d", &a, &b, &c) < 2 || a < 0 || b < 0 || c < 0 || b > 999 || c > 999) return 0;
     return a * 1000000L + b * 1000L + c;
 }

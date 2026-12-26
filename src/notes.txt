@@ -601,3 +601,9 @@ v2.9.154
 - An alarm sound of its own (one soft sound for a warning, a repeated one for a fault), with a switch and a test button on Logs.
 - Full check (Logs, about a minute, on request only): fast reads from every NVMe drive, every CPU core alone with results compared bit for bit, a memory pattern with every core busy.
 - A PC without an AIO no longer shows "AIO hub not connected" at the bottom.
+
+v2.9.155 (two outside code reviews, checked against the code; only what held up)
+- GPU tuning: after MSI Afterburner closed, or the card did not answer for a moment, the page stayed on "Close MSI Afterburner" / "No Radeon" and a remembered crash was forgotten. The state from before now comes back, and an Apply or Reset asked for meanwhile is carried out. A crash is counted once.
+- Fan watchdog: when the board fans could not be given back to the BIOS at the first try, it tries again every 3 seconds.
+- Log file: a long line with many non-Latin characters was dropped; it is written now.
+- The second GPU curve (Normal / Quiet) gets the same checks as the others when it is read. Version names from the update list may hold digits and dots only. A running test keeps its result if Flux restarts itself. About 85 lines of dead code removed.

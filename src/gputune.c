@@ -198,6 +198,7 @@ static DWORD WINAPI gtWorker(LPVOID unused)
     memset(&av, 0, sizeof av);
     int armed = 0, state = crash ? GT_CRASH : GT_IDLE, external = 0, mismatch = 0, verify = 0, rejKey = -1, rejWant = 0, rejHave = 0;
     int startPending = !crash && prof.atStartup;
+    int held = state;                        /* 2.9.155: the state under GT_NA / GT_BLOCKED, back when that passes */
     ULONGLONG start = GetTickCount64(), wroteAt = 0, hist[MAX_REAPPLY] = { 0 };
     ULONGLONG waitUntil = start + (ULONGLONG)(g_delayed ? g_delayS : 0) * 1000;
     static GpuTune t;
@@ -223,7 +224,7 @@ static DWORD WINAPI gtWorker(LPVOID unused)
         int match = ok && av.mask && matches(&av, &t);
 
         if (InterlockedExchange(&g_reqResume, 0)) {
-            if (armed || (prof.atStartup && state != GT_CRASH)) { startPending = 1; armed = 0; }
+            if (armed || (prof.atStartup && state != GT_CRASH && held != GT_CRASH)) { startPending = 1; armed = 0; }
             waitUntil = now + (ULONGLONG)g_delayS * 1000;
         }
         int wantReset = InterlockedExchange(&g_reqReset, 0);
@@ -246,8 +247,16 @@ static DWORD WINAPI gtWorker(LPVOID unused)
                 if (!g_stopping) markerSet(0);
             }
         }
+        /* the card not answering for a moment, or Afterburner open: shown, then the state from before comes back (a crash
+         * is not forgotten, and "Close MSI Afterburner" goes away once it is closed). Apply / Reset wait for it. */
+        if (state != GT_NA && state != GT_BLOCKED) held = state;
+        else if (ok && !ab) state = held;
+        if (!ok || ab) {
+            if (wantReset) InterlockedExchange(&g_reqReset, 1);
+            if (wantApply) InterlockedExchange(&g_reqApply, 1);
+        }
         if (!ok) state = GT_NA;
-        else if (ab) { if (state != GT_CRASH) state = GT_BLOCKED; }
+        else if (ab) state = held == GT_CRASH ? GT_CRASH : GT_BLOCKED;
         else if (wantReset) {
             /* only what Panel sets (the profile's keys, and what it applied last): other settings stay as they are */
             GtValues all;

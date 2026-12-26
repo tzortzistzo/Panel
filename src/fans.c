@@ -1325,13 +1325,19 @@ static DWORD WINAPI watchdog(LPVOID unused)
 {
     (void)unused;
     int fired = 0;
+    ULONGLONG tried = 0;
     for (;;) {
         Sleep(1000);
         ULONGLONG beat = (ULONGLONG)g_beat, now = GetTickCount64();
         if (!beat || now - beat < 10000) { fired = 0; continue; }
-        if (fired || g_halt) continue;
+        if (g_halt) continue;
+        if (fired) {                             /* 2.9.155: a header that could not be given back (the port was locked): again every 3 s */
+            int left = 0;
+            for (int t = 0; t < FAN_NT; t++) if (t != FT_GPU && (g_c[t].taken || g_c[t].saved)) left = 1;
+            if (!left || now - tried < 3000) continue;
+        } else InterlockedIncrement(&g_wdTrips);
         fired = 1;
-        InterlockedIncrement(&g_wdTrips);
+        tried = now;
         int locked = TryEnterCriticalSection(&g_ctlCs);
         for (int t = 0; t < FAN_NT; t++) if (t != FT_GPU && (g_c[t].taken || g_c[t].saved)) releaseOne(t, 1000);
         if (locked) LeaveCriticalSection(&g_ctlCs);

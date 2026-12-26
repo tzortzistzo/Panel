@@ -784,6 +784,18 @@ static int gpuAltLoad(FanCurve *alt)
     ok = RegQueryValueExW(k, L"GpuCurveAlt", NULL, &type, (BYTE *)alt, &sz) == ERROR_SUCCESS && type == REG_BINARY && sz == sizeof *alt &&
          alt->cv.n >= 2 && alt->cv.n <= LK_MAXPTS;
     RegCloseKey(k);
+    if (ok) {                                            /* the same bounds as loadFanCfg (2.9.155) */
+        alt->name[23] = 0;
+        if (alt->src < 0 || alt->src >= FSRC_N) alt->src = FSRC_GEDGE;
+        if (alt->mix < FMIX_ONE || alt->mix > FMIX_AVG) alt->mix = FMIX_ONE;
+        alt->mask &= (1u << FSRC_N) - 1;
+        if (alt->mix != FMIX_ONE && !alt->mask) alt->mix = FMIX_ONE;
+        if (alt->hyst < 0 || alt->hyst > 10) alt->hyst = 3;
+        if (alt->resp < 0 || alt->resp > 30) alt->resp = 3;
+        if (alt->maxSpd < 20 || alt->maxSpd > 100) alt->maxSpd = 100;
+        if (alt->tMin < 0 || alt->tMax > 125 || alt->tMax - alt->tMin < 20) { alt->tMin = 20; alt->tMax = 120; }
+        normalizeCurve(&alt->cv, alt->tMin, alt->tMax, 0);
+    }
     return ok;
 }
 
@@ -1245,19 +1257,6 @@ static void gauge(float cx, float cy, float r, float pw, int pct, ARGB c)
     if (sweep < 0.5f) return;
     if (c == C_ACCENT())                                 /* by how hard it runs: green, amber from 70%, red from 90% */
         c = ARGBC(pct < 70 ? 0x10B981 : pct < 90 ? 0xF59E0B : 0xEF4444);
-    if (0) {                                             /* (the 2.9.67 neon arc, unused) */
-        GpLineGradient *b = neonBrush(cx - r, cy - r, 2 * r, 0x30, 0x30);
-        GdipCreatePen2((GpBrush *)b, pw * 2.6f * S, UnitPixel, &pen);
-        GdipSetPenStartCap(pen, LineCapRound); GdipSetPenEndCap(pen, LineCapRound);
-        GdipDrawArc(G, pen, (cx - r) * S, (cy - r) * S, 2 * r * S, 2 * r * S, -90, sweep);
-        GdipDeletePen(pen); GdipDeleteBrush((GpBrush *)b);
-        b = neonBrush(cx - r, cy - r, 2 * r, 0xFF, 0xFF);
-        GdipCreatePen2((GpBrush *)b, pw * S, UnitPixel, &pen);
-        GdipSetPenStartCap(pen, LineCapRound); GdipSetPenEndCap(pen, LineCapRound);
-        GdipDrawArc(G, pen, (cx - r) * S, (cy - r) * S, 2 * r * S, 2 * r * S, -90, sweep);
-        GdipDeletePen(pen); GdipDeleteBrush((GpBrush *)b);
-        return;
-    }
     GdipCreatePen1(c, pw * S, UnitPixel, &pen);
     GdipSetPenStartCap(pen, LineCapRound);
     GdipSetPenEndCap(pen, LineCapRound);
@@ -2089,7 +2088,7 @@ static void logFile(const wchar_t *line)
         LARGE_INTEGER e = { 0 };
         SetFilePointerEx(h, e, NULL, FILE_END);
     }
-    char u[512];
+    char u[1700];                                  /* 420 characters can take three bytes each in UTF-8 (was 512: a long line was lost) */
     int k = WideCharToMultiByte(CP_UTF8, 0, line, -1, u, sizeof u - 2, NULL, NULL);
     if (k > 0) { u[k - 1] = '\r'; u[k] = '\n'; DWORD w; WriteFile(h, u, (DWORD)k + 1, &w, NULL); }
     CloseHandle(h);
@@ -2113,7 +2112,7 @@ static void logAdd(int lvl, const wchar_t *fmt, ...)
     swprintf(line, 400, L"%04d-%02d-%02d %02d:%02d:%02d  %ls  %ls", g_log[i].t.wYear, g_log[i].t.wMonth, g_log[i].t.wDay,
              g_log[i].t.wHour, g_log[i].t.wMinute, g_log[i].t.wSecond, lvl == LG_ERR ? L"ERROR" : lvl == LG_WARN ? L"WARN " : L"info ", g_log[i].s);
     logFile(line);
-    if (g_log[i].d[0]) { wchar_t dl[420]; swprintf(dl, 420, L"                     \x21B3 %ls", g_log[i].d); logFile(dl); }
+    if (g_log[i].d[0]) { wchar_t dl[420]; StringCchPrintfW(dl, 420, L"                     \x21B3 %ls", g_log[i].d); logFile(dl); }
     if (g_logWnd) logRefresh();
     if (g_hwnd && g_tab == 7) redraw();
 }
@@ -2659,81 +2658,6 @@ static void fanCard(float x, float y, float w, const wchar_t *name, const wchar_
 {
     (void)en;
     fanRow(x, y, w, name, tag, tagC, pct, rpm, dim, tgt, slider, manual, titanLines);
-    return;
-    fillRR(x, y, w, FC_H, 12, T.group);
-    wchar_t ttb[48];
-    if (slider >= 0 && tgt >= 0 && tgt <= FAN_NT && g_rpmTgt[tgt] > 0) {   /* a typed RPM target says so */
-        if (g_rpmCmd[tgt] >= 100 && rpmNow(tgt) >= 0 && rpmNow(tgt) < g_rpmTgt[tgt] * 97 / 100) swprintf(ttb, 48, L"Max \x00B7 the fans top out below %d RPM", g_rpmTgt[tgt]);
-        else swprintf(ttb, 48, L"Manual \x00B7 target %d RPM", g_rpmTgt[tgt]);
-        tag = ttb; tagC = C_AMBER;
-    }
-    int hasToggle = 0;                                 /* no per-fan on/off: with Panel control on, Panel always runs both curves */
-    text(name, x + 14, y + 8, w - 28 - (hasToggle ? 40 : 0), 22, 13.5f, 1, dim ? T.faint : T.text, 0);
-    if (tag && tag[0]) text(tag, x + 14, y + 29, w - 28, 17, 11.5f, 0, tagC, 0);
-    if (hasToggle) ftoggle(H_FEN, tgt, x + w - 12, y + 19, en);
-    wchar_t pv[16], rv[40];
-    if (titanLines) {
-        int tr[2] = { -1, -1 }, tp[2] = { -1, -1 };
-        titanFans(tr, tp);
-        float row0 = y + 52, rh = 22;
-        for (int i = 0; i < 2; i++) {
-            wchar_t lab[8], val[24];
-            wsprintfW(lab, L"Fan %d", i + 1);
-            if (tr[i] >= 0) fmtRpm(tr[i], val); else lstrcpyW(val, L"\x2013");
-            text(lab, x + 14, row0 + i * rh, 50, rh, 12, 0, T.sub, 0);
-            text(val, x + 14, row0 + i * rh, w - 28, rh, 13, 1, dim ? T.faint : T.text, 2);
-        }
-    } else {
-        if (pct >= 0) wsprintfW(pv, L"%d%%", pct); else lstrcpyW(pv, L"\x2013");
-        gauge(x + 31, y + 66, 16, 3.5f, pct, dim ? T.faint : C_ACCENT());   /* how fast, at a glance (coloured by level) */
-        text(pv, x + 56, y + 51, w - 70, 30, 22, 2, dim ? T.faint : T.text, 0);
-        int typable = slider >= 0 && tgt >= 0 && tgt <= FAN_NT;
-        if (typable && g_rpmTgt[tgt] > 0) {                 /* the target, then what they run at */
-            wchar_t now[40];
-            lstrcpyW(now, L"");
-            if (tgt == FT_AIO) { int tr[2] = { -1, -1 }, tp[2]; if (titanFans(tr, tp) >= 1) wsprintfW(now, L"%d", tr[0]); }
-            else if (rpm >= 0) wsprintfW(now, L"%d", rpm);
-            wsprintfW(rv, L"%ls / %d RPM", now[0] ? now : L"\x2013", g_rpmTgt[tgt]);
-        } else if (tgt == FT_AIO) {
-            int tr[2] = { -1, -1 }, tp[2] = { -1, -1 };
-            if (titanFans(tr, tp) == 2) wsprintfW(rv, L"%d \x00B7 %d RPM", tr[0], tr[1]);
-            else if (tr[0] >= 0) fmtRpm(tr[0], rv);
-            else lstrcpyW(rv, L"\x2013 RPM");
-        } else if (rpm >= 0) fmtRpm(rpm, rv); else lstrcpyW(rv, L"\x2013 RPM");
-        float rw = textW(rv, 13.5f, 0) + 8;
-        int hot = typable && g_hot == H_FRPM && g_hotSeg == tgt;
-        if (!(typable && g_rpmEdit && g_rpmEditT == tgt))
-            text(rv, x + 14, y + 51, w - 28, 30, 13.5f, 0, hot ? T.text : typable && g_rpmTgt[tgt] > 0 ? C_AMBER : T.sub, 2);
-        if (typable) {                                      /* click the RPM figure to type a target */
-            float bx0 = x + w - 14 - (rw < 70 ? 70 : rw);
-            if (hot) fillRR(bx0 - 2, y + 78, x + w - 14 - bx0 + 2, 1.5f, 0.75f, T.sub);
-            zone(H_FRPM, bx0 - 4, y + 53, x + w - 14 - bx0 + 8, 26, 0, tgt);
-            g_rpmBox[tgt][0] = bx0 - 4; g_rpmBox[tgt][1] = y + 54; g_rpmBox[tgt][2] = x + w - 14; g_rpmBox[tgt][3] = y + 78;
-        }
-    }
-    float bx = x + 14, bw = w - 28, by = y + FC_H - 14;
-    if (titanLines) {                                   /* no bar: the two RPM lines use that space */
-    } else if (slider < 0) {
-        fillRR(bx, by, bw, 4, 2, T.track);
-        if (pct > 0) fillRR(bx, by, bw * (pct > 100 ? 100 : pct) / 100.0f, 4, 2, dim ? T.faint : C_ACCENT());
-    } else {
-        float sx0 = bx + 9, sx1 = bx + bw - 9 - (manual ? 56 : 0), cy = by;   /* manual: Auto at the slider's end */
-        float kx = sx0 + (sx1 - sx0) * (slider > 100 ? 100 : slider) / 100.0f;
-        fillRR(sx0, cy - 2.5f, sx1 - sx0, 5, 2.5f, T.track);
-        fillRR(sx0, cy - 2.5f, kx - sx0, 5, 2.5f, manual ? C_AMBER : C_ACCENT());
-        circle(kx, cy + 0.6f, 9.5f, 0x26000000);
-        circle(kx, cy, 9, KNOB_C());
-        if (!T.dark) ring(kx, cy, 9, 1, T.line);
-        int ft = tgt >= 0 ? tgt : FT_CHASSIS;
-        zone(H_FSLIDER, sx0 - 12, cy - 12, sx1 - sx0 + 24, 24, 0, ft);
-        g_fsx0[ft] = sx0; g_fsx1[ft] = sx1;
-        if (manual) {                                 /* back to the curve */
-            float aw = 46, ax = x + w - 14 - aw, ay = cy - 11;  /* at the end of the slider's line, clear of the name and the ring */
-            fillRR(ax, ay, aw, 22, 7, g_hot == H_FAUTO && g_hotSeg == ft ? T.hover : T.track);
-            text(L"Auto", ax, ay, aw, 22, 11, 1, T.text, 1);
-            zone(H_FAUTO, ax, ay, aw, 22, 0, ft);
-        }
-    }
 }
 
 /* the Titan 280 RX's two fans, from the same readings the Titan tab already shows (g_st; link.c is not touched) */
@@ -5046,6 +4970,7 @@ static DWORD WINAPI healFans(LPVOID p) { (void)p; fanRestoreBoard(); return 0; }
 static void selfRestart(const wchar_t *why, const wchar_t *flag)
 {
     logAdd(LG_ERR, L"%ls: restarting Flux", why);
+    recStop(L"Flux restarted itself");                    /* a running test keeps its result (2.9.155) */
     HANDLE ft = CreateThread(NULL, 0, healFans, NULL, 0, NULL);   /* the stuck thread may hold the port lock: wait 2 s at most */
     if (ft) { WaitForSingleObject(ft, 2000); CloseHandle(ft); }
     wchar_t self[MAX_PATH], cl[MAX_PATH + 64];
@@ -5266,7 +5191,7 @@ static void linkScanDone(LinkScan *s)
     }
     StringCchCopyW(last, ARRAYSIZE(last), now);
     if (lstrcmpW(seen, now)) regSetStr(L"NvmeSeen", now);
-    for (int i = 0; i < s->n && i < 32; i++) {
+    for (int i = 0; i < s->n && i < (int)ARRAYSIZE(s->l); i++) {
         PciLink *l = &s->l[i];
         int k = 0;
         while (k < 7 && told[k].inst[0] && lstrcmpiW(told[k].inst, l->inst)) k++;
@@ -5687,7 +5612,7 @@ static void statusTick(void)
                                              L"not taken by the card (a value past what the driver allows): not applied again" };
         int s = gv->state;
         if (s == GT_CRASH) {                             /* 2.9.129: counted for the tuning that was in force */
-            if (GetTickCount64() > 90000) { tlCrash(); regSet(L"TlCounted", 1); }   /* seen live */
+            if (GetTickCount64() > 90000) { if (!regGet(L"TlCounted", 0)) { tlCrash(); regSet(L"TlCounted", 1); } }   /* seen live, once */
             else if (regGet(L"TlCounted", 0)) regSet(L"TlCounted", 0);              /* at start: counted when it happened */
             else tlCrash();                                                         /* at start, not seen then (the PC froze) */
         } else if (s == GT_APPLIED) regSet(L"TlCounted", 0);
