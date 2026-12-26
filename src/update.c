@@ -1,17 +1,20 @@
-/* Panel - updates from github.com/tzortzistzo/panel.
+/* Flux - updates from github.com/tzortzistzo/flux-updates (only the releases), or, while that one doesn't exist, /panel.
  *
- * The repository holds two files on its main branch: Panel.exe and version.txt. version.txt has three lines:
- *   the version (2.9.7), the SHA-256 of Panel.exe (64 hex digits), its size in bytes.
+ * version.txt has four lines: the version (2.9.7), the SHA-256 of the exe (64 hex digits), its size in bytes, and since
+ * 2.9.156 the signature (128 hex digits). The signature is ECDSA P-256 over "Flux <version> <sha256> <size>", made with a
+ * key that is not on GitHub; Flux holds the public half. So whoever gets into the GitHub account can put any file there,
+ * and Flux still refuses it.
  * Both come from api.github.com over HTTPS (WinHTTP checks the certificate).
  *
  * Nothing is installed without a click. The check runs one minute after start and then every 6 hours, on its own
  * thread, and only reads version.txt (a few bytes). After a click: the exe is downloaded to memory, its size, "MZ"
- * header and SHA-256 must match version.txt, then it is written next to the installed copy and swapped in:
+ * header, SHA-256 and the signature must be right, then it is written next to the installed copy and swapped in:
  *   Panel.exe -> Panel.old (a running exe can be renamed, not overwritten), Panel.new -> Panel.exe.
  * If the second step fails the old one is put back. Panel.old is deleted at the next start. */
 #include "update.h"
 #include <winhttp.h>
 #include <wincrypt.h>
+#include <bcrypt.h>
 #include <strsafe.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -19,10 +22,17 @@
 
 /* GitHub's API (not raw.githubusercontent.com: that one serves a new file only minutes after a push, so a check right
  * after a release still saw the old version). "Accept: application/vnd.github.raw" returns the file itself. */
-#define UPD_HOST  L"api.github.com"
-#define UPD_VER   L"/repos/tzortzistzo/panel/contents/version.txt?ref=main"
-#define UPD_EXE   L"/repos/tzortzistzo/panel/contents/Panel.exe?ref=main"
-#define UPD_LIST  L"/repos/tzortzistzo/panel/contents/versions.txt?ref=main"
+#define UPD_VER   L"version.txt"
+#define UPD_LIST  L"versions.txt"
+static const wchar_t *const UPD_REPO[] = { L"flux-updates", L"panel" };      /* tried in this order */
+
+/* the public half of the signing key (x, y) */
+static const BYTE UPD_KEY[64] = {
+    0x49, 0x6d, 0x38, 0x1c, 0x7f, 0xf8, 0x72, 0x15, 0x86, 0xe3, 0xdb, 0x52, 0xe8, 0x99, 0xb5, 0x86,
+    0xea, 0x04, 0x29, 0xd1, 0xb5, 0x97, 0x08, 0x00, 0x99, 0xfa, 0x5b, 0x5b, 0x98, 0xcc, 0xad, 0x7d,
+    0xe2, 0x23, 0x35, 0x96, 0x20, 0xc3, 0xd1, 0x33, 0x28, 0x9a, 0x5c, 0x58, 0xa5, 0x90, 0xab, 0x29,
+    0x26, 0xbf, 0x71, 0xa1, 0xea, 0x7c, 0x55, 0x8d, 0x6e, 0xa3, 0x00, 0xac, 0xe3, 0x9d, 0x3b, 0xce
+};
 #define UPD_MAX   (16u << 20)                     /* the exe is about 0.5 MB; anything over 16 MB is refused */
 
 static CRITICAL_SECTION g_cs;
@@ -30,10 +40,10 @@ static HWND g_hwnd;
 static UINT g_msg;
 static int g_state = UPD_NONE;
 static wchar_t g_ver[24], g_why[96];
-static char g_sha[65];
+static char g_sha[65], g_sig[129];
 static DWORD g_size;
 static HANDLE g_wake;                             /* set: check now */
-static wchar_t g_exePath[160] = UPD_EXE;          /* what the installer downloads: Panel.exe, or releases/Panel-x.exe */
+static wchar_t g_exePath[160];                    /* what the installer downloads: releases/Panel-x.exe */
 static UpdItem g_list[UPD_LISTMAX];               /* versions.txt: the last releases, newest first */
 static volatile LONG g_listN = -1, g_listBusy;    /* -1: not loaded / failed */
 static ULONGLONG g_noteAt;                        /* when "Up to date" / "Couldn't check" was set: shown for 2 s */
@@ -123,17 +133,20 @@ static int httpGetHost(const wchar_t *host, const wchar_t *path0, int api, char 
 /* the API first; it allows 60 unauthenticated requests an hour per address, so a busy hour of updates runs out
  * (it then answers 403, which looked like "no connection"). raw.githubusercontent.com is the fallback: it can lag a
  * few minutes after a release, which the size / SHA-256 check covers. */
-static int httpGet(const wchar_t *apiPath, char **out, DWORD max)
+static int httpGet(const wchar_t *file, char **out, DWORD max)
 {
-    int n = httpGetHost(L"api.github.com", apiPath, 1, out, max);
-    if (n >= 0) return n;
-    const wchar_t *file = wcsstr(apiPath, L"/contents/");
-    if (!file) return -1;
-    wchar_t raw[160];
-    StringCchPrintfW(raw, ARRAYSIZE(raw), L"/tzortzistzo/panel/main/%ls", file + 10);
-    wchar_t *q = wcschr(raw, L'?');
-    if (q) *q = 0;
-    return httpGetHost(L"raw.githubusercontent.com", raw, 0, out, max);
+    for (int r = 0; r < (int)ARRAYSIZE(UPD_REPO); r++) {
+        wchar_t p[200];
+        StringCchPrintfW(p, ARRAYSIZE(p), L"/repos/tzortzistzo/%ls/contents/%ls?ref=main", UPD_REPO[r], file);
+        int n = httpGetHost(L"api.github.com", p, 1, out, max);
+        if (n < 0) {
+            StringCchPrintfW(p, ARRAYSIZE(p), L"/tzortzistzo/%ls/main/%ls", UPD_REPO[r], file);
+            n = httpGetHost(L"raw.githubusercontent.com", p, 0, out, max);
+        }
+        if (n > 0) return n;
+        if (!n) { free(*out); *out = NULL; }     /* an empty file: as if it weren't there */
+    }
+    return -1;
 }
 
 /* "2.9.7" -> 2009007; 0 if malformed (digits and dots only: it becomes part of a download path) */
@@ -145,11 +158,40 @@ static long verNum(const wchar_t *v)
     return a * 1000000L + b * 1000L + c;
 }
 
-static int parseVersion(const char *txt, wchar_t *ver, char *sha, DWORD *size)
+/* is this version, hash and size signed with the key? */
+static int sha256Raw(const BYTE *p, DWORD n, BYTE d[32]);
+static int sigOk(const wchar_t *ver, const char *sha, DWORD size, const char *sig)
 {
-    char v[24] = "", h[80] = "";
+    char m[160];
+    BYTE d[32], s[64], kb[sizeof(BCRYPT_ECCKEY_BLOB) + 64];
+    if (lstrlenA(sig) != 128) return 0;
+    for (int i = 0; i < 64; i++) {
+        unsigned b;
+        char t[3] = { sig[i * 2], sig[i * 2 + 1], 0 };
+        if (!strchr("0123456789abcdef", t[0]) || !strchr("0123456789abcdef", t[1]) || sscanf(t, "%x", &b) != 1) return 0;
+        s[i] = (BYTE)b;
+    }
+    int n = snprintf(m, sizeof m, "Flux %ls %s %lu", ver, sha, (unsigned long)size);
+    if (n <= 0 || n >= (int)sizeof m || !sha256Raw((const BYTE *)m, (DWORD)n, d)) return 0;
+    BCRYPT_ECCKEY_BLOB hd = { BCRYPT_ECDSA_PUBLIC_P256_MAGIC, 32 };
+    memcpy(kb, &hd, sizeof hd);
+    memcpy(kb + sizeof hd, UPD_KEY, 64);
+    BCRYPT_ALG_HANDLE a = NULL;
+    BCRYPT_KEY_HANDLE k = NULL;
+    int ok = BCryptOpenAlgorithmProvider(&a, BCRYPT_ECDSA_P256_ALGORITHM, NULL, 0) == 0 &&
+             BCryptImportKeyPair(a, NULL, BCRYPT_ECCPUBLIC_BLOB, &k, kb, sizeof kb, 0) == 0 &&
+             BCryptVerifySignature(k, NULL, d, 32, s, 64, 0) == 0;
+    if (k) BCryptDestroyKey(k);
+    if (a) BCryptCloseAlgorithmProvider(a, 0);
+    return ok;
+}
+
+/* version.txt (over lines) and a line of versions.txt (over spaces) hold the same four fields; sig "" when it isn't there */
+static int parseVersion(const char *txt, wchar_t *ver, char *sha, DWORD *size, char *sig)
+{
+    char v[24] = "", h[80] = "", g[140] = "";
     unsigned long sz = 0;
-    if (sscanf(txt, "%23s %79s %lu", v, h, &sz) != 3 || lstrlenA(h) != 64 || !sz || sz > UPD_MAX) return 0;
+    if (sscanf(txt, "%23s %79s %lu %139s", v, h, &sz, g) < 3 || lstrlenA(h) != 64 || !sz || sz > UPD_MAX) return 0;
     for (int i = 0; i < 64; i++) {
         char ch = h[i];
         if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F'))) return 0;
@@ -158,21 +200,26 @@ static int parseVersion(const char *txt, wchar_t *ver, char *sha, DWORD *size)
     sha[64] = 0;
     MultiByteToWideChar(CP_ACP, 0, v, -1, ver, 24);
     *size = sz;
+    lstrcpynA(sig, lstrlenA(g) == 128 ? g : "", 129);
     return verNum(ver) != 0;
 }
 
-static int sha256Hex(const BYTE *p, DWORD n, char *hex)
+static int sha256Raw(const BYTE *p, DWORD n, BYTE d[32])
 {
     HCRYPTPROV prov = 0;
     HCRYPTHASH h = 0;
-    BYTE d[32];
-    DWORD dl = sizeof d;
+    DWORD dl = 32;
     int ok = CryptAcquireContextW(&prov, NULL, NULL, PROV_RSA_AES, CRYPT_VERIFYCONTEXT) &&
              CryptCreateHash(prov, CALG_SHA_256, 0, 0, &h) && CryptHashData(h, p, n, 0) &&
              CryptGetHashParam(h, HP_HASHVAL, d, &dl, 0) && dl == 32;
     if (h) CryptDestroyHash(h);
     if (prov) CryptReleaseContext(prov, 0);
-    if (!ok) return 0;
+    return ok;
+}
+static int sha256Hex(const BYTE *p, DWORD n, char *hex)
+{
+    BYTE d[32];
+    if (!sha256Raw(p, n, d)) return 0;
     for (int i = 0; i < 32; i++) sprintf(hex + i * 2, "%02x", d[i]);
     hex[64] = 0;
     return 1;
@@ -189,9 +236,10 @@ static void check(void)
     int n = httpGet(UPD_VER, &txt, 4096);
     if (manual && GetTickCount64() - t0 < 800) Sleep((DWORD)(800 - (GetTickCount64() - t0)));   /* "Checking..." is seen */
     wchar_t ver[24];
-    char sha[65];
+    char sha[65], sig[129];
     DWORD size = 0;
-    if (n > 0 && parseVersion(txt, ver, sha, &size)) {
+    int good = n > 0 && parseVersion(txt, ver, sha, &size, sig), fake = good && !sigOk(ver, sha, size, sig);
+    if (good && !fake) {
         EnterCriticalSection(&g_cs);
         int st = g_state, busy = st == UPD_BUSY || st == UPD_READY;
         int newer = verNum(ver) > verNum(PANEL_VERSION);
@@ -199,16 +247,17 @@ static void check(void)
             /* 2.9.125: the copy kept for this version (releases/Panel-x.exe), not Panel.exe: that one changes with every
              * release, and when the API is out of requests the fallback server can still hand out the previous one for
              * a few minutes (the SHA-256 check then failed: "Update failed"). A versioned file never changes. */
-            StringCchPrintfW(g_exePath, ARRAYSIZE(g_exePath), L"/repos/tzortzistzo/panel/contents/releases/Panel-%ls.exe?ref=main", ver);
+            StringCchPrintfW(g_exePath, ARRAYSIZE(g_exePath), L"releases/Panel-%ls.exe", ver);
             lstrcpyW(g_ver, ver);
             lstrcpyA(g_sha, sha);
+            lstrcpyA(g_sig, sig);
             g_size = size;
         }
         LeaveCriticalSection(&g_cs);
         if (busy) ;
         else if (newer) { if (st != UPD_AVAILABLE) setState(UPD_AVAILABLE, NULL); }
         else if (manual || st == UPD_CHECKING) setState(UPD_LATEST, NULL);
-    } else if (manual || g_state == UPD_CHECKING) setState(UPD_CHECKFAIL, n < 0 ? L"no connection" : L"bad version file");
+    } else if (manual || g_state == UPD_CHECKING) setState(UPD_CHECKFAIL, n < 0 ? L"no connection" : fake ? L"not signed by Flux's key" : L"bad version file");
     free(txt);                                   /* an automatic check that fails says nothing: the next one tries again */
 }
 
@@ -275,15 +324,19 @@ static int writeAll(const wchar_t *path, const char *p, DWORD n)
 static DWORD WINAPI installer(LPVOID unused)
 {
     (void)unused;
-    char sha[65], got[65];
+    char sha[65], got[65], sig[129];
+    wchar_t ver[24];
     DWORD size;
     EnterCriticalSection(&g_cs);
     lstrcpyA(sha, g_sha);
+    lstrcpyA(sig, g_sig);
+    lstrcpyW(ver, g_ver);
     size = g_size;
     wchar_t src[160];
     lstrcpyW(src, g_exePath);
     LeaveCriticalSection(&g_cs);
 
+    if (!sigOk(ver, sha, size, sig)) { setState(UPD_FAILED, L"not signed by Flux's key: not installed"); return 0; }
     char *exe = NULL;
     int n = httpGet(src, &exe, UPD_MAX);
     if (n < 0) { setState(UPD_FAILED, L"download failed"); return 0; }
@@ -350,18 +403,10 @@ static DWORD WINAPI lister(LPVOID unused)
     if (n > 0) {
         char *p = txt;
         while (*p && cnt < UPD_LISTMAX) {
-            char v[24] = "", h[80] = "";
-            unsigned long sz = 0;
             char *eol = strchr(p, '\n');
             if (eol) *eol = 0;
-            if (sscanf(p, "%23s %79s %lu", v, h, &sz) == 3 && strlen(h) == 64 && sz > 1024 && sz < UPD_MAX) {
-                UpdItem *it = &g_list[cnt];
-                MultiByteToWideChar(CP_ACP, 0, v, -1, it->ver, 24);
-                for (int i = 0; i < 64; i++) it->sha[i] = (char)(h[i] >= 'A' && h[i] <= 'F' ? h[i] + 32 : h[i]);
-                it->sha[64] = 0;
-                it->size = (DWORD)sz;
-                if (verNum(it->ver)) cnt++;
-            }
+            UpdItem *it = &g_list[cnt];
+            if (parseVersion(p, it->ver, it->sha, &it->size, it->sig) && sigOk(it->ver, it->sha, it->size, it->sig)) cnt++;
             if (!eol) break;
             p = eol + 1;
         }
@@ -399,8 +444,9 @@ void updInstallItem(const UpdItem *it)
         g_state = UPD_BUSY;
         lstrcpyW(g_ver, it->ver);
         lstrcpyA(g_sha, it->sha);
+        lstrcpyA(g_sig, it->sig);
         g_size = it->size;
-        StringCchPrintfW(g_exePath, ARRAYSIZE(g_exePath), L"/repos/tzortzistzo/panel/contents/releases/Panel-%ls.exe?ref=main", it->ver);
+        StringCchPrintfW(g_exePath, ARRAYSIZE(g_exePath), L"releases/Panel-%ls.exe", it->ver);
     }
     LeaveCriticalSection(&g_cs);
     if (!can) return;

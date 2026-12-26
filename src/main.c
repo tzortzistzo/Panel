@@ -19,6 +19,7 @@
 #include <objidl.h>
 #include <gdiplus.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <tlhelp32.h>
 #include <psapi.h>
 #include <math.h>
@@ -35,6 +36,7 @@
 #include "update.h"
 #include "pciwatch.h"
 #include "faults.h"
+#include "report.h"
 
 /* ------------------------------------------------------------------ themes */
 #define ARGBC(rgb) ((ARGB)(0xFF000000u | (rgb)))
@@ -128,7 +130,7 @@ static int g_winW = WIN_W_BASE, g_colW = COLW_BASE;
 enum { H_NONE, H_TAB, H_EXITINFO, H_PUMPMODE, H_THEME, H_TARGET, H_FX, H_FX2, H_FX3, H_FX4, H_GROUP, H_SLOT, H_SWATCH, H_PALETTE, H_BRIGHT, H_SPEED, H_SYNC, H_PROFILE, H_COPY,
        H_SENSOR, H_VIEW, H_CURVE, H_POINT, H_GRAPH, H_ADDPT, H_DELPT, H_AUTOSTART, H_QUITICUE, H_CPUINFO, H_TCSAVE, H_TCCHECK, H_TCINFO, H_FCOPY,
        H_FMASTER, H_FEN, H_FCURVE, H_FSENSOR, H_FSTEP, H_FSLIDER, H_FAUTO, H_FRPM, H_FGQUIET, H_SENSORDD, H_PUMPDD, H_FADV, H_RGBON, H_GOCURVES, H_RADROW, H_VERINST, H_THEMESEG, H_SIZESEG,
-       H_GTSTEP, H_GTSLIDER, H_GTAPPLY, H_GTRESET, H_GTCUR, H_GTSTART, H_GTCOPY, H_GTSLOT, H_GTSAVE, H_GTCLEAR, H_OSDON, H_OSDITEM, H_GTAUTO, H_RTSSSTART, H_GTLOCK, H_STATUS, H_LOGS, H_CVEDIT, H_CVREVERT, H_CVDONE, H_UPDATE, H_UPDCHECK, H_UPDLOCK, H_UPDVERS, H_LEDCAL, H_LEDCORR, H_REC, H_TESTCOPY, H_SIMBOX, H_SIMAPPLY, H_SIMRESET, H_LOGFULL, H_LOGFILT, H_FCHECK, H_FSOUND, H_FTEST, H_FACCEPT };
+       H_GTSTEP, H_GTSLIDER, H_GTAPPLY, H_GTRESET, H_GTCUR, H_GTSTART, H_GTCOPY, H_GTSLOT, H_GTSAVE, H_GTCLEAR, H_OSDON, H_OSDITEM, H_GTAUTO, H_RTSSSTART, H_GTLOCK, H_STATUS, H_LOGS, H_CVEDIT, H_CVREVERT, H_CVDONE, H_UPDATE, H_UPDCHECK, H_UPDLOCK, H_UPDVERS, H_LEDCAL, H_LEDCORR, H_REC, H_TESTCOPY, H_SIMBOX, H_SIMAPPLY, H_SIMRESET, H_LOGFULL, H_LOGFILT, H_FCHECK, H_FSOUND, H_FTEST, H_FACCEPT, H_HDR, H_AIOGONE, H_REPORT };
 
 #define WM_X_STATUS (WM_APP + 1)
 #define WM_X_EDIT   (WM_APP + 2)
@@ -837,8 +839,9 @@ static void gpuQuietSet(int on)
 }
 
 static Profile *curProf(void);
-static int cpuSyncActive(void) { return g_fcfg.cpuSync && curProf()->sensor == SENS_LIQUID; }
-static void pushAioCurve(void) { fanSetAioCurve(&curProf()->fan, curProf()->sensor == SENS_LIQUID); }
+static int g_noAio;                                /* 2.9.156: no iCUE LINK cooler in this run: CPU_FAN follows the CPU's temperature */
+static int cpuSyncActive(void) { return !g_noAio && g_fcfg.cpuSync && curProf()->sensor == SENS_LIQUID; }
+static void pushAioCurve(void) { fanSetAioCurve(&curProf()->fan, !g_noAio && curProf()->sensor == SENS_LIQUID); }
 
 static void changed(void)
 {
@@ -1654,6 +1657,7 @@ static void paintDevices(void)
         else if (g_st.state == LK_OK) { a = L"Nothing connected to the hub"; }
         rowLabel(x, y, DROW, a, b, 240);
         if (g_st.state == LK_ICUE) button(H_QUITICUE, R - 96, y + 8, 96, 30, L"Quit iCUE");
+        if (g_st.state == LK_NOTFOUND && g_noAio) button(H_AIOGONE, R - 130, y + 8, 130, 30, L"I don't have it");
         return;
     }
     for (int i = 0; i < g_st.ndev; i++) {
@@ -2388,7 +2392,14 @@ static int fansSensorRows(const FanView *v)
     return n;
 }
 
-static int fansWarnLines(const FanView *v) { return (v->fanControlRunning ? 1 : 0) + (v->warn[0] ? 1 : 0); }
+static int rolesHint(const FanView *v)              /* the board can be driven, and no header has a role yet */
+{
+    if (!v->ok || !v->canRole) return 0;
+    int any = 0;
+    for (int i = 0; i < v->nch && i < FAN_MAXCH; i++) { if (v->role[i]) return 0; if (v->ch[i].shown) any = 1; }
+    return any;
+}
+static int fansWarnLines(const FanView *v) { return rolesHint(v) + (v->fanControlRunning ? 1 : 0) + (v->warn[0] ? 1 : 0); }
 static float fansSensTop(const FanView *v)
 {
     return G_Y + fansCards(v) * FROW_H + 8 + fansWarnLines(v) * 18 + 22;
@@ -2506,11 +2517,76 @@ static int titanFans(int rpm[2], int pct[2])
         if (devIsFan(&g_st.dev[i])) { rpm[n] = g_st.dev[i].rpm; pct[n] = g_st.dev[i].pct; n++; }
     return n;
 }
+/* the first header that follows a curve: its RPM stands for the curve's fans */
+static int boardCh(int t)
+{
+    const FanView *v = fanView();
+    int want = t == FT_CPU ? HR_CPU : HR_CASE;
+    for (int i = 0; i < v->nch && i < FAN_MAXCH; i++) if (v->role[i] == want && v->ch[i].shown) return i;
+    return t == FT_CPU ? 1 : 0;
+}
+/* an AIO that isn't there (an air cooler now, or a different one): after half a minute without a hub the CPU fans follow the
+ * CPU's temperature; the hub coming back turns it round (2.9.156) */
+static void cpuCurveKeep(int back)                  /* the curve that follows the liquid: kept while there is no AIO, put back with it */
+{
+    HKEY k;
+    FanCurve c;
+    DWORD sz = sizeof c, ty = 0;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, NULL, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, NULL, &k, NULL) != ERROR_SUCCESS) return;
+    if (!back) RegSetValueExW(k, L"CpuCurveAio", 0, REG_BINARY, (const BYTE *)&g_fcfg.c[FT_CPU], sizeof c);
+    else if (RegQueryValueExW(k, L"CpuCurveAio", NULL, &ty, (BYTE *)&c, &sz) == ERROR_SUCCESS) {
+        if (ty == REG_BINARY && sz == sizeof c && c.src == FSRC_COOL) {
+            c.name[ARRAYSIZE(c.name) - 1] = 0;
+            g_fcfg.c[FT_CPU] = c;
+            fanSetCfg(&g_fcfg);
+            saveFanCfg();
+        }
+        RegDeleteValueW(k, L"CpuCurveAio");
+    }
+    RegCloseKey(k);
+}
+static void aioPresence(void)
+{
+    static int had; static ULONGLONG goneAt;
+    ULONGLONG now = GetTickCount64();
+    static int back;
+    if (g_st.state == LK_OK || g_st.state == LK_ICUE) { had = 1; goneAt = 0; if (!back) { back = 1; cpuCurveKeep(1); } }
+    else if (g_st.state == LK_NOTFOUND && !goneAt) goneAt = now;
+    int no = goneAt && now - goneAt > (had ? 120000u : 30000u);
+    if (no == g_noAio) return;
+    g_noAio = no;
+    if (no && g_fcfg.c[FT_CPU].src == FSRC_COOL && g_fcfg.c[FT_CPU].mix == FMIX_ONE) {
+        wchar_t nm[24];
+        cpuCurveKeep(0);
+        back = 0;
+        lstrcpynW(nm, g_fcfg.c[FT_CPU].name, 24);
+        fanDefaultAir(&g_fcfg.c[FT_CPU]);
+        if (nm[0]) lstrcpynW(g_fcfg.c[FT_CPU].name, nm, 24);
+        fanSetCfg(&g_fcfg);
+        saveFanCfg();
+    }
+    pushAioCurve();
+    logWhy(LG_INFO, no ? L"Why: without the AIO's hub there is no liquid temperature to follow. An air cooler's fans, or another maker's cooler, belong on the CPU's own temperature."
+                       : L"Why: the hub answers again, so the radiator fans follow the liquid as before.",
+           no ? L"No iCUE LINK cooler: the CPU fans follow the CPU temperature" : L"The iCUE LINK cooler is here: the CPU fans follow the liquid");
+    redraw();
+}
 /* fans on the board's CPU_FAN instead of the AIO hub: the hub reports no fans of its own and CPU_FAN turns.
  * Decided only when both are readable; otherwise the last verdict (registry) stands. */
 static void cpuFansCheck(void)
 {
     const FanView *v = fanView();
+    if (v->ok && v->canRole) {                           /* 2.9.156: a header given to the CPU curve by hand, or no AIO at all and CPU_FAN turns */
+        int by = 0, mine = !lstrcmpiW(v->board, L"ROG STRIX B850-I GAMING WIFI");   /* there CPU_FAN may hold only the AIO's tach lead: judged below */
+        for (int i = 0; i < v->nch && i < FAN_MAXCH; i++) if (v->role[i] == HR_CPU && (i != 1 || !mine)) by = 1;
+        if (g_noAio && v->role[1] == HR_CPU && v->ch[1].rpm >= 150) by = 1;
+        if (by) {
+            if (!g_cpuFansUi) { g_cpuFansUi = 1; regSet(L"CpuFansOnBoard", 1); redraw(); }
+            fanSetCpuFans(1);
+            return;
+        }
+    }
+    if (g_noAio) return;
     if (g_st.state != LK_OK || !v->ok || v->sio != SIO_OK || v->nch < 2) return;
     int tr[2] = { -1, -1 }, tp[2], hubFans = titanFans(tr, tp), on, r = v->ch[1].rpm;
     static int pend = -1, seen;                          /* the same verdict 3 seconds running before it changes */
@@ -2532,6 +2608,7 @@ static void cpuFansCheck(void)
 
 /* 2.9.91: the fans as full-width rows in one card (was a 2 + 1 grid): a coloured ring with the % inside, the name and
  * "following -> what" on the top line, the manual slider under it with the RPM at its right end */
+static int g_rowHdr = -1, g_rowKey;                /* set before a row: its board header (a menu on what it follows), and its own ring animation */
 static void fanRow(float x, float y, float w, const wchar_t *name, const wchar_t *tag, ARGB tagC, int pct, int rpm, int dim, int tgt,
                    int slider, int manual, int titanLines)
 {
@@ -2546,9 +2623,9 @@ static void fanRow(float x, float y, float w, const wchar_t *name, const wchar_t
     {
         /* 2.9.124: from where it was to the new value over 0.45 s (ease-out), timed from when the value changed:
          * before, the time since the last repaint (~1 s) made the first frame do nearly all of it */
-        static float from[8], to[8] = { -1, -1, -1, -1, -1, -1, -1, -1 }, shown[8];
-        static ULONGLONG at[8];
-        int k = tgt + 1 >= 0 && tgt + 1 < 8 ? tgt + 1 : 7;
+        static float from[16], to[16] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 }, shown[16];
+        static ULONGLONG at[16];
+        int k = tgt >= 0 && tgt < 7 ? tgt : 7 + g_rowKey % 8;
         float want = pct >= 0 ? (float)pct : 0;
         ULONGLONG now = GetTickCount64();
         if (to[k] < 0) { from[k] = to[k] = shown[k] = want; at[k] = now; }
@@ -2623,7 +2700,7 @@ static void fanRow(float x, float y, float w, const wchar_t *name, const wchar_t
     float nw = textW(name, 14, 1);
     if (nw > right - nx) nw = right - nx;
     text(name, nx, ty, nw + 2, 24, 14, 1, dim ? T.faint : T.text, 0);
-    float tx = nx + nw + 16;
+    float tx = nx + nw + 16, tagEnd = tx;
     if (tag && tag[0] && tx + 40 < right) {
         if (!wcsncmp(tag, L"Following ", 10)) {
             float fw2 = textW(L"following", 12, 0);
@@ -2633,7 +2710,13 @@ static void fanRow(float x, float y, float w, const wchar_t *name, const wchar_t
             line(ax + 8, ay - 3.5f, ax + 12, ay, 1.4f, T.sub);
             line(ax + 8, ay + 3.5f, ax + 12, ay, 1.4f, T.sub);
             text(tag + 10, ax + 20, ty + 1, right - ax - 20, 24, 12, 1, tagC, 0);
-        } else text(tag, tx, ty + 1, right - tx, 24, 12, 0, tagC, 0);
+            tagEnd = ax + 20 + textW(tag + 10, 12, 1);
+        } else { text(tag, tx, ty + 1, right - tx, 24, 12, 0, tagC, 0); tagEnd = tx + textW(tag, 12, 0); }
+        if (g_rowHdr >= 0) {                             /* what this header follows: a menu */
+            if (tagEnd > right - 16) tagEnd = right - 16;
+            chevron(tagEnd + 10, ty + 13, g_hot == H_HDR && g_hotSeg == g_rowHdr ? T.text : T.faint);
+            zone(H_HDR, tx - 4, ty, tagEnd + 20 - tx, 24, 0, g_rowHdr);
+        }
     }
     /* the slider (or a bar when Panel doesn't control it) */
     float sx0 = nx + 9, sx1 = R - rw - 18;
@@ -2701,9 +2784,11 @@ static const wchar_t *ctlTag(const FanView *v, int t, ARGB *c, wchar_t *buf)
         if (v->manual[t] >= 0) { *c = C_AMBER; swprintf(buf, 48, L"Manual %d%%", v->manual[t]); return buf; }
         else {
             wchar_t sn[48], tv[16];
-            fanSourceText(v, &g_fcfg.c[t], sn);
-            /* the live reading, as in the header (2.9.104): the curve itself works on the held value (hysteresis), shown under the graph */
+            FanCurve onLiq;
             const FanCurve *fc = &g_fcfg.c[t];
+            if (t == FT_CPU && cpuSyncActive()) { onLiq = *fc; onLiq.src = FSRC_COOL; onLiq.mix = FMIX_ONE; onLiq.mask = 1u << FSRC_COOL; fc = &onLiq; }
+            fanSourceText(v, fc, sn);
+            /* the live reading, as in the header (2.9.104): the curve itself works on the held value (hysteresis), shown under the graph */
             float live = fc->mix == FMIX_ONE && fc->src >= 0 && fc->src < FSRC_N && !isnan(v->src[fc->src]) ? v->src[fc->src] : v->inT[t];
             fmtTemp(live, tv);
             *c = C_ACCENT();
@@ -2802,25 +2887,28 @@ static void paintFans(void)
             float cx = x, cy = G_Y + k * FROW_H;
             if (k) sep(x, cy);
             int pct = c->pwm >= 0 ? (c->pwm * 100 + 127) / 255 : -1;
-            int ft = i == 1 ? FT_CPU : FT_CHASSIS;
-            int ctl = (i == 0 || i == 1) && v->canCtl[ft];
+            int role = v->role[i], ft = role == HR_CPU ? FT_CPU : FT_CHASSIS;
+            int ctl = (role == HR_CPU || role == HR_CASE) && v->canCtl[ft], lead = ctl && boardCh(ft) == i;
             int titan = i == 1 && !lstrcmpW(c->name, L"CPU Fan") && !g_cpuFansUi && tabShown(0); /* CPU_FAN with the Titan's tach lead only: the AIO card */
+            g_rowKey = i;
+            g_rowHdr = v->canRole && !titan ? i : -1;
             if (titan) {                                  /* the Titan's radiator fans: curve in the AIO tab, override here */
                 aioCard(cx, cy, cw);
                 k++;
                 continue;
             }
-            const wchar_t *tag = ctl ? ctlTag(v, ft, &tc, tb) : L"BIOS";
+            const wchar_t *tag = ctl ? ctlTag(v, ft, &tc, tb) : role == HR_FULL ? (g_fcfg.master ? L"Full speed (pump)" : L"BIOS") : L"BIOS";
             if (!ctl) tc = T.faint;
             int sl = -1, man = 0;
-            if (ctl && v->ctl[ft] == FCTL_ON) {                  /* manual override slider while Panel controls it */
+            if (lead && v->ctl[ft] == FCTL_ON) {                 /* manual override slider while Panel controls it */
                 man = v->manual[ft] >= 0;
                 sl = v->outPct[ft] >= 0 ? v->outPct[ft] : pct;
                 if (g_fmanT == ft && g_fmanDrag >= 0 && (g_dragSlider == FDRAG(ft) || GetTickCount() - g_fmanAt < 1500)) { sl = g_fmanDrag; man = 1; }
                 if (man && g_fmanT == ft && g_fmanDrag >= 0 && g_dragSlider == FDRAG(ft)) { swprintf(tb, 48, L"Manual %d%%", g_fmanDrag); tag = tb; tc = C_AMBER; }
             }
-            fanCard(cx, cy, cw, ctl ? g_fcfg.c[ft].name : c->name, tag, tc, pct, c->rpm, 0, ctl ? ft : -1,
+            fanCard(cx, cy, cw, lead ? g_fcfg.c[ft].name : c->name, tag, tc, pct, c->rpm, 0, lead ? ft : -1,
                     g_fcfg.en[ft], sl, man, 0);
+            g_rowHdr = -1;
             k++;
         }
     } else if (v->ok) {
@@ -2852,6 +2940,7 @@ static void paintFans(void)
         k++;
     }
     float wy = G_Y + k * FROW_H + 8;
+    if (rolesHint(v)) { text(L"Click BIOS on a fan to choose the curve it follows", x + 4, wy, COLW, 18, 11, 0, T.sub, 0); wy += 18; }
     if (v->fanControlRunning) { text(L"Fan Control is running \x2014 close it to let Flux control the fans", x + 4, wy, COLW, 18, 11, 0, C_AMBER, 0); wy += 18; }
     if (v->warn[0]) { text(v->warn, x + 4, wy, COLW, 18, 11, 0, C_AMBER, 0); wy += 18; }
 
@@ -4029,9 +4118,10 @@ static int recOn(void);
 /* 2.9.140: Flux runs on any PC. A tab for hardware that isn't there is hidden: the AIO tab without a supported hub,
  * Volts without a Ryzen 7000 / 9000, GPU without a Radeon it can tune. Once seen, a tab stays (a hub unplugged for a
  * moment, a driver restarting); until the first reading says otherwise, it shows. */
+static DWORD g_hwCache[3] = { 2, 2, 2 };
 static int hwSeen(const wchar_t *key, int now, int gone)
 {
-    static DWORD cache[3] = { 2, 2, 2 };
+    DWORD *cache = g_hwCache;
     int i = key[0] == L'A' ? 0 : key[0] == L'C' ? 1 : 2;
     if (cache[i] == 2) cache[i] = regGet(key, 0);
     if (now && !cache[i]) { cache[i] = 1; regSet(key, 1); }
@@ -4792,6 +4882,7 @@ static void paintLogs(void)
     }
     if (!shown) text(g_logFilt ? L"No warnings." : L"Nothing logged yet.", x, G_Y, COLW, 60, 12, 0, T.faint, 1);
     button(H_LOGFULL, R - 140, bottom + 10, 140, 30, L"Open full log");
+    button(H_REPORT, R - 290, bottom + 10, 140, 30, L"Warranty report");
 }
 
 static int recOn(void) { return g_rec.on; }
@@ -5130,6 +5221,7 @@ static DWORD WINAPI linkThread(LPVOID unused)
 static void faultAlarm(int sev, const wchar_t *title, const wchar_t *msg)
 {
     faultSound(sev, 0);
+    repEvent(sev, title, msg);                           /* the history for the warranty report (2.9.156) */
     if (g_trayOk) {
         g_nid.uFlags = NIF_INFO;
         swprintf(g_nid.szInfoTitle, ARRAYSIZE(g_nid.szInfoTitle), L"Flux: %ls", title);
@@ -5193,6 +5285,7 @@ static void linkScanDone(LinkScan *s)
     if (lstrcmpW(seen, now)) regSetStr(L"NvmeSeen", now);
     for (int i = 0; i < s->n && i < (int)ARRAYSIZE(s->l); i++) {
         PciLink *l = &s->l[i];
+        repLink(l);
         int k = 0;
         while (k < 7 && told[k].inst[0] && lstrcmpiW(told[k].inst, l->inst)) k++;
         if (lstrcmpiW(told[k].inst, l->inst)) { memset(&told[k], 0, sizeof told[k]); lstrcpynW(told[k].inst, l->inst, 200); }
@@ -5448,9 +5541,10 @@ static void evtNote(EvtNote *e)                       /* on the UI thread */
 }
 
 /* what the fault watch looks at, once a second (2.9.154) */
+static FaultFeed g_feed;
 static void faultFeedTick(void)
 {
-    static FaultFeed f;
+#define f g_feed
     const FanView *fv = fanView();
     memset(&f, 0, sizeof f);
     f.cpu = !isnan(g_st.cpu) ? g_st.cpu : fv->ok ? fv->src[FSRC_CPU] : NAN;
@@ -5488,6 +5582,44 @@ static void faultFeedTick(void)
     }
 #undef FADD
     faultTick(&f);
+#undef f
+}
+
+/* the warranty report (2.9.156): one page in Documents, opened in the browser */
+static void reportMake(void)
+{
+    static RepData d;
+    wchar_t dir[MAX_PATH], path[MAX_PATH];
+    int cs = 0;
+    SYSTEMTIME t;
+    SetCursor(LoadCursorW(NULL, (LPCWSTR)IDC_WAIT));
+    memset(&d, 0, sizeof d);
+    d.nlink = pciNvmeLinks(d.link, 8);
+    if (d.nlink < 0) { d.nlink = g_links.n > 0 ? g_links.n : 0; memcpy(d.link, g_links.l, sizeof d.link); }
+    for (int i = 0; i < d.nlink; i++) repLink(&d.link[i]);
+    d.feed = g_feed;
+    d.whea = g_wheaN30; d.tdr = g_tdrN30; d.storage = g_stoN30; d.boots = g_bootN30;
+    d.check = faultCheckLast(&cs);
+    d.version = PANEL_VERSION;
+    GetLocalTime(&t);
+    if (FAILED(SHGetFolderPathW(NULL, CSIDL_PERSONAL, NULL, 0, dir))) dir[0] = 0;
+    swprintf(path, MAX_PATH, L"%ls\\Flux report %04d-%02d-%02d %02d%02d.html", dir, t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute);
+    int ok = dir[0] && repWrite(path, &d);
+    SetCursor(LoadCursorW(NULL, (LPCWSTR)IDC_ARROW));
+    if (!ok) { logAdd(LG_WARN, L"The warranty report couldn't be written to Documents"); redraw(); return; }
+    logWhy(LG_INFO, L"Why: it holds the parts with their serial numbers, the drives' PCIe links over time, their health and every fault recorded, for the shop or the maker. Ctrl+P in the browser saves it as PDF.",
+           L"Warranty report saved in Documents: %ls", wcsrchr(path, L'\\') + 1);
+    /* through Explorer, so the browser doesn't run with Flux's administrator rights */
+    wchar_t ex[MAX_PATH], cmd[2 * MAX_PATH + 8];
+    GetWindowsDirectoryW(ex, MAX_PATH - 14);
+    lstrcatW(ex, L"\\explorer.exe");
+    swprintf(cmd, ARRAYSIZE(cmd), L"\"%ls\" \"%ls\"", ex, path);
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    if (CreateProcessW(ex, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
+    redraw();
 }
 
 /* ---- SSD heat (2.9.130): each NVMe drive counts by itself how often and how long it slowed down from heat. Panel keeps
@@ -6569,8 +6701,8 @@ static int rpmNow(int t)
     }
     const FanView *v = fanView();
     if (t == FT_GPU) return v->gpuOk ? v->gRpm : -1;
-    if (t == FT_CPU) return v->nch > 1 ? v->ch[1].rpm : -1;
-    return v->nch > 0 ? v->ch[0].rpm : -1;
+    int ch = boardCh(t);
+    return v->nch > ch ? v->ch[ch].rpm : -1;
 }
 
 static int pctNow(int t)
@@ -6579,7 +6711,7 @@ static int pctNow(int t)
     const FanView *v = fanView();
     if (v->outPct[t] >= 0) return v->outPct[t];
     if (t == FT_GPU) return v->gPct;
-    int ch = t == FT_CPU ? 1 : 0;
+    int ch = boardCh(t);
     return v->nch > ch && v->ch[ch].pwm >= 0 ? (v->ch[ch].pwm * 100 + 127) / 255 : -1;
 }
 
@@ -7436,6 +7568,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             redraw();
             break;
         case H_LOGFULL: logShow(); break;
+        case H_REPORT: reportMake(); break;
         case H_FCHECK: {
             wchar_t sp[8];
             if (faultCheckBusy(sp, 8)) { faultCheckStop(); redraw(); break; }
@@ -7490,6 +7623,42 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case H_FCURVE: if (val >= 0 && val < 4 && ((curveMask() >> val) & 1)) val = kCurveOrder[val]; else break;
             if (val >= 0 && val <= FC_PUMP && val != g_fcurve) { SetFocus(hwnd); g_fcurve = val; redraw(); } break;
         case H_FSENSOR: fanSensorMenu(hwnd); break;
+        case H_HDR: {                                    /* what a board header follows (2.9.156) */
+            const FanView *fv = fanView();
+            if (val < 0 || val >= FAN_MAXCH || !fv->canRole) break;
+            HMENU m = CreatePopupMenu();
+            wchar_t b[80];
+            swprintf(b, 80, L"%ls curve", g_fcfg.c[FT_CPU].name); AppendMenuW(m, MF_STRING | (fv->role[val] == HR_CPU ? MF_CHECKED : 0), 1 + HR_CPU, b);
+            swprintf(b, 80, L"%ls curve", g_fcfg.c[FT_CHASSIS].name); AppendMenuW(m, MF_STRING | (fv->role[val] == HR_CASE ? MF_CHECKED : 0), 1 + HR_CASE, b);
+            AppendMenuW(m, MF_STRING | (fv->role[val] == HR_FULL ? MF_CHECKED : 0), 1 + HR_FULL, L"Always full speed (choose this for a pump)");
+            AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+            AppendMenuW(m, MF_STRING | (fv->role[val] == HR_BIOS ? MF_CHECKED : 0), 1 + HR_BIOS, L"Leave it to the BIOS");
+            POINT pt;
+            GetCursorPos(&pt);
+            int c = TrackMenuOD(m, TPM_RETURNCMD, pt.x, pt.y, 0, hwnd, NULL) - 1;
+            DestroyMenu(m);
+            if (c < 0 || c >= HR_N || c == fv->role[val]) break;
+            if ((c == HR_CASE || c == HR_CPU) && fv->ch[val].rpm > 2400 &&
+                MessageBoxW(hwnd, L"This one turns very fast: it looks like a pump. A pump must not be slowed down by a fan curve.\n\nGive it the curve anyway?", L"Flux", MB_OKCANCEL | MB_ICONWARNING) != IDOK) break;
+            unsigned char ro[FAN_MAXCH];
+            for (int i = 0; i < FAN_MAXCH; i++) ro[i] = (unsigned char)fv->role[i];
+            ro[val] = (unsigned char)c;
+            fanSetRoles(ro);
+            HKEY k;
+            if (RegCreateKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) == ERROR_SUCCESS) {
+                RegSetValueExW(k, L"HdrRole", 0, REG_BINARY, ro, sizeof ro);
+                RegCloseKey(k);
+            }
+            static const wchar_t *const rn[HR_N] = { L"the BIOS", L"the case curve", L"the CPU curve", L"full speed" };
+            logAdd(LG_INFO, L"%ls: now on %ls%ls", fv->ch[val].name, rn[c], g_fcfg.master ? L"" : L" (once Fan control is on in Settings)");
+            redraw();
+            break;
+        }
+        case H_AIOGONE:
+            g_hwCache[0] = 0; regSet(L"AioSeen", 0);
+            logAdd(LG_INFO, L"The AIO page is put away; it comes back by itself if the hub is connected again");
+            tabFix(); redraw();
+            break;
         case H_FADV: {                                   /* hysteresis, response, max, start delay */
             if (g_fcurve >= FAN_NT) break;
             FanCurve *f = &g_fcfg.c[g_fcurve];
@@ -7823,6 +7992,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             else { g_gaugeMoving = 0; redrawArea(LCOL, G_Y, 96, fansCards(fanView()) * FROW_H); }   /* only the meters (2.9.142) */
         } else if (wp == TIMER_STATUS) {
             selfTick();
+            aioPresence();
             faultFeedTick();
             {   /* a tuning applied and kept: noted once a minute (gtLiveSet) */
                 static unsigned tick;
@@ -8336,6 +8506,15 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
         regSet(L"FanFix100", 1);
     }
     fanSetCpuFans(g_cpuFansUi);
+    {
+        unsigned char ro[FAN_MAXCH];
+        DWORD sz = sizeof ro, ty = 0;
+        HKEY k;
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, KEY_QUERY_VALUE, &k) == ERROR_SUCCESS) {
+            if (RegQueryValueExW(k, L"HdrRole", NULL, &ty, ro, &sz) == ERROR_SUCCESS && ty == REG_BINARY && sz == sizeof ro) { fanSetRoles(ro); }
+            RegCloseKey(k);
+        }
+    }
     pushAioCurve();
     SetTimer(g_hwnd, TIMER_STATUS, 1000, NULL);
     osdSetCfg(&g_osd);

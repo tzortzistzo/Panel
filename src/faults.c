@@ -297,7 +297,7 @@ static void probeDone(Probe *p)
  * lasting drop of 18% or more is reported: dust, a cable in the blades, a bearing going, long before it stops. */
 typedef struct { WORD v[11]; BYTE n[11]; BYTE pad; } FanLearn;
 typedef struct {
-    wchar_t name[40]; int used, spun, pctLast, cnt; float sum; FanLearn L; int lowN, slow; Hold stop; ULONGLONG again;
+    wchar_t name[40]; int used, spun, pctLast, cnt; float sum; FanLearn L; int lowN, slow, upN; Hold stop; ULONGLONG again;
 } FanState;
 static FanState g_fs[16];
 static int g_stopped, g_nfans;
@@ -353,6 +353,18 @@ static void fanTick(const FaultFeed *f)
             rsetRaw(key, REG_BINARY, &s->L, sizeof s->L);
             continue;
         }
+        if (r > s->L.v[b] * 1.25f) {                         /* much faster than learnt: another fan is on it now. Learn that one */
+            if (++s->upN >= 3) {
+                wchar_t key[60];
+                memset(&s->L, 0, sizeof s->L);
+                s->upN = s->lowN = s->slow = 0;
+                fanKey(s->name, key);
+                rsetRaw(key, REG_BINARY, &s->L, sizeof s->L);
+                raisef(0, L"", L"Why: at the same setting it turns much faster than the fan Flux knew here, so its usual speed is learnt again.", L"%ls: this looks like a different fan", s->name);
+            }
+            continue;
+        }
+        s->upN = 0;
         if (r < s->L.v[b] * 0.82f) s->lowN++; else { s->lowN = 0; s->slow = 0; }
         if (s->lowN == 5) {
             s->slow = 1;

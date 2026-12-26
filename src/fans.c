@@ -178,6 +178,7 @@ static int detect(void)
         else if (id == 0xD8 && rev == 0x01) { kind = 2; nm = L"Nuvoton NCT6796D-S"; }
         else if (id == 0xD4 && rev == 0x2B) { kind = 2; nm = L"Nuvoton NCT6798D"; }
         else if (id == 0xD4 && rev == 0x51) { kind = 2; nm = L"Nuvoton NCT6797D"; }
+        else if (id == 0xC7 || id == 0xD5 || (id == 0xD4 && (rev & 0xF0) == 0x40)) dlog(L"  NCT668x (MSI): another register layout, not supported");
         else if (id >= 0xC5 && id <= 0xD8) { kind = 3; nm = L"Nuvoton NCT67xx"; }
         if (!kind) { dlog(L"  not a Nuvoton NCT67xx hardware monitor"); portOut(port, 0xAA); continue; }
         if (!pioExec("ioctl_find_bars", NULL, 0, NULL, 0)) dlog(L"  ioctl_find_bars failed");
@@ -190,6 +191,10 @@ static int detect(void)
         Sleep(1);
         int altv = cfgInW(0x64);
         g_lock28 = cfgIn(0x28);
+        if (kind != 1 && g_lock28 >= 0 && (g_lock28 & 0x10)) {   /* 2.9.156: the "I/O space lock" some firmwares set hides the monitor (LHM and Linux clear it too) */
+            cfgOut(0x28, g_lock28 & ~0x10);
+            dlog(L"  I/O space lock cleared (config 0x28 was %02X)", g_lock28 & 0xFF);
+        }
         portOut(port, 0xAA);
         dlog(L"  LDN 0x0B: active (0x30) = %02X, base 0x60/61 = %04X (again %04X), alternate 0x64/65 = %04X, config 0x28 = %02X",
              g_ldnAct & 0xFF, a & 0xFFFF, v & 0xFFFF, alt & 0xFFFF, g_lock28 & 0xFF);
@@ -531,8 +536,7 @@ static float cpu6701(void)
     return NAN;
 }
 
-static int g_chCmd[2] = { -1, -1 };            /* channels 0 / 1 PWM command registers 0x109 / 0x209, read every second */
-#define g_ch0Cmd g_chCmd[0]
+static int g_chCmd[FAN_MAXCH] = { -1, -1, -1, -1, -1, -1, -1 };   /* the PWM command registers (0x109, 0x209 ...), read every second */
 
 static int readBoard(FanView *v)
 {
@@ -544,7 +548,7 @@ static int readBoard(FanView *v)
         c->rpm = c->pwm = c->mode = -1;
         c->shown = isB850I() ? b850i[i] != NULL : 1;
         if (isB850I() && b850i[i]) lstrcpyW(c->name, b850i[i]);
-        else wsprintfW(c->name, L"Fan #%d", i + 1);
+        else wsprintfW(c->name, i == 1 ? L"Fan #%d (CPU)" : L"Fan #%d", i + 1);   /* channel 1 is CPU_FAN on Nuvoton boards */
     }
     if (g_sio != SIO_OK) return 1;
     if (!isaLock(10)) return 0;                                /* someone else is on the bus: skip this second */
@@ -557,7 +561,7 @@ static int readBoard(FanView *v)
             int count = (hi << 5) | (lo & 0x1F);
             c->rpm = count >= 0x1FFF ? 0 : count >= 0x15 ? (int)(1.35e6 / count + 0.5) : -1;
         }
-        c->pwm = hwm(g_kind == 1 ? PWM_OUT_LHM6701[i] : PWM_OUT_LINUX[i]);
+        c->pwm = hwm(g_kind == 2 ? PWM_OUT_LINUX[i] : PWM_OUT_LHM6701[i]);
         int m = hwm(FAN_BANK[i] + 2);
         c->mode = m < 0 ? -1 : (m >> 4) & 0x0F;
     }
@@ -568,8 +572,7 @@ static int readBoard(FanView *v)
             v->ch[i].shown = (seen >> i) & 1;
         }
     }
-    g_chCmd[0] = hwm(FAN_BANK[0] + 9);
-    g_chCmd[1] = hwm(FAN_BANK[1] + 9);
+    for (int i = 0; i < FAN_MAXCH; i++) g_chCmd[i] = hwm(FAN_BANK[i] + 9);
     if (g_kind == 1 && isB850I()) {                            /* LHM: CPU = index 22, Motherboard = SYSTIN, T-Sensor = AUXTIN3 */
         float mb = t6701(hwm(0x490));
         addSen(v, L"CPU (motherboard)", cpu6701());
@@ -603,10 +606,14 @@ static int readBoard(FanView *v)
  *   restore: 0x102 <- saved mode, 0x109 <- saved command.
  * Each write is a banked write (index 0x4E <- 0x01, index <- 0x02 / 0x09, data <- value) inside the ISA bus mutex,
  * through PawnIO LpcIO ioctl_pio_outb. LHM writes no Super I/O config register for this (its I/O-space unlock
- * is skipped for the NCT6701D), so neither do we. The other headers are never written. */
-/* the same for CPU_FAN = channel 1 (0x202 / 0x209), once fans are on it (fanSetCpuFans). */
+ * is skipped for the NCT6701D), so neither do we.
+ * 2.9.156: the same registers exist for all seven channels and on the whole NCT6779D..NCT6799D / NCT6701D family (LHM's
+ * FAN_CONTROL_MODE_REG / FAN_PWM_COMMAND_REG), so every header can be given a role: the case curve, the CPU curve, full
+ * speed (a pump), or the BIOS. A header without a role is never written. On a board Flux doesn't know, none has one until
+ * the user gives it. */
 #define MARK_MAGIC 0x464E4150u                  /* "PANF" */
-typedef struct { unsigned magic; int ch0, mode, cmd, gpu; GpuFanSave g; int ch1, mode1, cmd1; } FanMarker;
+typedef struct { unsigned magic; int ch0, mode, cmd, gpu; GpuFanSave g; int ch1, mode1, cmd1;
+                 unsigned mask; int modeN[FAN_MAXCH], cmdN[FAN_MAXCH]; } FanMarker;   /* ch0 / ch1: as before 2.9.156 wrote them; mask..: every header */
 
 static CRITICAL_SECTION g_ctlCs;
 static volatile LONG64 g_beat;                  /* the worker's last loop (GetTickCount64) */
@@ -623,12 +630,32 @@ static volatile LONG g_gpuNudge;
 void fanNudgeGpu(void) { InterlockedExchange(&g_gpuNudge, 1); }
 static Ctl g_c[FAN_NT];
 static int g_modeS[FAN_MAXCH] = { -1, -1, -1, -1, -1, -1, -1 }, g_cmdS[FAN_MAXCH] = { -1, -1, -1, -1, -1, -1, -1 };   /* as found before Panel's first write */
-#define g_mode0 g_modeS[0]
-#define g_cmd0  g_cmdS[0]
+typedef struct { int taken, saved, lastPwm; ULONGLONG wroteAt; } HdrCtl;
+static HdrCtl g_h[FAN_MAXCH];                   /* the board's headers Flux drives now */
+static volatile LONG g_role[FAN_MAXCH];         /* HR_* */
+static volatile LONG g_roleSet;                 /* the user's own choice (else the board's defaults) */
 static volatile LONG g_cpuFans;                 /* fanSetCpuFans */
 static Curve g_aioCurve;
 static volatile LONG g_aioCurveOk;              /* 1: g_aioCurve is on the coolant */
-static int chOf(int t) { return t == FT_CPU ? 1 : 0; }   /* board channel of a board output */
+static int hdrRole(int ch)
+{
+    if (g_roleSet) return (int)g_role[ch];
+    return !isB850I() ? HR_BIOS : ch == 0 ? HR_CASE : ch == 1 ? HR_CPU : HR_BIOS;
+}
+/* what drives a header now: FT_CHASSIS, FT_CPU, FT_FULL or -1 (the BIOS) */
+#define FT_FULL FAN_NT
+static int hdrT(int ch)
+{
+    int r = hdrRole(ch);
+    /* CPU_FAN on the B850-I: only with fans on it; the AIO's tach lead alone is never driven */
+    if (r == HR_CPU && ch == 1 && isB850I() && !g_cpuFans) return -1;
+    return r == HR_CASE ? FT_CHASSIS : r == HR_CPU ? FT_CPU : r == HR_FULL ? FT_FULL : -1;
+}
+void fanSetRoles(const unsigned char *r)
+{
+    for (int i = 0; i < FAN_MAXCH; i++) InterlockedExchange(&g_role[i], r && r[i] < HR_N ? r[i] : HR_BIOS);
+    InterlockedExchange(&g_roleSet, r != NULL);
+}
 static GpuFanSave g_gsave;
 static FanMarker g_pend;                        /* left over from a run that was killed: restore it first */
 static int g_procs;
@@ -646,7 +673,7 @@ static void hwmW(int addr, int v)
 
 static int chWrite(int ch, int mode, int cmd, DWORD wait)
 {
-    if (g_sio != SIO_OK || ch < 0 || ch > 1 || !isaLock(wait)) return 0;
+    if (g_sio != SIO_OK || ch < 0 || ch >= FAN_MAXCH || !isaLock(wait)) return 0;
     int got = 0;                                   /* never wait without end: the watchdog and the crash path call this */
     for (DWORD w = 0; !(got = TryEnterCriticalSection(&g_pioCs)) && w < wait; w += 10) Sleep(10);
     if (!got) { isaUnlock(); return 0; }
@@ -662,7 +689,7 @@ static int chWrite(int ch, int mode, int cmd, DWORD wait)
 
 static int chSave(int ch)
 {
-    if (g_sio != SIO_OK || ch < 0 || ch > 1 || !isaLock(200)) return 0;
+    if (g_sio != SIO_OK || ch < 0 || ch >= FAN_MAXCH || !isaLock(200)) return 0;
     EnterCriticalSection(&g_pioCs);
     hwmBegin();
     g_modeS[ch] = hwm(FAN_BANK[ch] + 2);
@@ -678,12 +705,15 @@ static void markerWrite(void)
     FanMarker m;
     memset(&m, 0, sizeof m);
     m.magic = MARK_MAGIC;
-    m.ch0 = g_c[FT_CHASSIS].saved; m.mode = g_mode0; m.cmd = g_cmd0;
+    m.ch0 = g_h[0].saved; m.mode = g_modeS[0]; m.cmd = g_cmdS[0];
     m.gpu = g_c[FT_GPU].saved; m.g = g_gsave;
-    m.ch1 = g_c[FT_CPU].saved; m.mode1 = g_modeS[1]; m.cmd1 = g_cmdS[1];
+    m.ch1 = g_h[1].saved; m.mode1 = g_modeS[1]; m.cmd1 = g_cmdS[1];
+    for (int i = 0; i < FAN_MAXCH; i++) { if (g_h[i].saved) m.mask |= 1u << i; m.modeN[i] = g_modeS[i]; m.cmdN[i] = g_cmdS[i]; }
+    /* a header left by an earlier run and not put back yet stays on record */
+    for (int i = 0; i < FAN_MAXCH; i++) if (!g_h[i].saved && (g_pend.mask >> i & 1)) { m.mask |= 1u << i; m.modeN[i] = g_pend.modeN[i]; m.cmdN[i] = g_pend.cmdN[i]; }
     HKEY k;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\TitanControl", 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) != ERROR_SUCCESS) return;
-    if (m.ch0 || m.gpu || m.ch1) RegSetValueExW(k, L"FanRestore", 0, REG_BINARY, (const BYTE *)&m, sizeof m);
+    if (m.mask || m.gpu) RegSetValueExW(k, L"FanRestore", 0, REG_BINARY, (const BYTE *)&m, sizeof m);
     else RegDeleteValueW(k, L"FanRestore");
     RegCloseKey(k);
 }
@@ -696,17 +726,29 @@ static void markerRead(void)
     if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\TitanControl", 0, KEY_READ, &k) != ERROR_SUCCESS) return;
     /* before 2.9.47 the marker had no CPU_FAN fields (shorter): still read, ch1 stays 0 */
     if (RegQueryValueExW(k, L"FanRestore", NULL, &type, (BYTE *)&g_pend, &sz) != ERROR_SUCCESS || type != REG_BINARY ||
-        (sz != sizeof g_pend && sz != offsetof(FanMarker, ch1)) || g_pend.magic != MARK_MAGIC) memset(&g_pend, 0, sizeof g_pend);
+        (sz != sizeof g_pend && sz != offsetof(FanMarker, mask) && sz != offsetof(FanMarker, ch1)) || g_pend.magic != MARK_MAGIC) memset(&g_pend, 0, sizeof g_pend);
+    else if (sz != sizeof g_pend) {              /* written by a version before 2.9.156: two headers at most */
+        g_pend.mask = 0;
+        if (g_pend.ch0) { g_pend.mask |= 1; g_pend.modeN[0] = g_pend.mode; g_pend.cmdN[0] = g_pend.cmd; }
+        if (sz >= offsetof(FanMarker, mask) && g_pend.ch1) { g_pend.mask |= 2; g_pend.modeN[1] = g_pend.mode1; g_pend.cmdN[1] = g_pend.cmd1; }
+    }
+    g_pend.mask &= (1u << FAN_MAXCH) - 1;
     RegCloseKey(k);
 }
 
-static void releaseOne(int t, DWORD wait)
+static void releaseGpu(void)
 {
-    Ctl *c = &g_c[t];
-    int ok = 1;
-    if (c->saved) ok = t == FT_GPU ? gpuFanRestore(&g_gsave) : chWrite(chOf(t), g_modeS[chOf(t)], g_cmdS[chOf(t)], wait);
-    if (ok) memset(c, 0, sizeof *c);
+    Ctl *c = &g_c[FT_GPU];
+    if (!c->saved || gpuFanRestore(&g_gsave)) memset(c, 0, sizeof *c);
     else c->taken = 0;                          /* keep what to restore: tried again next second, or at the next start */
+    markerWrite();
+}
+/* a header back to what the BIOS had on it */
+static void releaseCh(int ch, DWORD wait)
+{
+    HdrCtl *h = &g_h[ch];
+    if (!h->saved || chWrite(ch, g_modeS[ch], g_cmdS[ch], wait)) memset(h, 0, sizeof *h);
+    else h->taken = 0;
     markerWrite();
 }
 
@@ -757,20 +799,41 @@ static float curveInput(const FanView *v, const FanCurve *f)
     return f->mix == FMIX_MAX ? mx : sum / n;
 }
 
+/* one header at a PWM value: what the BIOS had is saved first; written when it changes or something else changed it */
+static int driveCh(const FanView *v, int ch, int pwm, ULONGLONG now)
+{
+    HdrCtl *h = &g_h[ch];
+    if (!h->saved) { if (!chSave(ch)) return 0; h->saved = 1; markerWrite(); }
+    int drift = h->taken && now - h->wroteAt > 2000 && (v->ch[ch].mode > 0 || (g_chCmd[ch] >= 0 && g_chCmd[ch] != h->lastPwm));
+    if (h->taken && pwm == h->lastPwm && !drift) return 1;
+    InterlockedExchange(&g_step, 9);
+    int ok = chWrite(ch, 0x00, pwm, 50);
+    InterlockedExchange(&g_step, 8);
+    if (ok) { h->taken = 1; h->lastPwm = pwm; h->wroteAt = now; }
+    return ok;
+}
+
 static void control(FanView *v, const GpuFanInfo *gi, ULONGLONG now)
 {
     EnterCriticalSection(&g_ctlCs);
     InterlockedExchange(&g_step, 8);
     FanCfg cfg = g_cfg;
-    v->canCtl[FT_CHASSIS] = g_sio == SIO_OK && g_kind == 1 && isB850I();
+    int board = g_sio == SIO_OK && g_kind != 0;
+    v->canCtl[FT_CHASSIS] = v->canCtl[FT_CPU] = 0;
+    for (int ch = 0; ch < FAN_MAXCH; ch++) {
+        int ht = hdrT(ch);
+        v->role[ch] = hdrRole(ch);
+        if (board && (ht == FT_CHASSIS || ht == FT_CPU)) v->canCtl[ht] = 1;
+    }
+    v->canRole = board;
     v->canCtl[FT_GPU] = gi->ok && gi->mft;
-    v->canCtl[FT_CPU] = v->canCtl[FT_CHASSIS] && g_cpuFans;   /* only with fans on it: the AIO's tach lead alone is never driven */
 
     /* a killed run left a fan on Panel's value: put it back first */
-    if (g_pend.ch0 && v->canCtl[FT_CHASSIS]) { if (chWrite(0, g_pend.mode, g_pend.cmd, 200)) g_pend.ch0 = 0; }
-    if (g_pend.ch1 && v->canCtl[FT_CHASSIS]) { if (chWrite(1, g_pend.mode1, g_pend.cmd1, 200)) g_pend.ch1 = 0; }
+    if (g_pend.mask && board)
+        for (int ch = 0; ch < FAN_MAXCH; ch++)
+            if ((g_pend.mask >> ch & 1) && chWrite(ch, g_pend.modeN[ch], g_pend.cmdN[ch], 200)) g_pend.mask &= ~(1u << ch);
     if (g_pend.gpu && v->canCtl[FT_GPU]) { if (gpuFanRestore(&g_pend.g)) g_pend.gpu = 0; }
-    if (g_pend.magic && !g_pend.ch0 && !g_pend.ch1 && !g_pend.gpu) { g_pend.magic = 0; markerWrite(); }
+    if (g_pend.magic && !g_pend.mask && !g_pend.gpu) { g_pend.magic = 0; markerWrite(); }
 
     if (g_delayArm) { g_delayArm = 0; g_delayUntil = now + (ULONGLONG)cfg.delay * 1000; }
     v->waitS = now < g_delayUntil ? (int)((g_delayUntil - now + 999) / 1000) : 0;
@@ -791,12 +854,15 @@ static void control(FanView *v, const GpuFanInfo *gi, ULONGLONG now)
         else if (!v->canCtl[t]) st = FCTL_NA;
         else if (fc) st = FCTL_BLOCKED;
         else if (now < g_delayUntil) st = FCTL_WAIT;
-        else if (t == FT_CHASSIS ? g_pend.ch0 : t == FT_CPU ? g_pend.ch1 : g_pend.gpu) st = FCTL_WAIT;
+        else if (t == FT_GPU ? g_pend.gpu : g_pend.mask) st = FCTL_WAIT;
         else st = FCTL_ON;
         v->outPct[t] = -1;
         v->inT[t] = NAN;
         v->manual[t] = -1;
-        if (st != FCTL_ON) { if (c->taken || c->saved) releaseOne(t, 200); InterlockedExchange(&g_man[t], -1); v->ctl[t] = st; continue; }
+        if (st != FCTL_ON) {                             /* the board's headers are let go below, one by one */
+            if (t == FT_GPU) { if (c->taken || c->saved) releaseGpu(); } else memset(c, 0, sizeof *c);
+            InterlockedExchange(&g_man[t], -1); v->ctl[t] = st; continue;
+        }
 
         float in = curveInput(v, f);
         int pct;
@@ -837,16 +903,13 @@ static void control(FanView *v, const GpuFanInfo *gi, ULONGLONG now)
 
         int ok = 1;
         if (t != FT_GPU) {
-            int ch = chOf(t);
-            if (!c->saved) { if (!chSave(ch)) ok = 0; else { c->saved = 1; markerWrite(); } }
-            int pwm = (pct * 255 + 50) / 100;
-            int drift = c->taken && now - c->wroteAt > 2000 && (v->ch[ch].mode > 0 || (g_chCmd[ch] >= 0 && g_chCmd[ch] != c->lastPwm));
-            if (ok && (!c->taken || pwm != c->lastPwm || drift)) {
-                InterlockedExchange(&g_step, 9);
-                ok = chWrite(ch, 0x00, pwm, 50);
-                InterlockedExchange(&g_step, 8);
-                if (ok) { c->taken = 1; c->lastPwm = pwm; c->wroteAt = now; }
+            int pwm = (pct * 255 + 50) / 100, some = 0;
+            for (int ch = 0; ch < FAN_MAXCH; ch++) {
+                if (hdrT(ch) != t) continue;
+                if (driveCh(v, ch, pwm, now)) some = 1; else ok = 0;
             }
+            c->taken = some;
+            if (some) { c->lastPwm = pwm; c->wroteAt = now; }
         } else {
             /* the GPU writes never wait for ADLX either: busy = try again next second, nothing changes meanwhile */
             int busy = 0;
@@ -879,19 +942,29 @@ static void control(FanView *v, const GpuFanInfo *gi, ULONGLONG now)
         v->ctl[t] = ok ? st : FCTL_ERR;
     }
 
+    /* headers at full speed (pumps), and every header nothing drives any more back to the BIOS */
+    int fullOn = cfg.master && !g_halt && board && !fc && now >= g_delayUntil && !g_pend.mask;
+    for (int ch = 0; ch < FAN_MAXCH; ch++) {
+        int ht = hdrT(ch);
+        if (ht == FT_FULL && fullOn) { driveCh(v, ch, 255, now); continue; }
+        int on = ht >= 0 && ht < FAN_NT && (v->ctl[ht] == FCTL_ON || v->ctl[ht] == FCTL_SAFE || v->ctl[ht] == FCTL_ERR);
+        if (!on && (g_h[ch].taken || g_h[ch].saved)) releaseCh(ch, 200);
+    }
+
     /* the Tune Checker's "Fans" row: read back what the hardware has now */
     int any = 0;
+    for (int ch = 0; ch < FAN_MAXCH; ch++) if (g_h[ch].taken) any = 1;
     wchar_t why[120] = L"";
     for (int t = 0; t < FAN_NT; t++) if (g_c[t].taken) any = 1;
     if (!any) { v->chkSt = 0; lstrcpyW(v->chk, L"BIOS / driver"); }
     else {
-        Ctl *c = &g_c[FT_CHASSIS];
-        for (int ch = 0; ch < 2 && !why[0]; ch++) {
-            c = &g_c[ch ? FT_CPU : FT_CHASSIS];
-            const wchar_t *nm = ch ? L"CPU Fan" : L"Chassis Fan";
-            if (c->taken && now - c->wroteAt > 2000) {
+        Ctl *c;
+        for (int ch = 0; ch < FAN_MAXCH && !why[0]; ch++) {
+            const HdrCtl *h = &g_h[ch];
+            const wchar_t *nm = v->ch[ch].name;
+            if (h->taken && now - h->wroteAt > 2000) {
                 if (v->ch[ch].mode > 0) swprintf(why, 120, L"%ls: %ls mode, not manual", nm, fanModeName(v->ch[ch].mode));
-                else if (v->ch[ch].pwm >= 0 && abs(v->ch[ch].pwm - c->lastPwm) > 1) swprintf(why, 120, L"%ls: PWM %d, Flux wrote %d", nm, v->ch[ch].pwm, c->lastPwm);
+                else if (v->ch[ch].pwm >= 0 && abs(v->ch[ch].pwm - h->lastPwm) > 1) swprintf(why, 120, L"%ls: PWM %d, Flux wrote %d", nm, v->ch[ch].pwm, h->lastPwm);
             }
         }
         c = &g_c[FT_GPU];
@@ -905,8 +978,8 @@ static void control(FanView *v, const GpuFanInfo *gi, ULONGLONG now)
         if (!why[0] && (g_procs & PR_GCC)) lstrcpyW(why, L"Gigabyte Control Center is running");
         if (!why[0] && (g_procs & PR_ICUE)) lstrcpyW(why, L"iCUE is running");
         for (int t = 0; t < FAN_NT && !why[0]; t++)
-            if (v->ctl[t] == FCTL_SAFE) swprintf(why, 120, L"%ls: sensor lost, running at 100%%", t == FT_GPU ? L"GPU" : t == FT_CPU ? L"CPU Fan" : L"Chassis Fan");
-            else if (v->ctl[t] == FCTL_ERR) swprintf(why, 120, L"%ls: the last write failed", t == FT_GPU ? L"GPU" : t == FT_CPU ? L"CPU Fan" : L"Chassis Fan");
+            if (v->ctl[t] == FCTL_SAFE) swprintf(why, 120, L"%ls: sensor lost, running at 100%%", t == FT_GPU ? L"GPU" : cfg.c[t].name);
+            else if (v->ctl[t] == FCTL_ERR) swprintf(why, 120, L"%ls: the last write failed", t == FT_GPU ? L"GPU" : cfg.c[t].name);
         v->chkSt = why[0] ? 2 : 1;
         if (why[0]) lstrcpyW(v->chk, why);
         else if (v->manual[FT_CHASSIS] >= 0) swprintf(v->chk, 120, L"Controlled by Flux \x00B7 Manual %d%%", v->manual[FT_CHASSIS]);
@@ -929,12 +1002,7 @@ void fanRestoreGpu(void)
 void fanRestoreBoard(void)
 {
     InterlockedExchange(&g_halt, 1);
-    for (int t = 0; t < FAN_NT; t++) {
-        Ctl *c = &g_c[t];
-        if (t == FT_GPU || !c->saved) continue;
-        int ch = chOf(t);
-        chWrite(ch, g_modeS[ch], g_cmdS[ch], 300);
-    }
+    for (int ch = 0; ch < FAN_MAXCH; ch++) if (g_h[ch].saved) chWrite(ch, g_modeS[ch], g_cmdS[ch], 300);
 }
 
 /* exit, sleep, end of session: back to BIOS / driver control now, on the calling thread */
@@ -946,8 +1014,9 @@ void fanRestoreAll(int halt)
     int locked = 0;
     for (int i = 0; i < 100 && !locked; i++) { locked = TryEnterCriticalSection(&g_ctlCs); if (!locked) Sleep(20); }
     /* the board headers first (a few port writes), the GPU last (a driver call that can be slow) */
-    for (int t = 0; t < FAN_NT; t++) if (t != FT_GPU && (g_c[t].taken || g_c[t].saved)) releaseOne(t, 1000);
-    if (g_c[FT_GPU].taken || g_c[FT_GPU].saved) releaseOne(FT_GPU, 1000);
+    for (int ch = 0; ch < FAN_MAXCH; ch++) if (g_h[ch].taken || g_h[ch].saved) releaseCh(ch, 1000);
+    for (int t = 0; t < FAN_NT; t++) if (t != FT_GPU) memset(&g_c[t], 0, sizeof g_c[t]);
+    if (g_c[FT_GPU].taken || g_c[FT_GPU].saved) releaseGpu();
     if (locked) LeaveCriticalSection(&g_ctlCs);
 }
 
@@ -985,6 +1054,17 @@ void fanSetExternal(float cpu, float coolant)
     EnterCriticalSection(&g_cs);
     g_extCpu = cpu; g_extCool = coolant; g_extAt = GetTickCount64();
     LeaveCriticalSection(&g_cs);
+}
+
+/* fans on an air cooler (no AIO): on the CPU's temperature. A Ryzen jumps 15 degrees for a second when a program opens, so
+ * it moves in steps of 5 and takes its time coming down (2.9.156) */
+void fanDefaultAir(FanCurve *f)
+{
+    static const unsigned char cx[6] = { 45, 60, 70, 78, 85, 92 }, cy[6] = { 25, 38, 50, 65, 85, 100 };
+    memset(f, 0, sizeof *f);
+    lstrcpyW(f->name, L"CPU Fans");
+    f->src = FSRC_CPU; f->mix = FMIX_ONE; f->mask = 1u << FSRC_CPU; f->hyst = 5; f->resp = 10; f->maxSpd = 100; f->tMin = 20; f->tMax = 100;
+    f->cv.n = 6; memcpy(f->cv.x, cx, 6); memcpy(f->cv.y, cy, 6);
 }
 
 /* "Radiator Fans" on CPU_FAN: on the coolant, like the AIO tab's fan curve (used instead while cpuSync is on) */
@@ -1116,7 +1196,7 @@ static DWORD WINAPI worker(LPVOID unused)
                 if (v.ch[i].mode < 0) v.ch[i].mode = g_holdChMode[i];
             }
             int spinning = lastSpin[i] && now - lastSpin[i] < 5000;
-            int taken = (i == 0 && g_c[FT_CHASSIS].taken) || (i == 1 && g_c[FT_CPU].taken);
+            int taken = g_h[i].taken;
             /* the Chassis Fan header that Panel controls is always shown, even at 0 RPM: its card holds the on/off
              * switch, and a stopped fan on it is a fault to see, not an empty header to hide */
             int keep = i == 0 && g_kind == 1 && isB850I();
@@ -1333,13 +1413,13 @@ static DWORD WINAPI watchdog(LPVOID unused)
         if (g_halt) continue;
         if (fired) {                             /* 2.9.155: a header that could not be given back (the port was locked): again every 3 s */
             int left = 0;
-            for (int t = 0; t < FAN_NT; t++) if (t != FT_GPU && (g_c[t].taken || g_c[t].saved)) left = 1;
+            for (int ch = 0; ch < FAN_MAXCH; ch++) if (g_h[ch].taken || g_h[ch].saved) left = 1;
             if (!left || now - tried < 3000) continue;
         } else InterlockedIncrement(&g_wdTrips);
         fired = 1;
         tried = now;
         int locked = TryEnterCriticalSection(&g_ctlCs);
-        for (int t = 0; t < FAN_NT; t++) if (t != FT_GPU && (g_c[t].taken || g_c[t].saved)) releaseOne(t, 1000);
+        for (int ch = 0; ch < FAN_MAXCH; ch++) if (g_h[ch].taken || g_h[ch].saved) releaseCh(ch, 1000);
         if (locked) LeaveCriticalSection(&g_ctlCs);
     }
     return 0;
@@ -1510,17 +1590,17 @@ void fanDiag(wchar_t *out, int cap)
             wchar_t pts[160] = L"", x[20];
             for (int i = 0; i < f->cv.n; i++) { swprintf(x, 20, L"%d/%d ", f->cv.x[i], f->cv.y[i]); lstrcatW(pts, x); }
             cat(out, cap, L"  %ls -> %ls: enabled %d, %ls, out %d%%, at %.1f, source %d mix %d mask %X, hysteresis %d C %d s, max %d%%, points %ls",
-                f->name, t == FT_GPU ? L"GPU" : t == FT_CPU ? L"CPU Fan (ch1)" : L"Chassis Fan (ch0)", g_cfg.en[t], sn[v.ctl[t] >= 0 && v.ctl[t] <= 6 ? v.ctl[t] : 0], v.outPct[t], v.inT[t],
+                f->name, t == FT_GPU ? L"GPU" : t == FT_CPU ? L"CPU headers" : L"case headers", g_cfg.en[t], sn[v.ctl[t] >= 0 && v.ctl[t] <= 6 ? v.ctl[t] : 0], v.outPct[t], v.inT[t],
                 f->src, f->mix, f->mask, f->hyst, f->resp, f->maxSpd, pts);
         }
-        cat(out, cap, L"  Chassis Fan saved: %d, mode 0x102 = %02X, command 0x109 = %02X, last PWM written %d, command now %02X",
-            g_c[0].saved, g_mode0 & 0xFF, g_cmd0 & 0xFF, g_c[0].lastPwm, g_ch0Cmd & 0xFF);
-        cat(out, cap, L"  CPU Fan: fans on it %d, AIO curve sync %d (curve on coolant %d), saved %d, mode 0x202 = %02X, command 0x209 = %02X, last PWM written %d, command now %02X",
-            (int)g_cpuFans, g_cfg.cpuSync, (int)g_aioCurveOk, g_c[FT_CPU].saved, g_modeS[1] & 0xFF, g_cmdS[1] & 0xFF, g_c[FT_CPU].lastPwm, g_chCmd[1] & 0xFF);
+        for (int ch = 0; ch < FAN_MAXCH; ch++)
+            cat(out, cap, L"  header %d %ls: role %d (drives %d), taken %d saved %d, mode %02X command %02X, last PWM written %d, command now %02X",
+                ch, v.ch[ch].name, hdrRole(ch), hdrT(ch), g_h[ch].taken, g_h[ch].saved, g_modeS[ch] & 0xFF, g_cmdS[ch] & 0xFF, g_h[ch].lastPwm, g_chCmd[ch] & 0xFF);
+        cat(out, cap, L"  roles chosen by hand %d, fans on CPU_FAN %d, AIO curve sync %d (curve on coolant %d)", (int)g_roleSet, (int)g_cpuFans, g_cfg.cpuSync, (int)g_aioCurveOk);
         wchar_t row[200] = L"", t2[24];
         for (int i = 0; i < g_gsave.n; i++) { swprintf(t2, 24, L"%d\x00B0/%d%% ", g_gsave.tmp[i], g_gsave.spd[i]); lstrcatW(row, t2); }
         cat(out, cap, L"  GPU saved: %d, points %ls, zero RPM %d/%d, range %d-%d", g_c[1].saved, row, g_gsave.zeroSup, g_gsave.zeroOn, g_gsave.spdMin, g_gsave.spdMax);
-        cat(out, cap, L"  Restore marker from a previous run: ch0 %d, GPU %d", g_pend.ch0, g_pend.gpu);
+        cat(out, cap, L"  Restore marker from a previous run: headers %X, GPU %d", g_pend.mask, g_pend.gpu);
         cat(out, cap, L"  Tune Checker: %ls", v.chk);
         LeaveCriticalSection(&g_ctlCs);
     }

@@ -607,3 +607,10 @@ v2.9.155 (two outside code reviews, checked against the code; only what held up)
 - Fan watchdog: when the board fans could not be given back to the BIOS at the first try, it tries again every 3 seconds.
 - Log file: a long line with many non-Latin characters was dropped; it is written now.
 - The second GPU curve (Normal / Quiet) gets the same checks as the others when it is read. Version names from the update list may hold digits and dots only. A running test keeps its result if Flux restarts itself. About 85 lines of dead code removed.
+
+v2.9.156 (any fans and cooler on a supported board, warranty report, signed updates)
+- Fans & Temps: a click next to a board fan's name chooses what that header follows: the CPU curve, the case curve, always full speed (a pump), or the BIOS. Every header of a supported Nuvoton board can be driven; on a board Flux doesn't know, nothing is touched until a header is chosen. A header that turns like a pump is asked about first.
+- Another cooler: with no iCUE LINK hub for half a minute, the CPU fans follow the CPU's temperature with an air-cooler curve. The curve for the liquid is kept and comes back with the hub. AIO page: "I don't have it" puts the page away.
+- New fans: a fan that turns much faster than the one Flux learnt is taken as a new one and learnt again, instead of being compared with the old one.
+- Warranty report (Logs): one page in Documents with the parts and serial numbers, every drive's PCIe link now and each time it changed, the drives' health, every fault with its time, and the last full check. The history (history.txt) starts with this version. In Greek when Windows is.
+- Updates are signed (ECDSA P-256). The key is not on GitHub; Flux refuses a file or an older version in the list that isn't signed with it. Updates come from the repository flux-updates when it exists, else from this one, so the source can be made private.

@@ -84,6 +84,10 @@ enum { FCTL_OFF, FCTL_WAIT, FCTL_ON, FCTL_SAFE, FCTL_BLOCKED, FCTL_NA, FCTL_ERR 
 
 void fanDefaults(FanCfg *c);
 void fanDefaultCpu(FanCurve *f);
+void fanDefaultAir(FanCurve *f);                  /* CPU fans on an air cooler: on the CPU's temperature */
+/* what each board header follows (2.9.156) */
+enum { HR_BIOS, HR_CASE, HR_CPU, HR_FULL, HR_N };
+void fanSetRoles(const unsigned char *r);         /* FAN_MAXCH values HR_*; NULL: the board's defaults */
 void fanSetCfg(const FanCfg *c);
 void fanSetExternal(float cpu, float coolant);    /* CPU Tctl/Tdie and the Titan's coolant, from the UI thread */
 const wchar_t *fanLoopStep(void);                 /* the step the fan worker is in now (for the stall log) */
@@ -130,6 +134,7 @@ typedef struct {
     float inT[FAN_NT];            /* the (hysteresis-held) temperature the curve was read at */
     int waitS;                    /* seconds left of the start delay */
     int canCtl[FAN_NT];           /* the output exists and is confirmed */
+    int canRole, role[FAN_MAXCH]; /* 2.9.156: the board's headers can be driven; what each one follows (HR_*) */
     int gMin, gMax;               /* driver fan speed limits (%) */
     wchar_t warn[96];             /* other fan software running (Armoury Crate, GCC, iCUE) */
     /* Tune Checker "Fans" row: 0 BIOS / driver, 1 controlled by Panel, 2 something differs */
