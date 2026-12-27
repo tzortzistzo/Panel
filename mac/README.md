@@ -1,4 +1,4 @@
-# Flux for the Mac
+# Flux for the Mac 
 
 Apple silicon, macOS 14 or newer. Built by GitHub's Mac (Actions, "mac"); on a Mac with Xcode's command-line tools: `./build.sh`, result in `out/`.
 
