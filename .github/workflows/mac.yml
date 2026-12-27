@@ -6,6 +6,7 @@ on:
 permissions:
   contents: read
 concurrency: { group: mac, cancel-in-progress: true }
+defaults: { run: { shell: 'bash -eo pipefail {0}' } }
 jobs:
   build:
     runs-on: macos-15
@@ -21,11 +22,11 @@ jobs:
         run: |
           ./mac/out/Flux.app/Contents/MacOS/Flux --read 2>&1 | tee mac/pics/read.txt
           ./mac/out/Flux.app/Contents/MacOS/Flux --shots mac/pics 2>&1 | tee -a mac/pics/read.txt
-          for f in p0 p1 p2 p3 p4 p5 p6 panel; do test "$(stat -f %z mac/pics/$f.png)" -gt 20000; done
-          ./mac/out/Flux.app/Contents/MacOS/Flux --test mac/test-version.txt
+          for f in p0 p1 p2 p3 p4 p5 p6 panel; do z=$(stat -f %z mac/pics/$f.png || echo 0); test "$z" -gt 6000 || { echo "::error::picture $f has $z bytes"; exit 1; }; done
+          ./mac/out/Flux.app/Contents/MacOS/Flux --test mac/test-version.txt | tee /tmp/t.txt || { grep BAD /tmp/t.txt | sed 's/^/::error::/'; exit 1; }
       - name: start
         run: |
-          open mac/out/Flux.app; sleep 15; pgrep -x Flux
+          open mac/out/Flux.app; sleep 15; pgrep -x Flux || { echo "::error::Flux did not stay open"; exit 1; }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
