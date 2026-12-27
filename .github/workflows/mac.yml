@@ -1,14 +1,31 @@
 name: mac
 on:
   push:
-    paths: ['mac/**', '.github/workflows/mac.yml']
+    paths: ['mac/src/**', 'mac/res/**', 'mac/build.sh', 'mac/VERSION', '.github/workflows/mac.yml']
   workflow_dispatch:
 permissions:
   contents: read
+concurrency: { group: mac, cancel-in-progress: true }
 jobs:
   build:
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - run: sw_vers; swift --version; ls mac || true
+      - name: build
+        run: |
+          mkdir -p mac/pics
+          sw_vers | tee mac/pics/log.txt; swift --version 2>&1 | tee -a mac/pics/log.txt
+          ./mac/build.sh 2>&1 | tee -a mac/pics/log.txt
+      - name: look
+        run: |
+          ./mac/out/Flux.app/Contents/MacOS/Flux --read 2>&1 | tee mac/pics/read.txt
+          ./mac/out/Flux.app/Contents/MacOS/Flux --shots mac/pics 2>&1 | tee -a mac/pics/read.txt
+          sudo ./mac/out/Flux.app/Contents/MacOS/flux-fand & sleep 12; printf 'Q\n' | nc -U -w 2 /var/run/com.flux.fand.sock | tee -a mac/pics/read.txt || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac
+          path: |
+            mac/pics
+            mac/out/*.zip
