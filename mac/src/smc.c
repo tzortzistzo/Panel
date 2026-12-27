@@ -1,5 +1,6 @@
 /* smc.c: see smc.h */
 #include "smc.h"
+#include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
 #include <math.h>
 #include <string.h>

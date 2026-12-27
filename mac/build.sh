@@ -2,13 +2,14 @@
 # builds mac/out/Flux.app and Flux-mac-<version>.zip (on a Mac, or GitHub's: .github/workflows/mac.yml)
 set -eo pipefail
 cd "$(dirname "$0")"
-V=$(cat VERSION); T=arm64-apple-macos14.0; O=out; A=$O/Flux.app/Contents
+F=; V=$(cat VERSION); T=arm64-apple-macos14.0; O=out; A=$O/Flux.app/Contents
 rm -rf $O; mkdir -p $A/MacOS $A/Resources $O/o
-clang -target $T -Os -Wall -Wextra -c src/smc.c -o $O/o/smc.o
-clang -target $T -Os -Wall -Wextra -c src/hw.c -o $O/o/hw.o
-clang -target $T -Os -Wall -Wextra src/fand.c src/smc.c -framework IOKit -framework CoreFoundation -o $A/MacOS/flux-fand
+clang -target $T -Os -Wall -Wextra -c src/smc.c -o $O/o/smc.o || F=1
+clang -target $T -Os -Wall -Wextra -c src/hw.c -o $O/o/hw.o || F=1
+clang -target $T -Os -Wall -Wextra src/fand.c src/smc.c -framework IOKit -framework CoreFoundation -o $A/MacOS/flux-fand || F=1
 swiftc -target $T -swift-version 5 -O -whole-module-optimization -import-objc-header src/hw.h src/Core.swift src/UI.swift src/main.swift $O/o/smc.o $O/o/hw.o \
-  -framework AppKit -framework SwiftUI -framework IOKit -framework ServiceManagement -framework UserNotifications -framework CryptoKit -o $A/MacOS/Flux
+  -framework AppKit -framework SwiftUI -framework IOKit -framework ServiceManagement -framework UserNotifications -framework CryptoKit -o $A/MacOS/Flux || F=1
+[ -z "$F" ]
 cp res/*.ttf res/flux_wordmark.png $A/Resources/
 mkdir $O/i.iconset
 for s in 16 32 128 256 512; do sips -z $s $s res/icon.png --out $O/i.iconset/icon_${s}x$s.png >/dev/null; sips -z $((s*2)) $((s*2)) res/icon.png --out $O/i.iconset/icon_${s}x$s@2x.png >/dev/null; done

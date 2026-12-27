@@ -1,5 +1,6 @@
 /* hw.c: see hw.h */
 #include "hw.h"
+#include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOCFPlugIn.h>
 #include <IOKit/IOKitLib.h>
 #include <dlfcn.h>

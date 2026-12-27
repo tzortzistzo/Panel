@@ -28,7 +28,8 @@ struct Corners: Shape {
     func path(in r: CGRect) -> Path {
         var p = Path(); let l: CGFloat = 8, o: CGFloat = 3
         let a = r.insetBy(dx: -o, dy: -o)
-        for (x, y, sx, sy) in [(a.minX, a.minY, 1.0, 1.0), (a.maxX, a.minY, -1, 1), (a.minX, a.maxY, 1, -1), (a.maxX, a.maxY, -1, -1)] {
+        let c: [(CGFloat, CGFloat, CGFloat, CGFloat)] = [(a.minX, a.minY, 1, 1), (a.maxX, a.minY, -1, 1), (a.minX, a.maxY, 1, -1), (a.maxX, a.maxY, -1, -1)]
+        for (x, y, sx, sy) in c {
             p.move(to: CGPoint(x: x + l * sx, y: y)); p.addLine(to: CGPoint(x: x, y: y)); p.addLine(to: CGPoint(x: x, y: y + l * sy))
         }
         return p
@@ -121,7 +122,9 @@ struct Graph: View {
                 g.stroke(p, with: .color(C.line), lineWidth: 1)
                 g.draw(Text(f0(hi - (hi - lo) * Double(k) / 2, unit)).font(mono(9, false)).foregroundColor(C.faint), at: CGPoint(x: 2, y: y + (k == 2 ? -7 : 7)), anchor: .leading)
             }
-            let p = v.enumerated().filter { $0.element.isFinite }.map { CGPoint(x: z.width * CGFloat($0.offset) / CGFloat(max(1, v.count - 1)), y: z.height * CGFloat(1 - min(1, max(0, ($0.element - lo) / (hi - lo))))) }
+            var p: [CGPoint] = []
+            let W = Double(z.width) / Double(max(1, v.count - 1)), Hh = Double(z.height)
+            for (i, x) in v.enumerated() where x.isFinite { p.append(CGPoint(x: W * Double(i), y: Hh * (1 - min(1, max(0, (x - lo) / (hi - lo)))))) }
             guard p.count > 1 else { return }
             var l = Path(); l.addLines(p)
             var a = l; a.addLine(to: CGPoint(x: p.last!.x, y: z.height)); a.addLine(to: CGPoint(x: p[0].x, y: z.height)); a.closeSubpath()
@@ -254,12 +257,12 @@ struct CurveGraph: View {
     @ObservedObject var m: Model
     var c: Curve
     @State private var grab: Int? = nil
-    @State private var gid: UUID? = nil
     let x0 = 30.0, x1 = 100.0
     var body: some View {
         GeometryReader { g in
-            let L = 38.0, B = 20.0, w = g.size.width - L - 8, h = g.size.height - B - 8
-            let X = { (t: Double) in L + w * (t - x0) / (x1 - x0) }, Y = { (p: Double) in 8 + h * (1 - p / 100) }
+            let L: Double = 38, w: Double = Double(g.size.width) - 46, h: Double = Double(g.size.height) - 28
+            let X: (Double) -> Double = { t in L + w * (t - x0) / (x1 - x0) }
+            let Y: (Double) -> Double = { p in 8 + h * (1 - p / 100) }
             Canvas { q, _ in
                 for k in 0...4 { var p = Path(); let y = Y(Double(k) * 25); p.move(to: CGPoint(x: L, y: y)); p.addLine(to: CGPoint(x: L + w, y: y)); q.stroke(p, with: .color(C.line)); q.draw(Text("\(k * 25)%").font(mono(9.5, false)).foregroundColor(C.faint), at: CGPoint(x: L - 6, y: y), anchor: .trailing) }
                 for t in stride(from: x0, through: x1, by: 10) { q.draw(Text("\(Int(t))\u{00B0}").font(mono(9.5, false)).foregroundColor(C.faint), at: CGPoint(x: X(t), y: 8 + h + 12)) }
@@ -280,17 +283,18 @@ struct CurveGraph: View {
                 }
             }.contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0).onChanged { e in
-                let n = CGPoint(x: x0 + (e.location.x - L) / w * (x1 - x0), y: (1 - (e.location.y - 8) / h) * 100)
+                let nt: Double = x0 + (Double(e.location.x) - L) / w * (x1 - x0), np: Double = (1 - (Double(e.location.y) - 8) / h) * 100
                 if grab == nil {
-                    let d = c.pts.indices.min { hypot(X(c.pts[$0].t) - e.startLocation.x, Y(c.pts[$0].p) - e.startLocation.y) < hypot(X(c.pts[$1].t) - e.startLocation.x, Y(c.pts[$1].p) - e.startLocation.y) }
-                    guard let d, hypot(X(c.pts[d].t) - e.startLocation.x, Y(c.pts[d].p) - e.startLocation.y) < 22 else { return }
-                    grab = d; gid = c.id
+                    let sx = Double(e.startLocation.x), sy = Double(e.startLocation.y)
+                    let far: [Double] = c.pts.map { hypot(X($0.t) - sx, Y($0.p) - sy) }
+                    guard let near = far.min(), near < 22, let d = far.firstIndex(of: near) else { return }
+                    grab = d
                 }
                 guard let i = grab, hypot(e.translation.width, e.translation.height) > 2 else { return }
                 m.change(c.id) { k in
                     guard k.pts.indices.contains(i) else { return }
                     let lo = i > 0 ? k.pts[i - 1] : CurvePt(t: x0 - 1, p: 0), hi = i < k.pts.count - 1 ? k.pts[i + 1] : CurvePt(t: x1 + 1, p: 100)
-                    k.pts[i] = CurvePt(t: min(hi.t - 1, max(lo.t + 1, Double(n.x).rounded())), p: min(hi.p, max(lo.p, Double(n.y).rounded())))
+                    k.pts[i] = CurvePt(t: min(hi.t - 1, max(lo.t + 1, nt.rounded())), p: min(hi.p, max(lo.p, np.rounded())))
                 }
             }.onEnded { _ in grab = nil })
         }
@@ -373,15 +377,16 @@ struct AppsPage: View {
     @ObservedObject var m: Model
     @State private var by = 0
     @State private var ask: AppUse? = nil
+    func key(_ a: AppUse) -> Double { by == 0 ? a.watts + a.cpu / 1e6 : by == 1 ? a.cpu : a.mem }
     var body: some View {
-        let l = m.apps.sorted { by == 0 ? ($0.watts, $0.cpu) > ($1.watts, $1.cpu) : by == 1 ? $0.cpu > $1.cpu : $0.mem > $1.mem }.prefix(16)
-        let top = max(0.001, l.map { by == 0 ? $0.watts : by == 1 ? $0.cpu : $0.mem }.max() ?? 1)
+        let l = Array(m.apps.sorted { key($0) > key($1) }.prefix(16))
+        let top = max(0.001, l.map(key).max() ?? 1)
         VStack(alignment: .leading, spacing: 14) {
             HStack { Seg(items: [(0, "Power"), (1, "CPU"), (2, "Memory")], sel: $by); Spacer(); Text(String(format: "Memory %.1f of %.0f GB \u{00B7} swap %.1f GB", m.s.mem.used, m.s.mem.total, m.s.mem.swap)).font(ui(11.5)).foregroundStyle(m.s.mem.level >= 4 ? C.red : m.s.mem.level == 2 ? C.amber : C.sub) }
             Card(pad: 8) {
                 HStack { Text("App").frame(maxWidth: .infinity, alignment: .leading); Text("Power").frame(width: 74, alignment: .trailing); Text("CPU").frame(width: 66, alignment: .trailing); Text("Memory").frame(width: 78, alignment: .trailing); Color.clear.frame(width: 62, height: 1) }.font(ui(11)).foregroundStyle(C.faint).padding(.horizontal, 8).padding(.vertical, 6)
                 if l.isEmpty { Text("Measuring\u{2026}").font(ui(12)).foregroundStyle(C.faint).padding(20).frame(maxWidth: .infinity) }
-                ForEach(Array(l)) { a in
+                ForEach(l) { a in
                     HStack {
                         HStack(spacing: 9) {
                             Group { if let i = a.icon { Image(nsImage: i).resizable() } else { Image(systemName: "terminal").foregroundStyle(C.faint) } }.frame(width: 18, height: 18)
@@ -393,7 +398,7 @@ struct AppsPage: View {
                         val(a.mem >= 1 ? f1(a.mem, " GB") : f0(a.mem * 1024, " MB"), C.sub).frame(width: 78, alignment: .trailing)
                         Group { if a.regular && a.id != Int(ProcessInfo.processInfo.processIdentifier) { Button("Quit") { ask = a }.buttonStyle(Btn()) } else { Color.clear.frame(height: 28) } }.frame(width: 62, alignment: .trailing)
                     }.padding(.horizontal, 8).padding(.vertical, 3)
-                        .background(alignment: .leading) { GeometryReader { g in Rectangle().fill(Color.white.opacity(0.035)).frame(width: g.size.width * min(1, (by == 0 ? a.watts : by == 1 ? a.cpu : a.mem) / top)) } }
+                        .background(alignment: .leading) { GeometryReader { g in Rectangle().fill(Color.white.opacity(0.035)).frame(width: g.size.width * min(1, key(a) / top)) } }
                 }
             }
             Text("An app counts with all its helper processes. macOS's own system processes are not listed: they can't be read without administrator rights.").font(ui(11)).foregroundStyle(C.faint)
