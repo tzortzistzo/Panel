@@ -17,7 +17,9 @@ jobs:
         run: |
           mkdir -p mac/pics
           sw_vers | tee mac/pics/log.txt; swift --version 2>&1 | tee -a mac/pics/log.txt
-          ./mac/build.sh 2>&1 | tee -a mac/pics/log.txt
+          ./mac/build.sh 2>&1 | tee -a mac/pics/log.txt || {
+            grep -hE "error:|Undefined|ld:|\", referenced" mac/pics/log.txt | sed "s#$PWD/##" | sort -u | head -40 | cut -c1-260 | awk '{printf "%s%%0A", $0} END {print ""}' | sed 's/^/::error::/'
+            exit 1; }
       - name: look
         run: |
           ./mac/out/Flux.app/Contents/MacOS/Flux --read 2>&1 | tee mac/pics/read.txt
