@@ -224,7 +224,10 @@ final class Model: ObservableObject {
     @Published var fanNote = ""
     @Published var log: [LogLine] = []
     @Published var ssd = SsdS()
-    @Published var awakeUntil: Date? = nil, awakeOn = false, awakePid: Int32 = 0, awakeName = ""
+    @Published var awakeUntil: Date? = nil
+    @Published var awakeOn = false
+    @Published var awakePid: Int32 = 0
+    @Published var awakeName = ""
     @Published var upd = ""                                               // the updater's line
     @Published var updVer = ""
     @Published var disk = (free: 0.0, total: 0.0)
