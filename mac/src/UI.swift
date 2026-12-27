@@ -314,6 +314,7 @@ struct FansPage: View {
                             if i > 0 { Rule() }
                             fan(i, m.cfg.linked && n > 1 ? "Fans" : "Fan \(i + 1)").dim(m.helper != 1)
                         }
+                        if !m.cfg.linked && n > 1 { Text("On M3 and M4 macOS hands over both fans together. If only one is on Auto, it turns like the other.").font(ui(11)).foregroundStyle(C.faint).fixedSize(horizontal: false, vertical: true).padding(.top, 10) }
                     }
                     Card { VStack(spacing: 12) { ForEach(m.s.fans) { f in
                         VStack(spacing: 7) {

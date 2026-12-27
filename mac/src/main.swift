@@ -138,10 +138,24 @@ if a.count > 2, a[1] == "--shots" { app.setActivationPolicy(.accessory); shots(a
 if a.count > 1, a[1] == "--read" {                                         // the readings once, as text (the build runs it)
     let r = Reader(); print("temps", r.temps(), "fans", r.fans(), "bat", r.battery().ok, "gpu", r.gpu(), "mem", r.mem(), "cores", r.cores().count, "keys", r.allT.count)
     var p = [ProcS](repeating: ProcS(), count: 4096); print("procs", hw_procs(&p, 4096)); var x = SsdS(); hw_ssd(&x); print("ssd", x)
-    // the curve logic
-    var f = Follow(); let q = builtins[1]
-    print("cold", f.step(q, 40, 2) as Any); for _ in 0..<20 { _ = f.step(q, 85, 2) }; print("85", f.step(q, 85, 2) as Any); print("cooling", f.step(q, 60, 2) as Any)
     exit(0)
+}
+if a.count > 1, a[1] == "--test" {                                         // the build fails when one of these does
+    var n: Int32 = 0
+    func ck(_ ok: Bool, _ t: String) { print(ok ? "ok  " : "BAD ", t); if !ok { n += 1 } }
+    var f = Follow(); let q = builtins[1]
+    ck(f.step(q, 40, 2) == nil, "cold: macOS has the fans")
+    for _ in 0..<30 { _ = f.step(q, 85, 2) }
+    ck(abs((f.step(q, 85, 2) ?? 0) - 72) < 1, "85 degrees: 72%")
+    ck((f.step(q, 60, 2) ?? 0) > 60, "cooling: slows down gently")
+    ck(f.step(q, .nan, 2) == nil, "no reading: macOS has the fans")
+    var c = q; c.pts = pts([(80, 50), (40, 90), (200, -5)]); c.tidy()
+    ck(c.pts.map(\.t) == [40, 80, 100] && c.pts.map(\.p) == [90, 90, 90], "a bad curve is put in order")
+    let m = Model.shared; m.demo = true; m.change(q.id) { $0.pts[0].p = 5 }
+    ck(m.cfg.custom.count == 1 && builtins[1].pts[0].p == 0 && m.cfg.set[0].curve == m.cfg.custom[0].id, "changing a ready-made curve makes a copy")
+    ck((try? JSONDecoder().decode(FanCfg.self, from: JSONEncoder().encode(m.cfg))) == m.cfg, "settings are kept")
+    if a.count > 2, let d = FileManager.default.contents(atPath: a[2]) { ck(Updater.parse(d)?.ver == "9.9.9", "a signed update is taken"); ck(Updater.parse(Data(String(decoding: d, as: UTF8.self).replacingOccurrences(of: "9.9.9", with: "9.9.8").utf8)) == nil, "a changed one is refused") }
+    exit(n)
 }
 let del = App()
 app.delegate = del

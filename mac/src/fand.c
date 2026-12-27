@@ -10,7 +10,7 @@
  * What keeps the Mac safe, whatever Flux does:
  *   - a speed is always held between the fan's own minimum and maximum;
  *   - no word from Flux for 10 seconds (it quit, crashed, the Mac slept): the fans go back to macOS;
- *   - the helper reads the temperatures itself: at 100 deg C a held fan runs at its maximum, and with no reading it is let go;
+ *   - the helper reads the temperatures itself: after 3 seconds at 100 deg C a held fan runs at its maximum, and with no reading it is let go;
  *   - ending in any way gives the fans back; if it is killed, launchd starts it again and it does so then (the marker file). */
 #include "smc.h"
 #include <errno.h>
@@ -37,7 +37,7 @@
 
 enum { ST_AUTO, ST_TAKING, ST_HELD, ST_FAILED };
 static struct { int st; double want, min, max, since; char md[5]; } g_f[MAXFAN];
-static int g_n, g_ftst, g_releasing;
+static int g_n, g_ftst, g_releasing, g_over;
 static double g_last, g_hot = NAN;
 static char g_key[96][5];
 static int g_nkey;
@@ -73,13 +73,17 @@ static void heat(void)                                    /* the hottest of the 
     double m = NAN;
     for (int i = 0; i < g_nkey; i++) { double t = smc_num(g_key[i]); if (t > 5 && t < 130 && !(t <= m)) m = t; }
     g_hot = m;
+    static double since;                                  /* hot: for 3 seconds, not for one spike; over again below 93 */
+    if (!(m >= HOT)) since = 0; else if (!since) since = now();
+    if (since && now() - since >= 3) g_over = 1;
+    if (g_over && m < 93) { g_over = 0; if (!strcmp(g_note, "hot")) g_note = "-"; }
 }
 static int manual(int i) { return smc_num(g_f[i].md) == 1; }
 
 static void hold(int i)                                   /* once a tick: take the fan, or keep it */
 {
     double rpm = g_f[i].want;
-    if (g_hot >= HOT) { rpm = g_f[i].max; g_note = "hot"; }
+    if (g_over) { rpm = g_f[i].max; g_note = "hot"; }
     if (rpm < g_f[i].min) rpm = g_f[i].min;
     if (rpm > g_f[i].max) rpm = g_f[i].max;
     if (!manual(i)) {
@@ -156,6 +160,11 @@ static void serve(int s)
             while (m < g_n) { r[m] = strtod(p, &e); if (e == p) break; if (!isfinite(r[m]) || r[m] < 0) bad = 1; p = e; m++; }
             if (m == g_n && !bad) {
                 int any = 0;
+                double top = 0;                           /* M3 and M4: once macOS has let go, it may look after neither fan. One that
+                                                             isn't asked for then turns like the fastest that is */
+                for (int i = 0; i < g_n; i++) if (r[i] > 0 && g_f[i].max > g_f[i].min) { double p1 = (r[i] - g_f[i].min) / (g_f[i].max - g_f[i].min); if (p1 > top) top = p1; any = 1; }
+                if (any && g_ftst) for (int i = 0; i < g_n; i++) if (r[i] <= 0) r[i] = g_f[i].min + (g_f[i].max - g_f[i].min) * (top > 1 ? 1 : top);
+                any = 0;
                 for (int i = 0; i < g_n; i++) {
                     if (g_f[i].st == ST_FAILED) continue;   /* the same wish again doesn't try forever: A first */
                     g_f[i].want = r[i];
@@ -163,7 +172,7 @@ static void serve(int s)
                 }
                 if (any && access(MARK, F_OK)) { FILE *f = fopen(MARK, "w"); if (f) fclose(f); }
                 g_last = now();
-                if (strcmp(g_note, "refused")) g_note = "-";
+                if (strcmp(g_note, "refused") && strcmp(g_note, "hot")) g_note = "-";
             }
         }
         char o[400];

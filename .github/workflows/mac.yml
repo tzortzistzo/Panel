@@ -21,7 +21,11 @@ jobs:
         run: |
           ./mac/out/Flux.app/Contents/MacOS/Flux --read 2>&1 | tee mac/pics/read.txt
           ./mac/out/Flux.app/Contents/MacOS/Flux --shots mac/pics 2>&1 | tee -a mac/pics/read.txt
-          sudo ./mac/out/Flux.app/Contents/MacOS/flux-fand & sleep 12; printf 'Q\n' | nc -U -w 2 /var/run/com.flux.fand.sock | tee -a mac/pics/read.txt || true
+          for f in p0 p1 p2 p3 p4 p5 p6 panel; do test "$(stat -f %z mac/pics/$f.png)" -gt 20000; done
+          ./mac/out/Flux.app/Contents/MacOS/Flux --test mac/test-version.txt
+      - name: start
+        run: |
+          open mac/out/Flux.app; sleep 15; pgrep -x Flux
       - uses: actions/upload-artifact@v4
         if: always()
         with:
