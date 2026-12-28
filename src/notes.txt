@@ -624,3 +624,6 @@ v2.9.158
 
 v2.9.159
 - Volts: when the Curve Optimizer isn't what you saved, the line says what yours was, so it can be set again in the BIOS.
+
+v2.9.160
+- Alarm: a new sound, a low call of two notes instead of beeps; once and quietly for a warning. For a drive, Windows' voice then says "SSD, NVMe error. Check logs". Test sound plays both.

@@ -8,6 +8,8 @@
 #include <cfgmgr32.h>
 #include <winioctl.h>
 #include <mmsystem.h>
+#include <ole2.h>
+#include <oleauto.h>
 #include <strsafe.h>
 #include <immintrin.h>
 #include <math.h>
@@ -579,31 +581,71 @@ void faultAccept(void)
 /* ---------------------------------------------------------------- sound: made here, so it doesn't depend on Windows' sound scheme */
 static int g_snd = 1;
 static volatile LONG g_playing;
-static short g_wavData[2][22050 * 4];
 static BYTE *g_wav[2];
+static volatile LONG g_say;                              /* a drive: after the sound, a voice says so */
+/* 2.9.160: a low, wide call of two notes, with a little room around it: three times and loud for a fault, once and quiet for a
+ * warning. Struck tones (partials that die away one after the other), not beeps. */
 static void wavMake(int k)
 {
-    enum { R = 22050 };
-    static const struct { int hz, ms; } a[2][7] = { { { 660, 170 }, { 880, 260 } }, { { 988, 170 }, { 740, 170 }, { 988, 170 }, { 740, 170 }, { 988, 170 }, { 740, 300 } } };
-    int rep = k ? 3 : 1, cap = (int)ARRAYSIZE(g_wavData[0]), n = 0;
-    for (int r = 0; r < rep; r++) {
-        for (int i = 0; i < 7 && a[k][i].hz; i++) {
-            int m = a[k][i].ms * R / 1000;
-            for (int s = 0; s < m && n < cap; s++) {
-                float e = s < 120 ? s / 120.0f : m - s < 900 ? (m - s) / 900.0f : 1, w = 6.2831853f * a[k][i].hz * s / R;
-                g_wavData[k][n++] = (short)((k ? 15000 : 9000) * e * (0.8f * sinf(w) + 0.2f * sinf(3 * w)));
-            }
-        }
-        for (int s = 0; r + 1 < rep && s < R / 6 && n < cap; s++) g_wavData[k][n++] = 0;
-    }
+    enum { R = 44100 };
+    static const struct { float r, l, d; } P[5] = { { 1, 1, 0.75f }, { 1.004f, 0.8f, 0.75f }, { 2, 0.35f, 0.5f }, { 3, 0.12f, 0.3f }, { 0.5f, 0.35f, 0.8f } };
+    static const struct { float at, hz, g; } T[4] = { { 0, 440, 1 }, { 0, 659.3f, 0.5f }, { 0.38f, 349.2f, 1.1f }, { 0.38f, 523.3f, 0.5f } };
+    int rep = k ? 3 : 1, n = (int)((k ? 5.0f : 2.2f) * R);
+    float *b = calloc((size_t)n, sizeof *b), *c = calloc(4 * 2600, sizeof *c), top = 0.001f;
     DWORD bytes = (DWORD)n * 2;
-    BYTE *b = malloc(44 + bytes);
-    if (!b) return;
+    BYTE *w = malloc(44 + bytes);
+    if (!b || !c || !w) { free(b); free(c); free(w); return; }
+    for (int r = 0; r < rep; r++) for (int t = 0; t < 4; t++) for (int p = 0; p < 5; p++) {
+        int s0 = (int)((r * 1.35f + T[t].at) * R);
+        for (int i = 0; i < 3 * R && s0 + i < n; i++) {
+            float x = (float)i / R, e = expf(-x / P[p].d * 3) * (x < 0.004f ? x / 0.004f : 1);
+            b[s0 + i] += T[t].g * P[p].l * e * sinf(6.2831853f * T[t].hz * P[p].r * x);
+        }
+    }
+    static const int d[4] = { 1687, 1931, 2203, 2473 };
+    int q[4] = { 0 };
+    for (int i = 0; i < n; i++) {
+        float o = 0;
+        for (int m = 0; m < 4; m++) { float *y = c + m * 2600 + q[m], v = *y; *y = b[i] + v * 0.62f; q[m] = (q[m] + 1) % d[m]; o += v; }
+        b[i] += o * 0.07f;
+        if (fabsf(b[i]) > top) top = fabsf(b[i]);
+    }
     struct { char riff[4]; DWORD sz; char wf[8]; DWORD fsz; WORD fmt, ch; DWORD rate, bps; WORD al, bits; char d[4]; DWORD dsz; } hd =
         { { 'R', 'I', 'F', 'F' }, 36 + bytes, { 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ' }, 16, 1, 1, R, R * 2, 2, 16, { 'd', 'a', 't', 'a' }, bytes };
-    memcpy(b, &hd, 44);
-    memcpy(b + 44, g_wavData[k], bytes);
-    g_wav[k] = b;
+    memcpy(w, &hd, 44);
+    for (int i = 0; i < n; i++) {
+        float f = i > n - R / 5 ? (float)(n - i) / (R / 5) : 1;
+        short v = (short)((k ? 25000 : 11000) * f * b[i] / top);
+        memcpy(w + 44 + 2 * i, &v, 2);
+    }
+    free(b); free(c);
+    g_wav[k] = w;
+}
+/* Windows' own voice (SAPI), an English one if there is one. 1 when it spoke */
+static int say(const wchar_t *text)
+{
+    CLSID id;
+    IDispatch *v = NULL;
+    DISPID m;
+    LPOLESTR nm = (LPOLESTR)L"Speak";
+    int ok = 0, co = SUCCEEDED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED));
+    if (SUCCEEDED(CLSIDFromProgID(L"SAPI.SpVoice", &id)) && SUCCEEDED(CoCreateInstance(&id, NULL, CLSCTX_INPROC_SERVER, &IID_IDispatch, (void **)&v)) && v) {
+        if (SUCCEEDED(v->lpVtbl->GetIDsOfNames(v, &IID_NULL, &nm, 1, LOCALE_USER_DEFAULT, &m)))
+            for (int plain = 0; plain < 2 && !ok; plain++) {
+                wchar_t x[300];
+                if (plain) lstrcpynW(x, text, 300); else StringCchPrintfW(x, 300, L"<voice required=\"Language=409\"><rate speed=\"-1\">%ls</rate></voice>", text);
+                VARIANTARG a[2];
+                VariantInit(&a[0]); VariantInit(&a[1]);
+                a[1].vt = VT_BSTR; a[1].bstrVal = SysAllocString(x);
+                a[0].vt = VT_I4; a[0].lVal = plain ? 16 : 8;   /* 16: as it stands, 8: the text holds XML */
+                DISPPARAMS dp = { a, NULL, 2, 0 };
+                ok = SUCCEEDED(v->lpVtbl->Invoke(v, m, &IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_METHOD, &dp, NULL, NULL, NULL));
+                VariantClear(&a[1]);
+            }
+        v->lpVtbl->Release(v);
+    }
+    if (co) CoUninitialize();
+    return ok;
 }
 static DWORD WINAPI soundThread(LPVOID p)
 {
@@ -616,12 +658,15 @@ static DWORD WINAPI soundThread(LPVOID p)
     if (!g_wav[k]) wavMake(k);
     if (!play || !g_wav[k] || !play((LPCWSTR)g_wav[k], NULL, SND_MEMORY | SND_SYNC | SND_NODEFAULT))
         for (int i = 0; i < (k ? 3 : 1); i++) { MessageBeep(MB_ICONHAND); Sleep(900); }
+    if (InterlockedExchange(&g_say, 0)) say(L"S S D, N V M E error. Check logs.");
     InterlockedExchange(&g_playing, 0);
     return 0;
 }
+void faultSoundDrive(void) { g_say = 1; }                /* before faultSound */
 void faultSound(int sev, int force)
 {
-    if (sev < 1 || (!g_snd && !force) || InterlockedExchange(&g_playing, 1)) return;
+    if (sev < 1 || (!g_snd && !force)) { g_say = 0; return; }
+    if (InterlockedExchange(&g_playing, 1)) return;
     HANDLE h = CreateThread(NULL, 0, soundThread, (LPVOID)(INT_PTR)(sev >= 2), 0, NULL);
     if (h) CloseHandle(h); else InterlockedExchange(&g_playing, 0);
 }

@@ -5249,8 +5249,10 @@ static void drivePopup(const wchar_t *title, const wchar_t *msg)
 /* a fault: the sound (faults.c), a notification with its text, the amber Logs tab. sev 1 soft, 2 the alarm */
 static void faultAlarm(int sev, const wchar_t *title, const wchar_t *msg)
 {
+    int drive = !wcsncmp(title, L"A drive", 7) || !wcsncmp(title, L"A volume", 8);
+    if (drive) faultSoundDrive();
     faultSound(sev, 0);
-    if (!wcsncmp(title, L"A drive", 7) || !wcsncmp(title, L"A volume", 8)) drivePopup(title, msg);
+    if (drive) drivePopup(title, msg);
     repEvent(sev, title, msg);                           /* the history for the warranty report (2.9.156) */
     if (g_trayOk) {
         g_nid.uFlags = NIF_INFO;
@@ -7613,7 +7615,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             break;
         }
         case H_FSOUND: faultSoundSet(!faultSoundOn()); redraw(); break;
-        case H_FTEST: faultSound(2, 1); break;
+        case H_FTEST: faultSoundDrive(); faultSound(2, 1); break;   /* with the voice, as for a drive */
         case H_FACCEPT: faultAccept(); logAdd(LG_INFO, L"The values of today are the new normal"); redraw(); break;
         case H_LOGFILT: if (val == 0 || val == 1) { g_logFilt = val; redraw(); } break;
         case H_UPDCHECK: g_updNow = 1; updCheckNow(); redraw(); break;   /* found: install at once (asked for by this click) */
