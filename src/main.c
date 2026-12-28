@@ -8300,7 +8300,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
         }
         if (!had) {
             static const wchar_t *once[] = { L"FanNames2", L"NoctuaNames1", L"NoctuaCurves1", L"NoctuaCurves2", L"NoctuaCurves3", L"NoctuaCurves4",
-                                             L"TopCurveM4", L"TopCurveP2", L"RadCurve5", L"MoreAir163", L"GpuQuiet2", L"FanFix104", L"FanFix100" };
+                                             L"TopCurveM4", L"TopCurveP2", L"RadCurve5", L"MoreAir163", L"MoreAir164", L"GpuQuiet2", L"FanFix104", L"FanFix100" };
             for (int i = 0; i < (int)ARRAYSIZE(once); i++) regSet(once[i], 1);
             g_freshInstall = 1;
         }
@@ -8535,6 +8535,21 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
         saveFanCfg();
         saveSettings();
         regSet(L"MoreAir163", 1);
+    }
+    if (!regGet(L"MoreAir164", 0)) {                    /* 2.9.164, once: top and front fans +3% more at every point under 100% (the user asked) */
+        for (int k = 0; k < 2; k++) {
+            Curve *c = k ? &curProf()->fan : &g_fcfg.c[FT_CHASSIS].cv;
+            wchar_t was[160] = L"", now[160] = L"", p[16];
+            for (int i = 0; i < c->n; i++) { swprintf(p, 16, L"%d/%d ", c->x[i], c->y[i]); lstrcatW(was, p); }
+            for (int i = 0; i < c->n; i++) if (c->y[i] < 100) c->y[i] = (unsigned char)(c->y[i] + 3 > 100 ? 100 : c->y[i] + 3);
+            for (int i = 0; i < c->n; i++) { swprintf(p, 16, L"%d/%d ", c->x[i], c->y[i]); lstrcatW(now, p); }
+            logAdd(LG_INFO, L"%ls fans +3%%: was %ls\x2192 now %ls", k ? L"Front" : L"Top", was, now);
+        }
+        lkSetSettings(&g_set);
+        fanSetCfg(&g_fcfg);
+        saveFanCfg();
+        saveSettings();
+        regSet(L"MoreAir164", 1);
     }
     g_gpuQuiet = regGet(L"GpuQuiet", 0) != 0;
     {
