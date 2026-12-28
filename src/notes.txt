@@ -618,3 +618,6 @@ v2.9.156 (any fans and cooler on a supported board, warranty report, signed upda
 v2.9.157
 - Logs: when a device that Windows reported with a problem code works again (its driver went in), the log says so within a minute or so. The old lines stay, as history.
 - Drive link: "slot x-1" is no longer written on boards that don't tell what the slot can do.
+
+v2.9.158
+- Drives: a fault of a drive (fewer PCIe lanes, a slower link, gone, read errors, worn out) also opens a window that stays on top until it is closed, with what to do. Nothing else opens one.

@@ -5217,10 +5217,40 @@ static DWORD WINAPI linkThread(LPVOID unused)
     }
     return 0;
 }
+/* a drive's fault also gets a window that stays until it is closed (2.9.158): only drives do. On its own thread, on top, and
+ * without taking the keyboard from a game */
+static volatile LONG g_popN;
+static DWORD WINAPI popThread(LPVOID p)
+{
+    wchar_t *t = p;                                      /* title, then text */
+    MessageBoxW(NULL, t + 100, t, MB_OK | MB_ICONWARNING | MB_TOPMOST);
+    free(t);
+    InterlockedDecrement(&g_popN);
+    return 0;
+}
+static void drivePopup(const wchar_t *title, const wchar_t *msg)
+{
+    if (g_popN >= 4) return;
+    wchar_t *t = calloc(900, sizeof(wchar_t));
+    if (!t) return;
+    int slot = wcsstr(title, L"lanes") || wcsstr(title, L"gone") || wcsstr(title, L"slower") || wcsstr(title, L"disappeared");
+    SYSTEMTIME n;
+    GetLocalTime(&n);
+    swprintf(t, 100, L"Flux: %ls", title);
+    swprintf(t + 100, 800, L"%ls\n\n%ls\n\n%02d/%02d/%04d %02d:%02d", msg,
+             slot ? L"What to do: save your work. At the next start open the BIOS and check that the drive is listed and that its M.2 slot's Link Mode is still set by hand "
+                    L"(Gen4 for a Gen4 drive): a BIOS update or reset puts it back to Auto. If it is set and this comes again, write to the shop: the Warranty report in Logs has the dates."
+                  : L"What to do: back up what matters from this drive first. Logs says why this was reported.",
+             n.wDay, n.wMonth, n.wYear, n.wHour, n.wMinute);
+    InterlockedIncrement(&g_popN);
+    HANDLE h = CreateThread(NULL, 0, popThread, t, 0, NULL);
+    if (h) CloseHandle(h); else { InterlockedDecrement(&g_popN); free(t); }
+}
 /* a fault: the sound (faults.c), a notification with its text, the amber Logs tab. sev 1 soft, 2 the alarm */
 static void faultAlarm(int sev, const wchar_t *title, const wchar_t *msg)
 {
     faultSound(sev, 0);
+    if (!wcsncmp(title, L"A drive", 7) || !wcsncmp(title, L"A volume", 8)) drivePopup(title, msg);
     repEvent(sev, title, msg);                           /* the history for the warranty report (2.9.156) */
     if (g_trayOk) {
         g_nid.uFlags = NIF_INFO;
