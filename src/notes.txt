@@ -640,3 +640,6 @@ v2.9.163
 
 v2.9.164
 - Once: top and front fans +3% at every point under 100%. The log has the curves from before.
+
+v2.9.165
+- Once: front fans -2% at every point under 100%. The log has the curve from before.
