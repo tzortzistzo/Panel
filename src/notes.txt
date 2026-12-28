@@ -627,3 +627,6 @@ v2.9.159
 
 v2.9.160
 - Alarm: a new sound, a low call of two notes instead of beeps; once and quietly for a warning. For a drive, Windows' voice then says "SSD, NVMe error. Check logs". Test sound plays both.
+
+v2.9.161
+- Logs, Health: real spaces between the words, and a longer line is set on two whole lines, one drive on each, no longer cut.

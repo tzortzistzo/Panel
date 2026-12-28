@@ -440,9 +440,10 @@ static int fw(int weight) { return weight >= 2 ? FW_BOLD : weight ? FW_SEMIBOLD 
 static float typeSize(float size) { return size <= 11.75f ? 12.0f : size <= 13.75f ? 13.5f : size <= 17.0f ? 15.0f : 20.0f; }
 
 /* Ink: a short reading (starts with a digit, a sign or a dash: "61.4°", "1,204 RPM", "-80 mV", "–") is set in the mono */
+static int g_words;                                     /* set around a text() that is words even if it starts with a digit */
 static int isFigure(const wchar_t *s)
 {
-    if (!s || !s[0] || lstrlenW(s) > 16) return 0;
+    if (g_words || !s || !s[0] || lstrlenW(s) > 16) return 0;
     wchar_t c = s[0];
     return (c >= L'0' && c <= L'9') || c == L'-' || c == L'+' || c == 0x2212 || (c == 0x2013 && !s[1]);
 }
@@ -4684,14 +4685,48 @@ static void selfTick(void)
     g_self.bad = bad;
 }
 #define HRH HRH_                                       /* a Health row: thirteen fit since 2.9.154 */
+/* small words with real spaces between them: at this size Manrope's own space is two or three pixels and the words run together.
+ * Returns the width; draws when c isn't 0 (2.9.161) */
+static float wordsText(const wchar_t *s, float x, float y, float h, ARGB c)
+{
+    float at = 0, gap = typeSize(11) * 0.34f;
+    g_words = 1;
+    while (*s) {
+        while (*s == L' ') s++;
+        wchar_t w[120];
+        int n = 0;
+        while (s[n] && s[n] != L' ' && n < 119) { w[n] = s[n]; n++; }
+        if (!n) break;
+        w[n] = 0;
+        s += n;
+        float ww = textW(w, 11, 0);
+        if (at > 0) at += gap;
+        if (c) text(w, x + at, y, ww + 6, h, 11, 0, c, 0);
+        at += ww;
+    }
+    g_words = 0;
+    return at;
+}
 static void healthRow(float x, float y, const wchar_t *name, const wchar_t *state, ARGB dot, int first)
 {
     if (!first) sep(x, y);
     fillRR(x + 16, y + HRH / 2.0f - 4, 8, 8, 4, dot);
-    text(name, x + 32, y, 104, HRH, 12.5f, 1, T.text, 0);
-    float w = COLW - 138 - 14;
-    if (textW(state, 11.5f, 0) <= w - 2) text(state, x + 138, y, w, HRH, 11.5f, 0, T.sub, 0);
-    else textWrap(state, x + 138, y + 5, w, HRH - 8, 11, T.sub);          /* a longer one: two lines */
+    text(name, x + 32, y, 106, HRH, 12.5f, 1, T.text, 0);
+    float sx = x + 142, w = COLW - 142 - 12;
+    if (wordsText(state, 0, 0, 0, 0) <= w) { wordsText(state, sx, y, HRH, T.sub); return; }
+    /* a longer one: two lines, broken at a middle dot where one fits */
+    wchar_t a[240];
+    const wchar_t *b = NULL;
+    lstrcpynW(a, state, 240);
+    for (int pass = 0; pass < 2 && !b; pass++)
+        for (int i = lstrlenW(a) - 1; i > 0 && !b; i--) {
+            if (a[i] != L' ' || (!pass && a[i + 1] != 0xB7)) continue;
+            a[i] = 0;
+            if (wordsText(a, 0, 0, 0, 0) <= w && (pass || i * 3 > lstrlenW(state))) b = state + i + 1; else a[i] = L' ';
+        }
+    if (b && b[0] == 0xB7 && b[1] == L' ') b += 2;
+    wordsText(a, sx, y + 2.5f, 17, T.sub);
+    if (b) wordsText(b, sx, y + 19.5f, 17, T.sub);
 }
 static void paintLogs(void)
 {
@@ -4730,7 +4765,7 @@ static void paintLogs(void)
         int same = 0;
         float base = last ? hdBaseFor(last, &same) : NAN, v = last ? hdNorm(last) : NAN;
         ARGB d = NONE;
-        if (isnan(v)) lstrcpyW(st, L"Collecting (each day after 4 min at 200 W+)");
+        if (isnan(v)) lstrcpyW(st, L"Collecting: 4 min at 200 W+ a day");
         else if (isnan(base)) { swprintf(st, 160, L"%.1f\x00B0 at 250 W \x00B7 learning the first 3 days", v); d = OK; }
         else { swprintf(st, 160, L"%.1f\x00B0 at 250 W \x00B7 %+.1f\x00B0 against the first days", v, v - base); d = v >= 30 || v - base >= 5 ? WARN : OK; }
         healthRow(x, y, L"GPU hotspot", st, d, 0);
@@ -4791,7 +4826,7 @@ static void paintLogs(void)
             st[0] = 0;
             const LONG v[4] = { w, t, d, bt };
             static const wchar_t *const nm[4] = { L"hardware", L"driver reset", L"drive", L"bad restart" };
-            for (int i = 0; i < 4; i++) if (v[i] > 0) { wchar_t p[50]; swprintf(p, 50, L"%ls%ld %ls", st[0] ? L" \x00B7 " : L"30 days: ", v[i], nm[i]); StringCchCatW(st, ARRAYSIZE(st), p); }
+            for (int i = 0; i < 4; i++) if (v[i] > 0) { wchar_t p[50]; swprintf(p, 50, L"%ls%ld %ls", st[0] ? L" \x00B7 " : L"30 days: ", v[i], i == 3 && v[i] != 1 ? L"bad restarts" : i == 1 && v[i] != 1 ? L"driver resets" : nm[i]); StringCchCatW(st, ARRAYSIZE(st), p); }
         }
         healthRow(x, y, L"Windows log", st, w < 0 ? NONE : w > 0 || t > 0 || d > 0 || bt > 0 ? WARN : OK, 0);
         y += rh;
