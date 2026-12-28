@@ -621,3 +621,6 @@ v2.9.157
 
 v2.9.158
 - Drives: a fault of a drive (fewer PCIe lanes, a slower link, gone, read errors, worn out) also opens a window that stays on top until it is closed, with what to do. Nothing else opens one.
+
+v2.9.159
+- Volts: when the Curve Optimizer isn't what you saved, the line says what yours was, so it can be set again in the BIOS.

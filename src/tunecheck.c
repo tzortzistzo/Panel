@@ -110,8 +110,18 @@ static void evalCo(TcRow *r, int *coBad)
         if (!bad) { r->st = TS_OK; lstrcpyW(r->sub, L"Same as your saved setup"); }
         else {
             r->st = TS_BAD;
-            if (zero) lstrcpyW(r->sub, L"Off on every core \x2014 the BIOS probably reset it");
-            else wsprintfW(r->sub, L"%d core%s changed since you saved", bad, bad == 1 ? L"" : L"s");
+            /* 2.9.159: what it was, so it can be set again */
+            int sl = 0, sh = 0;
+            for (int i = 0; i < g_base.ncores && i < MAXCORES; i++) {
+                if (!i || g_base.co[i] < sl) sl = g_base.co[i];
+                if (!i || g_base.co[i] > sh) sh = g_base.co[i];
+            }
+            fmtSigned(sl, L"", a);
+            fmtSigned(sh, L"", b);
+            wchar_t w[40];
+            if (sl == sh) lstrcpyW(w, a); else wsprintfW(w, L"%s to %s", a, b);
+            if (zero) wsprintfW(r->sub, L"Off (the BIOS reset it?) \x00B7 yours was %s", w);
+            else wsprintfW(r->sub, L"%d core%s changed \x00B7 yours was %s", bad, bad == 1 ? L"" : L"s", w);
         }
     } else {
         r->st = zero ? TS_BAD : TS_OK;
