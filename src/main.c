@@ -8300,7 +8300,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
         }
         if (!had) {
             static const wchar_t *once[] = { L"FanNames2", L"NoctuaNames1", L"NoctuaCurves1", L"NoctuaCurves2", L"NoctuaCurves3", L"NoctuaCurves4",
-                                             L"TopCurveM4", L"TopCurveP2", L"RadCurve5", L"GpuQuiet2", L"FanFix104", L"FanFix100" };
+                                             L"TopCurveM4", L"TopCurveP2", L"RadCurve5", L"MoreAir163", L"GpuQuiet2", L"FanFix104", L"FanFix100" };
             for (int i = 0; i < (int)ARRAYSIZE(once); i++) regSet(once[i], 1);
             g_freshInstall = 1;
         }
@@ -8507,6 +8507,34 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
         lkSetSettings(&g_set);
         saveSettings();
         regSet(L"RadCurve5", 1);
+    }
+    if (!regGet(L"MoreAir163", 0)) {                    /* 2.9.163, once: more air from the front and the top while gaming (the user asked, for the two SSDs).
+                                                          * At least +5% at every point */
+        static const Curve top = { 6, { 40, 55, 65, 72, 80, 86 }, { 36, 48, 60, 70, 86, 100 } },
+                           front = { 6, { 30, 34, 36, 38, 41, 44 }, { 38, 50, 60, 70, 88, 100 } };
+        for (int k = 0; k < 2; k++) {
+            Curve *c = k ? &curProf()->fan : &g_fcfg.c[FT_CHASSIS].cv;
+            const Curve *w = k ? &front : &top;
+            wchar_t was[160] = L"", now[160] = L"", p[16];
+            int aim = k ? curProf()->sensor == SENS_LIQUID : g_fcfg.c[FT_CHASSIS].mix == FMIX_ONE && g_fcfg.c[FT_CHASSIS].src == FSRC_GEDGE;   /* on another sensor: only the +5 */
+            for (int i = 0; i < c->n; i++) { swprintf(p, 16, L"%d/%d ", c->x[i], c->y[i]); lstrcatW(was, p); }
+            for (int i = 0; i < c->n; i++) {
+                int x = c->x[i], y = w->y[0];
+                for (int j = 0; j < w->n; j++) {
+                    if (x >= w->x[j]) y = w->y[j];
+                    if (j + 1 < w->n && x > w->x[j] && x < w->x[j + 1]) { y = w->y[j] + (w->y[j + 1] - w->y[j]) * (x - w->x[j]) / (w->x[j + 1] - w->x[j]); break; }
+                }
+                if (!aim || y < c->y[i] + 5) y = c->y[i] + 5;
+                c->y[i] = (unsigned char)(y > 100 ? 100 : y);
+            }
+            for (int i = 0; i < c->n; i++) { swprintf(p, 16, L"%d/%d ", c->x[i], c->y[i]); lstrcatW(now, p); }
+            logAdd(LG_INFO, L"%ls fans, more air: was %ls\x2192 now %ls", k ? L"Front" : L"Top", was, now);
+        }
+        lkSetSettings(&g_set);
+        fanSetCfg(&g_fcfg);
+        saveFanCfg();
+        saveSettings();
+        regSet(L"MoreAir163", 1);
     }
     g_gpuQuiet = regGet(L"GpuQuiet", 0) != 0;
     {

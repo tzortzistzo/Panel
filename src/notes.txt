@@ -634,3 +634,6 @@ v2.9.161
 v2.9.162
 - GPU fans: when AMD's first reading says 0 rpm, the driver's sensor log is asked too, so turning fans no longer show 0. Copy diagnostics has both.
 - A cool graphics card whose fans report 0 rpm gives the soft sound and a hint to look; the alarm comes when the card is warm (hotspot 65 and up).
+
+v2.9.163
+- Once: more air while gaming, for the drives. Top 40/36 55/48 65/60 72/70 80/86 86/100 (GPU), front 30/38 34/50 36/60 38/70 41/88 44/100 (coolant). Every point goes up by at least 5%. The log has the curves from before.
