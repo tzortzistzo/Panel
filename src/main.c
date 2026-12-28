@@ -5312,8 +5312,10 @@ static void linkScanDone(LinkScan *s)
             told[k].w = 0;
             logAdd(LG_INFO, L"%ls: PCIe link back to x%d", l->name, l->curW);
         }
-        if (first) logAdd(LG_INFO, L"Drive link: %ls PCIe %ls x%d (can do %ls x%d, slot x%d)", l->name, genName(l->curS), l->curW,
-                          genName(l->maxS), l->maxW, l->portW);
+        wchar_t slot[24] = L"";                          /* not every board tells what the slot can do */
+        if (l->portW > 0) swprintf(slot, 24, L", slot x%d", l->portW);
+        if (first) logAdd(LG_INFO, L"Drive link: %ls PCIe %ls x%d (can do %ls x%d%ls)", l->name, genName(l->curS), l->curW,
+                          genName(l->maxS), l->maxW, slot);
     }
     first = 0;
     g_links = *s;

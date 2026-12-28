@@ -614,3 +614,7 @@ v2.9.156 (any fans and cooler on a supported board, warranty report, signed upda
 - New fans: a fan that turns much faster than the one Flux learnt is taken as a new one and learnt again, instead of being compared with the old one.
 - Warranty report (Logs): one page in Documents with the parts and serial numbers, every drive's PCIe link now and each time it changed, the drives' health, every fault with its time, and the last full check. The history (history.txt) starts with this version. In Greek when Windows is.
 - Updates are signed (ECDSA P-256). The key is not on GitHub; Flux refuses a file or an older version in the list that isn't signed with it. Updates come from the repository flux-updates when it exists, else from this one, so the source can be made private.
+
+v2.9.157
+- Logs: when a device that Windows reported with a problem code works again (its driver went in), the log says so within a minute or so. The old lines stay, as history.
+- Drive link: "slot x-1" is no longer written on boards that don't tell what the slot can do.

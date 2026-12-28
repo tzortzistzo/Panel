@@ -270,8 +270,17 @@ static void probeDone(Probe *p)
         raisef(1, L"The network cable links slower than before", L"Why: 100 Mbit on a gigabit port almost always means one broken pair in the cable, or a plug that isn't fully in. Try another cable or port.",
                L"%ls: %d Mbit/s, it used to be %d", p->lan, p->lanMbit, g_best[B_LAN]);
     /* devices Windows could not start */
-    static wchar_t seen[24][200]; static ULONG code[24]; static int ns;
+    static wchar_t seen[24][200], sname[24][64]; static ULONG code[24]; static int ns;
     g_devBad = 0;
+    for (int k = 0; k < ns; k++) {                       /* 2.9.157: over again (a driver went in, a replug): say so, and be ready to report it anew */
+        int still = 0;
+        for (int i = 0; i < p->nbad; i++) if (!lstrcmpiW(seen[k], p->bad[i].id)) still = 1;
+        if (still || p->nbad >= (int)ARRAYSIZE(p->bad)) continue;
+        raisef(0, L"", L"Why: Windows' Device Manager no longer shows a problem code for it.", L"%ls: the problem is gone", sname[k]);
+        ns--;
+        lstrcpynW(seen[k], seen[ns], 200); lstrcpynW(sname[k], sname[ns], 64); code[k] = code[ns];
+        k--;
+    }
     for (int i = 0; i < p->nbad; i++) {
         BadDev *b = &p->bad[i];
         int big = !lstrcmpiW(b->cls, L"Display") || !lstrcmpiW(b->cls, L"DiskDrive") || !lstrcmpiW(b->cls, L"SCSIAdapter") || !lstrcmpiW(b->cls, L"HDC") ||
@@ -280,7 +289,7 @@ static void probeDone(Probe *p)
         int k = 0;
         while (k < ns && (lstrcmpiW(seen[k], b->id) || code[k] != b->code)) k++;
         if (k < ns) continue;
-        if (ns < 24) { lstrcpynW(seen[ns], b->id, 200); code[ns++] = b->code; }
+        if (ns < 24) { lstrcpynW(seen[ns], b->id, 200); lstrcpynW(sname[ns], b->name, 64); code[ns++] = b->code; }
         int nodrv = b->code == CM_PROB_FAILED_INSTALL || b->code == CM_PROB_NOT_CONFIGURED;
         raisef(nodrv ? 0 : big ? 2 : 1, L"A device is not working",
                nodrv ? L"Why: Windows has no driver for it. Normal right after installing Windows; the board maker's page has it."
