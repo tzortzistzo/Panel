@@ -630,3 +630,7 @@ v2.9.160
 
 v2.9.161
 - Logs, Health: real spaces between the words, and a longer line is set on two whole lines, one drive on each, no longer cut.
+
+v2.9.162
+- GPU fans: when AMD's first reading says 0 rpm, the driver's sensor log is asked too, so turning fans no longer show 0. Copy diagnostics has both.
+- A cool graphics card whose fans report 0 rpm gives the soft sound and a hint to look; the alarm comes when the card is warm (hotspot 65 and up).

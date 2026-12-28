@@ -339,6 +339,16 @@ static void fanTick(const FaultFeed *f)
         int h = hold(&s->stop, stopped, n->pump ? 6000 : 15000);
         ULONGLONG now = GetTickCount64();
         if (h) { g_stopped = 1; lstrcpynW(g_stopName, n->name, 40); }
+        static int cool;                                 /* 2.9.162: a graphics card that is cool may only have lost the reading: said softly, the alarm when it gets warm */
+        int gpu = !n->pump && !lstrcmpW(n->name, L"GPU fans"), warm = f->gHot >= 65;
+        if (gpu && !stopped) cool = 0;
+        if (gpu && h == 1 && !warm) {
+            cool = 1;
+            raisef(1, L"The GPU's fans report 0 rpm", L"Why: the driver says 0 rpm while they are asked to turn, and the card is cool. Look at them: if they turn, only the reading is lost, and a restart brings it back. If they stand still, don't play until it is clear why.",
+                   L"%ls: the driver reports 0 rpm at %d%%", n->name, n->pct);
+            continue;
+        }
+        if (gpu && cool && h == 2 && warm) { cool = 0; h = 1; }
         if (h == 1 || (h == 2 && n->pump && now > s->again)) {      /* a stopped pump: said again every minute */
             s->again = now + 60000;
             if (n->pump) raisef(2, L"THE PUMP HAS STOPPED", L"Why: the pump reports 0 rpm. Without it the CPU overheats within a minute or two of load. Save your work and shut down; check the pump's power and its cable.",

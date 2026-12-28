@@ -48,6 +48,10 @@ static FnInitX2 pInit;
 static FnCurX2 pCur;
 static FnSet pSet;
 static FnRegSet pRegSet;
+/* the driver's sensor log: a second source for the fan's speed (2.9.162) */
+typedef struct { int size; struct { int supported, value; } s[256]; } AdlPmLog;
+typedef int (*FnPmLog)(void *, int, AdlPmLog *);
+static FnPmLog pPmLog;
 
 static void *__stdcall adlAlloc(int n) { return calloc(1, n > 0 ? (size_t)n : 1); }
 
@@ -85,6 +89,7 @@ static int adlTry(int devId)
     pCur = (FnCurX2)(void *)GetProcAddress(g_dll, "ADL2_Overdrive8_Current_SettingX2_Get");
     pSet = (FnSet)(void *)GetProcAddress(g_dll, "ADL2_Overdrive8_Setting_Set");
     pRegSet = (FnRegSet)(void *)GetProcAddress(g_dll, "ADL2_Adapter_RegValueInt_Set");
+    pPmLog = (FnPmLog)(void *)GetProcAddress(g_dll, "ADL2_New_QueryPMLogData_Get");
     int n = 0;
     if (!pCreate || !pNum || !pInfo || !pCaps || !pInit || !pCur || pCreate(adlAlloc, 1, &g_ctx) != 0 || !g_ctx ||
         pNum(g_ctx, &n) != 0 || n <= 0 || n > 64) {
@@ -125,6 +130,19 @@ static int adlOpen(int devId)
     g_state = g_noOd8 ? -2 : -1;
     g_retryAt = GetTickCount() + 60000;
     return 0;
+}
+
+/* the fan's rpm from the sensor log, -1 when the driver doesn't give it */
+int adlFanRpm(int devId)
+{
+    enum { FAN_RPM = 14 };
+    if (!adlOpen(devId) || !pPmLog) return -1;
+    AdlPmLog *l = calloc(1, sizeof *l);
+    if (!l) return -1;
+    l->size = (int)sizeof *l;
+    int r = pPmLog(g_ctx, g_idx, l) == 0 && l->s[FAN_RPM].supported && l->s[FAN_RPM].value >= 0 && l->s[FAN_RPM].value < 20000 ? l->s[FAN_RPM].value : -1;
+    free(l);
+    return r;
 }
 
 /* devId: the PCI device id of the card ADLX picked (0 = unknown). Fills only what the driver reports. */

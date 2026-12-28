@@ -40,6 +40,7 @@ typedef struct {
     int cur[OD8_N], min[OD8_N], max[OD8_N], def[OD8_N];
 } AdlOd8;
 int adlOd8Read(int devId, AdlOd8 *o);
+int adlFanRpm(int devId);
 const wchar_t *adlOd8Why(void);         /* why ADL is not in use (empty when it is) */
 /* writes the ids marked in req[] with val[] (reset: back to the driver default), the way AMD's Overdrive8 sample does:
  * manual power mode first, paired ids requested together, range checks, then IsAutoDefault = 0. 1 = the driver took it. */

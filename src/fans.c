@@ -1550,6 +1550,7 @@ void fanDiag(wchar_t *out, int cap)
     for (int i = 0; i < v.nsen; i++) cat(out, cap, L"  %ls = %.1f", v.sen[i].name, v.sen[i].t);
     cat(out, cap, L"GPU (ADLX): ok %d, %ls, edge %.1f, hotspot %.1f, memory %.1f, fan %d RPM (range %d-%d), has %X",
         gi.ok, gi.name, gi.edge, gi.hot, gi.mem, gi.rpm, gi.rpmMin, gi.rpmMax, gi.has);
+    cat(out, cap, L"GPU fan speed: ADLX %d, sensor log %d rpm\r\n", gi.rpmAdlx, gi.rpmAdl);
     cat(out, cap, L"GPU manual fan tuning (read only): supported %d, speed range %d-%d step %d, temperature range %d-%d, zero RPM supported %d on %d, "
                  L"target fan speed supported %d value %d (%d-%d), min fan speed supported %d value %d",
         gi.mft, gi.spdMin, gi.spdMax, gi.spdStep, gi.tMin, gi.tMax, gi.zeroSup, gi.zeroOn, gi.tgtSup, gi.tgt, gi.tgtMin, gi.tgtMax, gi.minSup, gi.minSpd);

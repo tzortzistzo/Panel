@@ -32,6 +32,7 @@ typedef struct {
     int rpm, rpmMin, rpmMax;
     int mft;                      /* manual fan tuning supported */
     int spdMin, spdMax, spdStep, tMin, tMax, nst, stSpd[8], stTmp[8];
+    int rpmAdlx, rpmAdl;                           /* both sources of the fan's speed, -1 none (2.9.162) */
     int zeroSup, zeroOn, tgtSup, tgt, tgtMin, tgtMax, minSup, minSpd;
 } GpuFanInfo;
 int gpuFanRead(GpuFanInfo *g, int full);

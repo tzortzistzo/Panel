@@ -384,6 +384,15 @@ static int fanReadLocked(GpuFanInfo *f, int full)
         if (sEdge && ADLX_SUCCEEDED(m->pVtbl->GPUTemperature(m, &f->edge))) f->has |= GF_EDGE;
         if (sHot && ADLX_SUCCEEDED(m->pVtbl->GPUHotspotTemperature(m, &f->hot))) f->has |= GF_HOT;
         if (sFan && ADLX_SUCCEEDED(m->pVtbl->GPUFanSpeed(m, &f->rpm))) f->has |= GF_RPM;
+        f->rpmAdlx = f->has & GF_RPM ? f->rpm : -1;
+        f->rpmAdl = -1;
+        if (f->rpmAdlx <= 0 || full) {                   /* 2.9.162: ADLX said 0 rpm while the fans turned: ask the driver's sensor log too */
+            static int was = -1;
+            static ULONGLONG at;
+            if (!at || GetTickCount64() - at > 2500) { at = GetTickCount64(); was = adlFanRpm(g_devId); }
+            f->rpmAdl = was;
+            if (f->rpmAdlx <= 0 && was > 0) { f->rpm = was; f->has |= GF_RPM; }
+        }
         IADLXGPUMetrics1 *m1 = NULL;
         if (sMem && ADLX_SUCCEEDED(m->pVtbl->QueryInterface(m, IID_IADLXGPUMetrics1(), (void **)&m1)) && m1) {
             if (ADLX_SUCCEEDED(m1->pVtbl->GPUMemoryTemperature(m1, &f->mem))) f->has |= GF_MEM;
