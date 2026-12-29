@@ -654,3 +654,4 @@ v1.1.11 (2.9.167 inside)
 v1.1.12 (2.9.168 inside)
 - New theme Telemetry Grid (Settings > Theme > Grid): jet-black page, top tabs, a strip of six live readings, Manrope and JetBrains Mono.
 - New theme Sidebar Cards (Settings > Theme > Cards): a left rail with live badges, elevated cards, three thermal cards under the page title.
+- Fixed: a log line with two versions in it ("Installing 1.1.12 (now 1.1.11)") could show the same one twice.

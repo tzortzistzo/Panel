@@ -14,7 +14,9 @@ static inline void verShow(const wchar_t *v, wchar_t *out, int n)
     if (v && swscanf(v, L"%d.%d.%d", &a, &b, &c) == 3 && a == 2 && b == 9 && c >= 166) swprintf(out, n, L"1.1.%d", c - 156);
     else lstrcpynW(out, v ? v : L"", n);
 }
-#define VSHOW(v) (verShow((v), g_vsbuf[g_vsi = (g_vsi + 1) & 3], 24), g_vsbuf[g_vsi])
+/* a shown version in one of four rotating buffers: a function call, so two in one argument list get two buffers */
+static inline const wchar_t *vshowFn(const wchar_t *v) { static wchar_t b[4][24]; static int i; i = (i + 1) & 3; verShow(v, b[i], 24); return b[i]; }
+#define VSHOW(v) vshowFn(v)
 
 enum { UPD_NONE, UPD_AVAILABLE, UPD_BUSY, UPD_FAILED, UPD_READY,
        UPD_CHECKING, UPD_LATEST, UPD_CHECKFAIL };   /* the last three only after "Check for updates" */

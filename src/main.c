@@ -37,7 +37,6 @@
 #include "pciwatch.h"
 #include "faults.h"
 #include "report.h"
-static wchar_t g_vsbuf[4][24]; static int g_vsi;
 
 /* ------------------------------------------------------------------ themes */
 #define ARGBC(rgb) ((ARGB)(0xFF000000u | (rgb)))
