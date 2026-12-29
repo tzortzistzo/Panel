@@ -37,6 +37,7 @@
 #include "pciwatch.h"
 #include "faults.h"
 #include "report.h"
+static wchar_t g_vsbuf[4][24]; static int g_vsi;
 
 /* ------------------------------------------------------------------ themes */
 #define ARGBC(rgb) ((ARGB)(0xFF000000u | (rgb)))
@@ -47,6 +48,7 @@ typedef struct {
     COLORREF bgRGB, groupRGB, textRGB, capRGB, borderRGB, trackRGB;
     int ocean;                    /* 2.9.132: the Ocean look (soft colour light behind, round glass cards, pill buttons) */
     int ink;                      /* 2.9.133: the Ink look (grey, a fine diagonal hatch, square cards with corner marks, Manrope + JetBrains Mono) */
+    int list;                     /* 1.1.10: the List look (Windows 11 Settings: flat grey page, cards with a fine rim, bright captions, Segoe UI Variable) */
 } Theme;
 
 /* light: a warm cream (darker than before, for an OLED), no pure white anywhere. Cards sit a shade warmer/darker than the page.
@@ -73,6 +75,14 @@ static const Theme INK = { 1,
     RGB(0x0B, 0x0B, 0x0B), RGB(0x18, 0x18, 0x18), RGB(0xEE, 0xEE, 0xEE), RGB(0x8D, 0x8D, 0x8D), RGB(0x26, 0x26, 0x26),
     RGB(0x23, 0x23, 0x23), 0, 1 };
 
+/* List (1.1.10, after the Windows 11 Settings app): made to read easily. A flat dark grey page, cards a step lighter with a
+ * fine rim, captions much brighter than in the other dark looks, the Windows sky-blue accent, no sidebar card */
+static const Theme LIST = { 1,
+    ARGBC(0x202020), ARGBC(0x2B2B2B), ARGBC(0x3A3A3A), ARGBC(0xF5F5F5), ARGBC(0xC8C8C8), ARGBC(0x9C9C9C),
+    ARGBC(0x3A3A3A), ARGBC(0xF5F5F5), ARGBC(0x202020), ARGBC(0x353535), ARGBC(0x4A4A4A), ARGBC(0x333333), ARGBC(0xFFFFFF),
+    RGB(0x20, 0x20, 0x20), RGB(0x2B, 0x2B, 0x2B), RGB(0xF5, 0xF5, 0xF5), RGB(0xC8, 0xC8, 0xC8), RGB(0x3A, 0x3A, 0x3A),
+    RGB(0x3A, 0x3A, 0x3A), 0, 0, 1 };
+
 static Theme T;
 static int TrackMenuOD(HMENU m, UINT f, int x, int y, int r, HWND h, const RECT *rc);
 #define TOGGLE_ON() (T.ink ? ARGBC(0x34C759) : C_ACCENT())   /* 2.9.147: an "on" switch (and a tick) in Ink is green, as on an iPhone */
@@ -85,8 +95,9 @@ static int TrackMenuOD(HMENU m, UINT f, int x, int y, int r, HWND h, const RECT 
 #define GROUP_SOLID() (T.group)   /* where the card colour must cover what is under it */
 #define ACCENT_OCEAN 0x79B6E3      /* sky blue on the ocean page */
 #define ACCENT_INK   0xD6D6D6      /* Ink: the ink itself, a light grey */
-static ARGB  C_ACCENT(void) { return ARGBC(T.ink ? ACCENT_INK : T.ocean ? ACCENT_OCEAN : T.dark ? ACCENT_DARK : ACCENT_LIGHT); }
-static unsigned accentRgb(void) { return T.ink ? ACCENT_INK : T.ocean ? ACCENT_OCEAN : T.dark ? ACCENT_DARK : ACCENT_LIGHT; }
+#define ACCENT_LIST  0x60CDFF      /* List: the Windows 11 dark-mode accent */
+static ARGB  C_ACCENT(void) { return ARGBC(T.list ? ACCENT_LIST : T.ink ? ACCENT_INK : T.ocean ? ACCENT_OCEAN : T.dark ? ACCENT_DARK : ACCENT_LIGHT); }
+static unsigned accentRgb(void) { return T.list ? ACCENT_LIST : T.ink ? ACCENT_INK : T.ocean ? ACCENT_OCEAN : T.dark ? ACCENT_DARK : ACCENT_LIGHT; }
 
 /* ------------------------------------------------------------------ layout (DIP) */
 #define SIDE_W  176                 /* the navigation on the left (2.9.59) */
@@ -270,6 +281,23 @@ static void fillRR(float x, float y, float w, float h, float r, ARGB c)
         GdipDeletePen(pen);
         return;
     }
+    if (T.list && c == T.group && r >= 10 && h >= 40) {  /* List: Windows 11 cards, 8 px corners and a fine rim */
+        T.list = 0;
+        fillRR(x, y, w, h, 8, c);
+        T.list = 1;
+        GpPath *pa = NULL;
+        GdipCreatePath(FillModeAlternate, &pa);
+        float R2 = 8 * S, X = x * S + 0.5f, Y = y * S + 0.5f, W = w * S - 1, H = h * S - 1;
+        GdipAddPathArc(pa, X, Y, 2 * R2, 2 * R2, 180, 90); GdipAddPathArc(pa, X + W - 2 * R2, Y, 2 * R2, 2 * R2, 270, 90);
+        GdipAddPathArc(pa, X + W - 2 * R2, Y + H - 2 * R2, 2 * R2, 2 * R2, 0, 90); GdipAddPathArc(pa, X, Y + H - 2 * R2, 2 * R2, 2 * R2, 90, 90);
+        GdipClosePathFigure(pa);
+        GpPen *pen = NULL;
+        GdipCreatePen1(ARGBC(0x383838), 1.0f, UnitPixel, &pen);
+        GdipDrawPath(G, pen, pa);
+        GdipDeletePen(pen);
+        GdipDeletePath(pa);
+        return;
+    }
     if (T.ink && r > 3 && w > 2 * r + 1 && h > 2 * r + 1 && r < h / 2 - 0.5f) r = 3;   /* Ink: near-square corners elsewhere (pills stay round) */
     int card = T.ocean && c == T.group && r >= 10 && h >= 40;   /* Ocean: the cards rounder, with a faint light rim */
     if (card) r = h >= 90 ? 20 : 16;
@@ -405,6 +433,25 @@ static void loadFonts(void)
 
 /* weight: FW_NORMAL, FW_MEDIUM, FW_SEMIBOLD or FW_BOLD. The static Medium and SemiBold files have their own
  * GDI family names ("Manrope Medium", "Manrope SemiBold"); Regular and Bold are "Manrope" at 400 / 700. */
+static int CALLBACK segVarCb(const LOGFONTW *lf, const TEXTMETRICW *tm, DWORD type, LPARAM p) { (void)lf; (void)tm; (void)type; *(int *)p = 1; return 0; }
+static int hasSegVar(void)
+{
+    static int has = -1;
+    if (has < 0) {
+        int a = 0, b = 0;
+        HDC dc = GetDC(NULL);
+        LOGFONTW lf = { 0 };
+        lf.lfCharSet = DEFAULT_CHARSET;
+        lstrcpyW(lf.lfFaceName, L"Segoe UI Variable Text");
+        EnumFontFamiliesExW(dc, &lf, segVarCb, (LPARAM)&a, 0);
+        lstrcpyW(lf.lfFaceName, L"Segoe UI Variable Text Semibold");
+        EnumFontFamiliesExW(dc, &lf, segVarCb, (LPARAM)&b, 0);
+        ReleaseDC(NULL, dc);
+        has = a && b;
+    }
+    return has;
+}
+
 static HFONT uiFont(int px, int weight)
 {
     for (int i = 0; i < g_nfonts; i++)
@@ -416,6 +463,9 @@ static HFONT uiFont(int px, int weight)
     if (px < 0 && g_mono) {                              /* the Ink theme's figures: JetBrains Mono (asked for with px < 0) */
         face = weight >= FW_SEMIBOLD ? L"JetBrains Mono SemiBold" : L"JetBrains Mono";
         w = FW_NORMAL;
+    } else if (T.list && hasSegVar()) {                 /* List: Segoe UI Variable, the Windows 11 face (Windows 10: Segoe UI) */
+        face = weight >= FW_SEMIBOLD && weight < FW_BOLD ? L"Segoe UI Variable Text Semibold" : L"Segoe UI Variable Text";
+        w = weight >= FW_BOLD ? FW_BOLD : FW_NORMAL;
     } else if (T.ink && g_manrope >= 4) {
         if (weight >= FW_BOLD) { face = L"Manrope"; w = FW_BOLD; }
         else if (weight >= FW_SEMIBOLD) { face = L"Manrope SemiBold"; w = FW_NORMAL; }
@@ -1406,7 +1456,7 @@ static void paintHeader(void)
         if (!gv->ok) lstrcpyW(sub, L"Reading\x2026");
         else swprintf(sub, 160, L"%ls \x00B7 %ls", gv->cur.name[0] ? gv->cur.name : L"Radeon", gtStatus(gv, &c));
     } else if (g_tab == 5) {
-        swprintf(sub, 160, L"Flux %ls \x00B7 start-up and updates", PANEL_VERSION);
+        swprintf(sub, 160, L"Flux %ls \x00B7 start-up and updates", VSHOW(PANEL_VERSION));
     } else if (g_tab == 6) {
         lstrcpyW(sub, L"Record everything while you play, then compare two runs");
     } else if (g_tab == 7) {
@@ -2151,17 +2201,17 @@ static void paintFooter(void)
     {                                                    /* the version; an update shows here too (Settings has the rest) */
         wchar_t uv[24], uw[96], ut[80];
         int us = updState(uv, 24, uw, 96);
-        swprintf(ut, 80, L"Flux %ls", PANEL_VERSION);
+        swprintf(ut, 80, L"Flux %ls", VSHOW(PANEL_VERSION));
         text(ut, x + 16, fy + 6, 140, 28, 11.5f, 0, T.faint, 0);
         float ux = x + 16 + textW(ut, 11.5f, 0) + 20;   /* room for the dot between, both sides alike */
         if (us == UPD_AVAILABLE) {
-            swprintf(ut, 80, L"Update to %ls", uv);
+            swprintf(ut, 80, L"Update to %ls", VSHOW(uv));
             float bw = textW(ut, 12, 1) + 28;
             fillRR(ux, fy + 7, bw, 26, 13, g_hot == H_UPDATE ? alpha(C_ACCENT(), 0xD0) : C_ACCENT());
             text(ut, ux, fy + 7, bw, 26, 12, 1, ARGBC(0xFFFFFF), 1);
             zone(H_UPDATE, ux, fy + 7, bw, 26, 0, 0);
         } else if (us == UPD_BUSY || us == UPD_READY) {
-            swprintf(ut, 80, us == UPD_BUSY ? L"Downloading %ls\x2026" : L"Restarting with %ls\x2026", uv);
+            swprintf(ut, 80, us == UPD_BUSY ? L"Downloading %ls\x2026" : L"Restarting with %ls\x2026", VSHOW(uv));
             text(ut, ux, fy + 6, 220, 28, 11.5f, 0, C_ACCENT(), 0);
         } else {                                         /* always here: Check for updates (or what the last check said) */
             int id = H_UPDCHECK;
@@ -4005,8 +4055,8 @@ static void paintSettings(void)
     toggle(H_FMASTER, R, y + ROW / 2.0f, g_fcfg.master);
     y += ROW; sep(x, y);
     rowLabel(x, y, ROW, L"Theme", NULL, 120);
-    static const wchar_t *th[3] = { L"Ink", L"Early", L"Light" };
-    seg(H_THEMESEG, R, y + ROW / 2.0f, 66, th, 3, T.ink ? 0 : T.dark ? 1 : 2, 7);
+    static const wchar_t *th[4] = { L"List", L"Ink", L"Early", L"Light" };
+    seg(H_THEMESEG, R, y + ROW / 2.0f, 58, th, 4, T.list ? 0 : T.ink ? 1 : T.dark ? 2 : 3, 0xF);
     y += ROW; sep(x, y);
     rowLabel(x, y, ROW, L"Size", L"also Ctrl + mouse wheel", 200);   /* 2.9.150 */
     {
@@ -4024,12 +4074,12 @@ static void paintSettings(void)
     y = G_Y;
     wchar_t uv[24], uw[96], st[140], vb[40];
     int us = updState(uv, 24, uw, 96), locked = updLocked();
-    swprintf(vb, 40, L"v%ls", PANEL_VERSION);
+    swprintf(vb, 40, L"v%ls", VSHOW(PANEL_VERSION));
     switch (us) {
-    case UPD_AVAILABLE: swprintf(st, 140, L"%ls is out", uv); break;
+    case UPD_AVAILABLE: swprintf(st, 140, L"%ls is out", VSHOW(uv)); break;
     case UPD_CHECKING: lstrcpyW(st, L"checking\x2026"); break;
-    case UPD_BUSY: swprintf(st, 140, L"downloading %ls\x2026", uv); break;
-    case UPD_READY: swprintf(st, 140, L"restarting with %ls\x2026", uv); break;
+    case UPD_BUSY: swprintf(st, 140, L"downloading %ls\x2026", VSHOW(uv)); break;
+    case UPD_READY: swprintf(st, 140, L"restarting with %ls\x2026", VSHOW(uv)); break;
     case UPD_LATEST: lstrcpyW(st, L"up to date \x2713"); break;
     case UPD_CHECKFAIL: swprintf(st, 140, L"couldn't check (%ls)", uw); break;
     case UPD_FAILED: swprintf(st, 140, L"update failed: %ls", uw); break;
@@ -4043,7 +4093,7 @@ static void paintSettings(void)
     y += ROW; sep(x, y);
     if (us == UPD_AVAILABLE) {
         wchar_t b[48];
-        swprintf(b, 48, L"Update to %ls", uv);
+        swprintf(b, 48, L"Update to %ls", VSHOW(uv));
         rowLabel(x, y, ROW, L"Update", L"installs and restarts Flux", 220);
         button(H_UPDATE, R - 150, y + ROW / 2.0f - 16, 150, 32, b);
     } else {
@@ -4064,7 +4114,7 @@ static void paintSettings(void)
         if (i) sep(x, y);
         int cur = !lstrcmpW(it[i].ver, PANEL_VERSION);
         wchar_t vv[32];
-        swprintf(vv, 32, L"v%ls", it[i].ver);
+        swprintf(vv, 32, L"v%ls", VSHOW(it[i].ver));
         rowLabel(x, y, ROW, vv, cur ? L"installed" : i == 0 ? L"the newest" : NULL, 200);
         if (!cur && us != UPD_BUSY && us != UPD_READY) button(H_VERINST, R - 96, y + ROW / 2.0f - 15, 96, 30, L"Install");
         if (!cur) zone(H_VERINST, R - 96, y + ROW / 2.0f - 15, 96, 30, 0, i);
@@ -4143,7 +4193,7 @@ static void tabFix(void)
 static void paintSidebar(void)
 {
     float x = 18, w = SIDE_W - 18, y = HY;
-    fillRR(x, y, w, g_winH - HY - 18, 14, T.group);
+    if (!T.list) fillRR(x, y, w, g_winH - HY - 18, 14, T.group);   /* List: the navigation sits on the page, as in Windows 11 */
     float wmH = 17, wmW = wmH * wordmarkAspect();
     if (wmW > w - 32) { wmW = w - 32; wmH = wmW / wordmarkAspect(); }
     drawWordmark(x + 16, y + 26, wmW, wmH);
@@ -5669,7 +5719,7 @@ static void reportMake(void)
     d.feed = g_feed;
     d.whea = g_wheaN30; d.tdr = g_tdrN30; d.storage = g_stoN30; d.boots = g_bootN30;
     d.check = faultCheckLast(&cs);
-    d.version = PANEL_VERSION;
+    d.version = VSHOW(PANEL_VERSION);
     GetLocalTime(&t);
     if (FAILED(SHGetFolderPathW(NULL, CSIDL_PERSONAL, NULL, 0, dir))) dir[0] = 0;
     swprintf(path, MAX_PATH, L"%ls\\Flux report %04d-%02d-%02d %02d%02d.html", dir, t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute);
@@ -6142,7 +6192,7 @@ static void darkMenus(HWND hwnd, int dark)
 static void applyTheme(int dark)                   /* 0 light, 1 dark, 2 ocean */
 {
     if (dark == 2) dark = 3;                             /* Ocean (2.9.132) was taken out in 2.9.134: Ink instead */
-    T = dark == 3 ? INK : dark ? DARK : LIGHT;
+    T = dark == 4 ? LIST : dark == 3 ? INK : dark ? DARK : LIGHT;
     g_nfonts = 0;                                        /* Ink uses other faces: start the font cache over (the old ones are
                                                           * left alive: an edit box may still have one selected) */
     darkMenus(g_hwnd, dark);
@@ -7356,7 +7406,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             for (int i = 0; i < n; i++) {
                 wchar_t lb[64];
                 int cur = !lstrcmpW(it[i].ver, PANEL_VERSION);
-                swprintf(lb, 64, L"%ls%ls%ls", it[i].ver, i == 0 ? L"  (latest)" : L"", cur ? L"  \x2014 installed" : L"");
+                swprintf(lb, 64, L"%ls%ls%ls", VSHOW(it[i].ver), i == 0 ? L"  (latest)" : L"", cur ? L"  \x2014 installed" : L"");
                 AppendMenuW(m, MF_STRING | (cur ? MF_CHECKED | MF_GRAYED : 0), 100 + i, lb);
             }
             POINT pt = { (LONG)(g_verMenuX * S), (LONG)(g_verMenuY * S) };   /* opens upwards, above "Versions" */
@@ -7365,7 +7415,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             int c = TrackMenuOD(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_LEFTALIGN | TPM_BOTTOMALIGN, pt.x, pt.y, 0, hwnd, NULL);
             DestroyMenu(m);
             if (c >= 100 && c < 100 + n) {
-                logAdd(LG_INFO, L"Installing %ls by hand (now %ls)", it[c - 100].ver, PANEL_VERSION);
+                logAdd(LG_INFO, L"Installing %ls by hand (now %ls)", VSHOW(it[c - 100].ver), VSHOW(PANEL_VERSION));
                 updInstallItem(&it[c - 100]);
                 redraw();
             }
@@ -7376,37 +7426,37 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         int us = updState(uv, 24, uw, 96);
         if (us != lastSt) {
             if (us == UPD_AVAILABLE) {
-                logAdd(LG_INFO, L"Update available: %ls (now %ls)", uv, PANEL_VERSION);
+                logAdd(LG_INFO, L"Update available: %ls (now %ls)", VSHOW(uv), VSHOW(PANEL_VERSION));
                 if (g_updNow) {                             /* "Check for updates" was clicked: no second click */
                     g_updNow = 0;
-                    logAdd(LG_INFO, L"Updating to %ls: downloading", uv);
+                    logAdd(LG_INFO, L"Updating to %ls: downloading", VSHOW(uv));
                     updInstall();
                 }
                 if (!IsWindowVisible(hwnd)) {               /* in the tray: say so once per version */
                     g_nid.uFlags = NIF_INFO;
-                    swprintf(g_nid.szInfoTitle, 64, L"Flux %ls is available", uv);
+                    swprintf(g_nid.szInfoTitle, 64, L"Flux %ls is available", VSHOW(uv));
                     lstrcpyW(g_nid.szInfo, L"Open Flux and click \"Update\" at the bottom.");
                     g_nid.dwInfoFlags = NIIF_INFO;
                     Shell_NotifyIconW(NIM_MODIFY, &g_nid);
                 }
             }
             if (us == UPD_LATEST || us == UPD_CHECKFAIL) g_updNow = 0;
-            if (us == UPD_LATEST) logAdd(LG_INFO, L"Checked for updates: %ls is the latest", PANEL_VERSION);
+            if (us == UPD_LATEST) logAdd(LG_INFO, L"Checked for updates: %ls is the latest", VSHOW(PANEL_VERSION));
             else if (us == UPD_CHECKFAIL) logAdd(LG_WARN, L"Couldn't check for updates: %ls", uw);
-            else if (us == UPD_FAILED) logAdd(LG_WARN, L"Update to %ls failed: %ls", uv, uw);
+            else if (us == UPD_FAILED) logAdd(LG_WARN, L"Update to %ls failed: %ls", VSHOW(uv), uw);
             lastSt = us;
         }
         if (us == UPD_READY) {
             /* the new exe is in place: start it (it waits for this one to exit), then exit, giving the fans and the
              * GPU back to BIOS / driver on the way out as on any exit */
-            logAdd(LG_INFO, L"Updated to %ls: restarting", uv);
+            logAdd(LG_INFO, L"Updated to %ls: restarting", VSHOW(uv));
             wchar_t ra[80];
             RECT wr;
             GetWindowRect(hwnd, &wr);
             if (IsWindowVisible(hwnd) && !IsIconic(hwnd)) swprintf(ra, 80, L"--updated --tab=%d --at=%ld,%ld", g_tab, wr.left, wr.top);   /* same page, same place */
             else lstrcpyW(ra, L"--tray --updated");
             if (updRelaunch(ra)) { DestroyWindow(hwnd); return 0; }
-            logAdd(LG_WARN, L"Updated to %ls, but it couldn't be started: start Flux again", uv);
+            logAdd(LG_WARN, L"Updated to %ls, but it couldn't be started: start Flux again", VSHOW(uv));
         }
         if (IsWindowVisible(hwnd) && !IsIconic(hwnd)) redraw();
         return 0;
@@ -7658,7 +7708,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             int on = !updLocked();
             updSetLocked(on);
             regSet(L"UpdLocked", (DWORD)on);
-            logAdd(LG_INFO, on ? L"Updates locked to %ls (no checks)" : L"Updates unlocked (checks every 6 hours)", PANEL_VERSION);
+            logAdd(LG_INFO, on ? L"Updates locked to %ls (no checks)" : L"Updates unlocked (checks every 6 hours)", VSHOW(PANEL_VERSION));
             if (!on) updCheckNow();
             redraw();
             break;
@@ -7671,7 +7721,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case H_UPDATE: {
             wchar_t uv[24];
             updState(uv, 24, NULL, 0);
-            logAdd(LG_INFO, L"Updating to %ls: downloading", uv);
+            logAdd(LG_INFO, L"Updating to %ls: downloading", VSHOW(uv));
             updInstall();
             redraw();
             break;
@@ -7797,8 +7847,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (val >= 0 && val < 5) { static const float zv[5] = { 0.8f, 0.9f, 1.0f, 1.1f, 1.25f }; setZoom(hwnd, zv[val]); }
             break;
         case H_THEMESEG:
-            if (val >= 0 && val <= 2) {                  /* Ink, Dark, Light */
-                int mode = val == 0 ? 3 : val == 1 ? 1 : 0;
+            if (val >= 0 && val <= 3) {                  /* List, Ink, Dark, Light */
+                int mode = val == 0 ? 4 : val == 1 ? 3 : val == 2 ? 1 : 0;
                 applyTheme(mode);
                 regSet(L"Theme", (DWORD)mode);
             }
@@ -7808,9 +7858,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             int n = updList(it, UPD_LISTMAX);
             if (val < 0 || val >= n) break;
             wchar_t q[160];
-            swprintf(q, 160, L"Install Flux %ls now? Flux restarts with it.", it[val].ver);
+            swprintf(q, 160, L"Install Flux %ls now? Flux restarts with it.", VSHOW(it[val].ver));
             if (MessageBoxW(hwnd, q, L"Flux", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) break;
-            logAdd(LG_INFO, L"Installing %ls from Settings (now %ls)", it[val].ver, PANEL_VERSION);
+            logAdd(LG_INFO, L"Installing %ls from Settings (now %ls)", VSHOW(it[val].ver), VSHOW(PANEL_VERSION));
             updInstallItem(&it[val]);
             redraw();
             break;
@@ -8350,7 +8400,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
     else { HDC dc = GetDC(NULL); g_dpiScale = GetDeviceCaps(dc, LOGPIXELSX) / 96.0f; ReleaseDC(NULL, dc); }
     sizeWindow(g_hwnd, 1);
     loadPlace(g_hwnd);                                   /* where it was last time (2.9.150) */
-    applyTheme(T.ink ? 3 : T.dark);
+    applyTheme(T.list ? 4 : T.ink ? 3 : T.dark);
     /* Explorer broadcasts "TaskbarCreated" when the taskbar comes up (or back after a restart); Panel runs as admin,
      * so the message has to be let through UIPI explicitly */
     g_wmTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
@@ -8387,10 +8437,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
     osdStart(g_hwnd, WM_X_OSD);
     /* the status dot: red until the start delay (started with Windows) or a few seconds of readings have passed */
     g_checksAt = g_startAt + (ULONGLONG)(startDelay ? (g_fcfg.delay > 5 ? g_fcfg.delay : 5) : 5) * 1000;
-    if (updated) logAdd(LG_INFO, L"Flux %ls started after an update", PANEL_VERSION);
-    else if (healed) logAdd(LG_WARN, L"Flux %ls started again by itself (self-healing): the fan loop had stopped", PANEL_VERSION);
-    else if (afterCrash) logAdd(LG_WARN, L"Flux %ls started again after a crash (GPU tuning: not applied by itself; Apply when ready)", PANEL_VERSION);
-    else logAdd(LG_INFO, L"Flux %ls started%ls", PANEL_VERSION, startHidden ? L" with Windows" : L"");
+    if (updated) logAdd(LG_INFO, L"Flux %ls started after an update", VSHOW(PANEL_VERSION));
+    else if (healed) logAdd(LG_WARN, L"Flux %ls started again by itself (self-healing): the fan loop had stopped", VSHOW(PANEL_VERSION));
+    else if (afterCrash) logAdd(LG_WARN, L"Flux %ls started again after a crash (GPU tuning: not applied by itself; Apply when ready)", VSHOW(PANEL_VERSION));
+    else logAdd(LG_INFO, L"Flux %ls started%ls", VSHOW(PANEL_VERSION), startHidden ? L" with Windows" : L"");
     updStart(g_hwnd, WM_X_UPD);
     updSetLocked(regGet(L"UpdLocked", 0) != 0);
     g_cpuFansUi = regGet(L"CpuFansOnBoard", 0) != 0;

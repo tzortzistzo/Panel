@@ -643,3 +643,7 @@ v2.9.164
 
 v2.9.165
 - Once: front fans -2% at every point under 100%. The log has the curve from before.
+
+v1.1.10 (2.9.166 inside)
+- Versions are now shown as 1.1.10, 1.1.11, ... The update check and the signed list keep the 2.9.N numbers, so older Flux versions still update.
+- New theme List (Settings > Theme), after the Windows 11 Settings app: flat dark grey page, cards with a fine rim, brighter captions, the Windows sky-blue accent, Segoe UI Variable on Windows 11.

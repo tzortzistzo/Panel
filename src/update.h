@@ -1,9 +1,20 @@
 #pragma once
 #include <windows.h>
+#include <stdio.h>
 
 /* Panel's own version: the update check compares it with version.txt in github.com/tzortzistzo/panel.
  * Keep it equal to FILEVERSION in app.rc and the version in app.manifest. */
-#define PANEL_VERSION L"2.9.165"
+#define PANEL_VERSION L"2.9.166"
+
+/* 2.9.166 on: shown as 1.1.10, 1.1.11, ... The update check, versions.txt and the signatures keep the 2.9.N numbers, so
+ * a Flux from before the change still sees each release as newer. Only what people read uses the new numbers. */
+static inline void verShow(const wchar_t *v, wchar_t *out, int n)
+{
+    int a = 0, b = 0, c = 0;
+    if (v && swscanf(v, L"%d.%d.%d", &a, &b, &c) == 3 && a == 2 && b == 9 && c >= 166) swprintf(out, n, L"1.1.%d", c - 156);
+    else lstrcpynW(out, v ? v : L"", n);
+}
+#define VSHOW(v) (verShow((v), g_vsbuf[g_vsi = (g_vsi + 1) & 3], 24), g_vsbuf[g_vsi])
 
 enum { UPD_NONE, UPD_AVAILABLE, UPD_BUSY, UPD_FAILED, UPD_READY,
        UPD_CHECKING, UPD_LATEST, UPD_CHECKFAIL };   /* the last three only after "Check for updates" */
