@@ -50,6 +50,8 @@ typedef struct {
     int ink;                      /* 2.9.133: the Ink look (grey, a fine diagonal hatch, square cards with corner marks, Manrope + JetBrains Mono) */
     int oneline;                  /* 1.1.11: the One line look (no sidebar, tabs as words, one sentence that says how the PC is) */
     int list;                     /* 1.1.10: the List look (Windows 11 Settings: flat grey page, cards with a fine rim, bright captions, Segoe UI Variable) */
+    int grid;                     /* 1.1.12: Telemetry Grid (jet black, top tabs, KPI strip, Manrope + JetBrains Mono) */
+    int cards;                    /* 1.1.12: Sidebar Cards (left rail with live badges, elevated cards on a near-black canvas) */
 } Theme;
 
 /* light: a warm cream (darker than before, for an OLED), no pure white anywhere. Cards sit a shade warmer/darker than the page.
@@ -58,7 +60,7 @@ static const Theme LIGHT = { 0,
     ARGBC(0xE6DDCC), ARGBC(0xDBD1BD), ARGBC(0xC6B9A1), ARGBC(0x2A251C), ARGBC(0x675F51), ARGBC(0xA89C86),
     ARGBC(0xCFC4AE), ARGBC(0x2A251C), ARGBC(0xE6DDCC), ARGBC(0xC6B9A1), ARGBC(0xBBAD93), ARGBC(0xCFC4AE), ARGBC(0xF1EADC),
     RGB(0xE6, 0xDD, 0xCC), RGB(0xDB, 0xD1, 0xBD), RGB(0x2A, 0x25, 0x1C), RGB(0x2A, 0x25, 0x1C), RGB(0xC6, 0xB9, 0xA1),
-    RGB(0xCF, 0xC4, 0xAE) };
+    RGB(0xCF, 0xC4, 0xAE), 0, 0, 0, 0, 0, 0 };
 
 /* dark (2.9.65): a deep blue-grey page with soft colour light behind (paintMesh), glass cards (white at a few
  * percent, so the light shows through), cool off-white text and a light blue accent */
@@ -66,7 +68,7 @@ static const Theme DARK = { 1,
     ARGBC(0x141416), ARGBC(0x222225), ARGBC(0x333337), ARGBC(0xF2F2F4), ARGBC(0x98989F), ARGBC(0x55555B),
     ARGBC(0x333337), ARGBC(0xF2F2F4), ARGBC(0x141416), ARGBC(0x3F3F44), ARGBC(0x46464B), ARGBC(0x303034), ARGBC(0xF2F2F4),
     RGB(0x14, 0x14, 0x16), RGB(0x22, 0x22, 0x25), RGB(0xF2, 0xF2, 0xF4), RGB(0x98, 0x98, 0x9F), RGB(0x33, 0x33, 0x37),
-    RGB(0x33, 0x33, 0x37) };
+    RGB(0x33, 0x33, 0x37), 0, 0, 0, 0, 0, 0 };
 
 /* Ink (2.9.133, after the "Ink Orbit" features section): greys only, a fine diagonal hatch on the page, square cards
  * lit a little from the top, corner marks like on a drawing, Manrope for words and JetBrains Mono for the figures */
@@ -74,7 +76,7 @@ static const Theme INK = { 1,
     ARGBC(0x0B0B0B), ARGBC(0x181818), ARGBC(0x262626), ARGBC(0xEEEEEE), ARGBC(0x8D8D8D), ARGBC(0x5D5D5D),
     ARGBC(0x232323), ARGBC(0xEEEEEE), ARGBC(0x121212), ARGBC(0x2C2C2C), ARGBC(0x363636), ARGBC(0x1E1E1E), ARGBC(0xEEEEEE),
     RGB(0x0B, 0x0B, 0x0B), RGB(0x18, 0x18, 0x18), RGB(0xEE, 0xEE, 0xEE), RGB(0x8D, 0x8D, 0x8D), RGB(0x26, 0x26, 0x26),
-    RGB(0x23, 0x23, 0x23), 0, 1 };
+    RGB(0x23, 0x23, 0x23), 0, 1, 0, 0, 0, 0 };
 
 /* List (1.1.10, after the Windows 11 Settings app): made to read easily. A flat dark grey page, cards a step lighter with a
  * fine rim, captions much brighter than in the other dark looks, the Windows sky-blue accent, no sidebar card */
@@ -82,7 +84,7 @@ static const Theme LIST = { 1,
     ARGBC(0x202020), ARGBC(0x2B2B2B), ARGBC(0x3A3A3A), ARGBC(0xF5F5F5), ARGBC(0xC8C8C8), ARGBC(0x9C9C9C),
     ARGBC(0x3A3A3A), ARGBC(0xF5F5F5), ARGBC(0x202020), ARGBC(0x353535), ARGBC(0x4A4A4A), ARGBC(0x333333), ARGBC(0xFFFFFF),
     RGB(0x20, 0x20, 0x20), RGB(0x2B, 0x2B, 0x2B), RGB(0xF5, 0xF5, 0xF5), RGB(0xC8, 0xC8, 0xC8), RGB(0x3A, 0x3A, 0x3A),
-    RGB(0x3A, 0x3A, 0x3A), 0, 0, 0, 1 };
+    RGB(0x3A, 0x3A, 0x3A), 0, 0, 0, 1, 0, 0 };
 
 /* One line (1.1.11): as little as can be. A near-black page, no card backgrounds (a hairline above and below a group),
  * white words, grey for everything secondary, no accent colour but white; colour only for what wants a look */
@@ -90,7 +92,23 @@ static const Theme LINE = { 1,
     ARGBC(0x111113), ARGBC(0x111113), ARGBC(0x222225), ARGBC(0xF2F2F2), ARGBC(0x8A8A90), ARGBC(0x5C5C62),
     ARGBC(0x1D1D20), ARGBC(0xF2F2F2), ARGBC(0x111113), ARGBC(0x29292D), ARGBC(0x333337), ARGBC(0x1A1A1D), ARGBC(0xFFFFFF),
     RGB(0x11, 0x11, 0x13), RGB(0x11, 0x11, 0x13), RGB(0xF2, 0xF2, 0xF2), RGB(0x8A, 0x8A, 0x90), RGB(0x22, 0x22, 0x25),
-    RGB(0x1D, 0x1D, 0x20), 0, 0, 1, 0 };
+    RGB(0x1D, 0x1D, 0x20), 0, 0, 1, 0, 0, 0 };
+
+/* Telemetry Grid (1.1.12): a jet-black page, hairline rules, uppercase micro-labels, Manrope for words and
+ * JetBrains Mono for the figures. No sidebar: the pages sit across the top, with a strip of live readings under them. */
+static const Theme GRID = { 1,
+    ARGBC(0x07080A), ARGBC(0x0C0E12), ARGBC(0x1C1E23), ARGBC(0xF2F3F5), ARGBC(0x8A8D95), ARGBC(0x6F727A),
+    ARGBC(0x23262C), ARGBC(0xF2F3F5), ARGBC(0x07080A), ARGBC(0x16181D), ARGBC(0x33363D), ARGBC(0x101217), ARGBC(0xFFFFFF),
+    RGB(0x07, 0x08, 0x0A), RGB(0x0C, 0x0E, 0x12), RGB(0xF2, 0xF3, 0xF5), RGB(0x8A, 0x8D, 0x95), RGB(0x1C, 0x1E, 0x23),
+    RGB(0x23, 0x26, 0x2C), 0, 0, 0, 0, 1, 0 };
+
+/* Sidebar Cards (1.1.12): a left rail with live badges, elevated cards (#0c0f13, rim #1b2028) on a #060709 canvas,
+ * Manrope + JetBrains Mono, a sky-blue live accent */
+static const Theme CARDS = { 1,
+    ARGBC(0x060709), ARGBC(0x0C0F13), ARGBC(0x1B2028), ARGBC(0xF2F4F8), ARGBC(0x8C96A6), ARGBC(0x6B7485),
+    ARGBC(0x181D25), ARGBC(0xF2F4F8), ARGBC(0x090B0E), ARGBC(0x14181F), ARGBC(0x242A35), ARGBC(0x10141A), ARGBC(0xFFFFFF),
+    RGB(0x06, 0x07, 0x09), RGB(0x0C, 0x0F, 0x13), RGB(0xF2, 0xF4, 0xF8), RGB(0x8C, 0x96, 0xA6), RGB(0x1B, 0x20, 0x28),
+    RGB(0x18, 0x1D, 0x25), 0, 0, 0, 0, 0, 1 };
 
 static Theme T;
 static int TrackMenuOD(HMENU m, UINT f, int x, int y, int r, HWND h, const RECT *rc);
@@ -106,11 +124,15 @@ static int TrackMenuOD(HMENU m, UINT f, int x, int y, int r, HWND h, const RECT 
 #define ACCENT_INK   0xD6D6D6      /* Ink: the ink itself, a light grey */
 #define ACCENT_LIST  0x60CDFF      /* List: the Windows 11 dark-mode accent */
 #define ACCENT_LINE  0xF2F2F2      /* One line: white */
-static ARGB  C_ACCENT(void) { return ARGBC(T.oneline ? ACCENT_LINE : T.list ? ACCENT_LIST : T.ink ? ACCENT_INK : T.ocean ? ACCENT_OCEAN : T.dark ? ACCENT_DARK : ACCENT_LIGHT); }
-static unsigned accentRgb(void) { return T.oneline ? ACCENT_LINE : T.list ? ACCENT_LIST : T.ink ? ACCENT_INK : T.ocean ? ACCENT_OCEAN : T.dark ? ACCENT_DARK : ACCENT_LIGHT; }
+#define ACCENT_GRID  0x8EC5FF      /* Telemetry Grid: the live operating point */
+#define ACCENT_CARDS 0x5AA8FF      /* Sidebar Cards: the live accent */
+static ARGB  C_ACCENT(void) { return ARGBC(T.cards ? ACCENT_CARDS : T.grid ? ACCENT_GRID : T.oneline ? ACCENT_LINE : T.list ? ACCENT_LIST : T.ink ? ACCENT_INK : T.ocean ? ACCENT_OCEAN : T.dark ? ACCENT_DARK : ACCENT_LIGHT); }
+static unsigned accentRgb(void) { return T.cards ? ACCENT_CARDS : T.grid ? ACCENT_GRID : T.oneline ? ACCENT_LINE : T.list ? ACCENT_LIST : T.ink ? ACCENT_INK : T.ocean ? ACCENT_OCEAN : T.dark ? ACCENT_DARK : ACCENT_LIGHT; }
+static int themeMono(void) { return T.ink || T.grid || T.cards; }
+static int themeId(void) { return T.cards ? 7 : T.grid ? 6 : T.oneline ? 5 : T.list ? 4 : T.ink ? 3 : T.dark ? 1 : 0; }
 
 /* ------------------------------------------------------------------ layout (DIP) */
-#define SIDE_W  (T.oneline ? 0 : 176)  /* the navigation on the left (2.9.59); One line has none (tabs in the header) */
+#define SIDE_W  (T.grid || T.oneline ? 0 : T.cards ? 220 : 176)  /* One line / Grid: tabs in the header; Cards: a wider rail */
 #define WIN_W_BASE (880 + SIDE_W)  /* the smallest width the layout is drawn for */
 #define COLW_BASE  413
 /* 2.9.139: a normal window. Resizing gives the pages more room (wider columns, the footer at the bottom) instead of
@@ -123,8 +145,10 @@ static int g_winW = 880 + 176, g_colW = COLW_BASE;
 #define RCOL    (LCOL + COLW + 18)
 #define HY      16
 #define HH      76
-#define SEC_Y   120                 /* a little more room below the header, on every tab */
-#define G_Y     148
+#define GRID_KPI 88                 /* Telemetry Grid: the strip of six live readings under the top bar */
+#define CARDS_HERO 118              /* Sidebar Cards: three thermal cards under the page title */
+#define SEC_Y   (T.grid ? 120 + GRID_KPI : T.cards ? 120 + CARDS_HERO : 120)
+#define G_Y     (T.grid ? 148 + GRID_KPI : T.cards ? 148 + CARDS_HERO : 148)
 #define ROW     48
 #define FXROW   156
 #define SEG_H   30
@@ -297,6 +321,30 @@ static void fillRR(float x, float y, float w, float h, float r, ARGB c)
         GdipDrawLine(G, pen, x * S, y * S + 0.5f, (x + w) * S, y * S + 0.5f);
         GdipDrawLine(G, pen, x * S, (y + h) * S - 0.5f, (x + w) * S, (y + h) * S - 0.5f);
         GdipDeletePen(pen);
+        return;
+    }
+    if (T.grid && c == T.group && r >= 10 && h >= 40) {  /* Telemetry Grid: a hairline box, square corners */
+        GpPen *pen = NULL;
+        GdipCreatePen1(ARGBC(0x1C1E23), 1.0f, UnitPixel, &pen);
+        GdipDrawRectangle(G, pen, x * S, y * S, w * S, h * S);
+        GdipDeletePen(pen);
+        return;
+    }
+    if (T.cards && c == T.group && r >= 10 && h >= 40) {  /* Sidebar Cards: elevated fill and a #1b2028 rim */
+        T.cards = 0;
+        fillRR(x, y, w, h, 12, c);
+        T.cards = 1;
+        GpPath *pa = NULL;
+        GdipCreatePath(FillModeAlternate, &pa);
+        float R2 = 12 * S, X = x * S + 0.5f, Y = y * S + 0.5f, W = w * S - 1, H = h * S - 1;
+        GdipAddPathArc(pa, X, Y, 2 * R2, 2 * R2, 180, 90); GdipAddPathArc(pa, X + W - 2 * R2, Y, 2 * R2, 2 * R2, 270, 90);
+        GdipAddPathArc(pa, X + W - 2 * R2, Y + H - 2 * R2, 2 * R2, 2 * R2, 0, 90); GdipAddPathArc(pa, X, Y + H - 2 * R2, 2 * R2, 2 * R2, 90, 90);
+        GdipClosePathFigure(pa);
+        GpPen *pen = NULL;
+        GdipCreatePen1(ARGBC(0x1B2028), 1.0f, UnitPixel, &pen);
+        GdipDrawPath(G, pen, pa);
+        GdipDeletePen(pen);
+        GdipDeletePath(pa);
         return;
     }
     if (T.list && c == T.group && r >= 10 && h >= 40) {  /* List: Windows 11 cards, 8 px corners and a fine rim */
@@ -478,13 +526,13 @@ static HFONT uiFont(int px, int weight)
      * Manrope (embedded) was softer at the small sizes. Semibold is its own family name under GDI. */
     const wchar_t *face = weight >= FW_BOLD ? L"Segoe UI" : weight >= FW_SEMIBOLD ? L"Segoe UI Semibold" : L"Segoe UI";
     int w = weight >= FW_BOLD ? FW_BOLD : FW_NORMAL;
-    if (px < 0 && g_mono) {                              /* the Ink theme's figures: JetBrains Mono (asked for with px < 0) */
+    if (px < 0 && g_mono) {                              /* Ink / Grid / Cards figures: JetBrains Mono (asked for with px < 0) */
         face = weight >= FW_SEMIBOLD ? L"JetBrains Mono SemiBold" : L"JetBrains Mono";
         w = FW_NORMAL;
     } else if ((T.list || T.oneline) && hasSegVar()) {                 /* List: Segoe UI Variable, the Windows 11 face (Windows 10: Segoe UI) */
         face = weight >= FW_SEMIBOLD && weight < FW_BOLD ? L"Segoe UI Variable Text Semibold" : L"Segoe UI Variable Text";
         w = weight >= FW_BOLD ? FW_BOLD : FW_NORMAL;
-    } else if (T.ink && g_manrope >= 4) {
+    } else if ((T.ink || T.grid || T.cards) && g_manrope >= 4) {
         if (weight >= FW_BOLD) { face = L"Manrope"; w = FW_BOLD; }
         else if (weight >= FW_SEMIBOLD) { face = L"Manrope SemiBold"; w = FW_NORMAL; }
         else if (weight >= FW_MEDIUM) { face = L"Manrope Medium"; w = FW_NORMAL; }
@@ -520,8 +568,26 @@ static void text(const wchar_t *s, float x, float y, float w, float h, float siz
     HDC dc = NULL;
     if (!G || GdipGetDC(G, &dc) != Ok || !dc) return;
     int px = (int)(typeSize(size) * S + 0.5f);
-    if (T.ink && g_mono && isFigure(s)) px = -(int)(typeSize(size) * 0.94f * S + 0.5f);   /* the mono runs a little larger */
+    if (themeMono() && g_mono && isFigure(s)) px = -(int)(typeSize(size) * 0.94f * S + 0.5f);   /* the mono runs a little larger */
     HGDIOBJ old = SelectObject(dc, uiFont(px, fw(weight)));
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, RGB((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF));
+    RECT r = { (LONG)(x * S + 0.5f), (LONG)(y * S + 0.5f), (LONG)((x + w) * S + 0.5f), (LONG)((y + h) * S + 0.5f) };
+    UINT fl = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS |
+              (align == 1 ? DT_CENTER : align == 2 ? DT_RIGHT : DT_LEFT);
+    DrawTextW(dc, s, -1, &r, fl);
+    SelectObject(dc, old);
+    GdipReleaseDC(G, dc);
+}
+
+/* large telemetry figures: the requested size, not the four-step scale (Grid KPIs, Cards heroes) */
+static void textBig(const wchar_t *s, float x, float y, float w, float h, float size, ARGB c, int align)
+{
+    HDC dc = NULL;
+    if (!G || GdipGetDC(G, &dc) != Ok || !dc) return;
+    int px = (int)(size * S + 0.5f);
+    if (g_mono) px = -px;
+    HGDIOBJ old = SelectObject(dc, uiFont(px, FW_NORMAL));
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, RGB((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF));
     RECT r = { (LONG)(x * S + 0.5f), (LONG)(y * S + 0.5f), (LONG)((x + w) * S + 0.5f), (LONG)((y + h) * S + 0.5f) };
@@ -550,7 +616,7 @@ static float textW(const wchar_t *s, float size, int weight)
     HDC dc = NULL;
     if (!G || GdipGetDC(G, &dc) != Ok || !dc) return lstrlenW(s) * typeSize(size) * 0.55f;
     int px = (int)(typeSize(size) * S + 0.5f);
-    if (T.ink && g_mono && isFigure(s)) px = -(int)(typeSize(size) * 0.94f * S + 0.5f);
+    if (themeMono() && g_mono && isFigure(s)) px = -(int)(typeSize(size) * 0.94f * S + 0.5f);
     HGDIOBJ old = SelectObject(dc, uiFont(px, fw(weight)));
     SIZE sz = { 0, 0 };
     GetTextExtentPoint32W(dc, s, lstrlenW(s), &sz);
@@ -1175,7 +1241,18 @@ static void buildTargets(void)
 /* ------------------------------------------------------------------ widgets */
 static void group(float x, float y, float h) { fillRR(x, y, COLW, h, 12, T.group); }
 static void sep(float x, float y) { line(x + 16, y, x + COLW - 16, y, 1, T.line); }
-static void sectionTitle(const wchar_t *s, float x, float y) { text(s, x + 16, y, 240, 22, 14, 1, T.text, 0); }
+static void sectionTitle(const wchar_t *s, float x, float y)
+{
+    if (T.grid) {                                        /* uppercase micro-label */
+        wchar_t u[64];
+        int i;
+        for (i = 0; s[i] && i < 63; i++) u[i] = (s[i] >= L'a' && s[i] <= L'z') ? (wchar_t)(s[i] - 32) : s[i];
+        u[i] = 0;
+        text(u, x + 4, y, 280, 22, 12, 1, T.sub, 0);
+        return;
+    }
+    text(s, x + 16, y, 240, 22, 14, 1, T.text, 0);
+}
 /* a title with what it's about, in grey after it */
 static void sectionTitleSub(const wchar_t *s, const wchar_t *sub, float x, float y)
 {
@@ -1274,8 +1351,9 @@ static void toggle(int id, float right, float cy, int on)
 
 static void button(int id, float x, float y, float w, float h, const wchar_t *label)
 {
-    fillRR(x, y, w, h, T.ocean ? h / 2 : T.ink ? 3 : 8, g_hot == id ? T.hover : T.track);
-    if (T.ink) { GpPen *pen = NULL; GdipCreatePen1(ARGBC(0x363636), 1.0f * S, UnitPixel, &pen); GdipDrawRectangle(G, pen, x * S, y * S, w * S, h * S); GdipDeletePen(pen); }
+    fillRR(x, y, w, h, T.ocean ? h / 2 : T.ink || T.grid ? 3 : T.cards ? 7 : 8, g_hot == id ? T.hover : T.track);
+    if (T.ink || T.grid) { GpPen *pen = NULL; GdipCreatePen1(T.grid ? ARGBC(0x33363D) : ARGBC(0x363636), 1.0f * S, UnitPixel, &pen); GdipDrawRectangle(G, pen, x * S, y * S, w * S, h * S); GdipDeletePen(pen); }
+    else if (T.cards) strokeRR(x, y, w, h, 7, 1, T.line);
     text(label, x, y, w, h, 12.5f, 0, T.text, 1);
     zone(id, x, y, w, h, 0, 0);
 }
@@ -1444,6 +1522,9 @@ static int layoutHeight(void)
     if (logs > bottom) bottom = logs;
     float tests = G_Y + 3 * ROW + 68 + 66 + 16 * 25 + 4 * 8 + 14;   /* the Tests page (three tests) with two SSDs */
     if (tests > bottom) bottom = tests;
+    float settings = G_Y + 3 * ROW + 22 + 28 + 5 * ROW;     /* Settings: Updates, then five earlier versions */
+    if (G_Y + 7 * ROW > settings) settings = G_Y + 7 * ROW; /* General grew by the two-row Theme picker */
+    if (settings > bottom) bottom = settings;
     return (int)(bottom + 14 + 46);
 }
 
@@ -1454,7 +1535,7 @@ static int tabShown(int pos);
 static void paintHeader(void)
 {
     wchar_t sub[160], v[24];
-    fillRR(LCOL, HY, WIN_W - LCOL - RMARG, HH, 14, T.group);
+    if (!T.cards) fillRR(LCOL, HY, WIN_W - LCOL - RMARG, HH, 14, T.group);
     /* the page's name; the navigation is on the left now */
     static const wchar_t *titles[8] = { L"AIO", L"Volts", L"Fans & Temps", L"GPU", L"Game Overlay", L"Settings", L"Tests", L"Logs" };   /* by g_tab */
     float after = LCOL + 20;
@@ -1518,6 +1599,7 @@ static void paintHeader(void)
     default: lstrcpyW(sub, L"Connecting\x2026"); break;
     }
     text(sub, after, HY + 46, 370, 20, 12.5f, 0, T.sub, 0);
+    if (T.cards) return;                                 /* the three thermal cards under the title carry the readings */
 
     /* CPU · Liquid · GPU | GPU hotspot · Δ (2.9.132), right-aligned columns 72 apart; a thin line before the hotspot pair */
     float r = WIN_W - RMARG - 20;
@@ -2451,11 +2533,13 @@ static int fansCards(const FanView *v)
 static int fansSensorRows(const FanView *v)
 {
     int n = 0;
-    if (v->srcShow[FSRC_CPU]) n++;
-    if (v->srcShow[FSRC_COOL]) n++;
-    if (v->srcShow[FSRC_GEDGE]) n++;
-    if (v->srcShow[FSRC_GHOT]) n++;
-    if (v->srcShow[FSRC_GMEM]) n++;
+    if (!T.grid && !T.cards) {                           /* Grid / Cards already show these in the KPI strip or hero cards */
+        if (v->srcShow[FSRC_CPU]) n++;
+        if (v->srcShow[FSRC_COOL]) n++;
+        if (v->srcShow[FSRC_GEDGE]) n++;
+        if (v->srcShow[FSRC_GHOT]) n++;
+        if (v->srcShow[FSRC_GMEM]) n++;
+    }
     n += v->nsen;                                                 /* motherboard Super I/O, already 30 s held */
     for (int i = 0; i < v->nssd; i++) if (v->srcShow[FSRC_SSD0 + i]) n++;
     return n;
@@ -2938,7 +3022,7 @@ static void paintFans(void)
     float x = LCOL, R = x + COLW - 16;
 
     /* controls */
-    sectionTitle(L"Controls", x, SEC_Y);
+    sectionTitle(T.grid ? L"Fans" : T.cards ? L"Cooling Channels" : L"Controls", x, SEC_Y);
     float cw = COLW;
     group(x, G_Y, fansCards(v) * FROW_H);            /* one card, a row per fan */
     int k = 0;
@@ -3015,7 +3099,7 @@ static void paintFans(void)
 
     /* sensors */
     float sy = fansSensTop(v);
-    sectionTitle(L"Sensors", x, sy);
+    sectionTitle(T.grid ? L"Drives" : T.cards ? L"Storage & Board" : L"Sensors", x, sy);
     int copied = g_copiedAt && GetTickCount() - g_copiedAt < 1600;
     fillRR(R - 110, sy - 3, 110, 26, 7, g_hot == H_FCOPY ? T.hover : T.track);
     text(copied ? L"Copied \x2713" : L"Copy diagnostics", R - 110, sy - 3, 110, 26, 11, 0, copied ? C_ACCENT() : T.sub, 1);
@@ -3026,11 +3110,13 @@ static void paintFans(void)
     y += FS_PAD;
     int first = 1;
 #define SROW(lab, sub, show, val) do { if (show) { sensorRow(x, y, lab, sub, val, first); first = 0; y += FS_ROW; } } while (0)
-    SROW(L"CPU", L"Tctl/Tdie", v->srcShow[FSRC_CPU], v->srcHold[FSRC_CPU]);
-    SROW(L"Coolant", L"Titan 280 RX", v->srcShow[FSRC_COOL], v->srcHold[FSRC_COOL]);
-    SROW(L"GPU", v->gpuName, v->srcShow[FSRC_GEDGE], v->srcHold[FSRC_GEDGE]);
-    SROW(L"GPU hotspot", NULL, v->srcShow[FSRC_GHOT], v->srcHold[FSRC_GHOT]);
-    SROW(L"GPU memory", NULL, v->srcShow[FSRC_GMEM], v->srcHold[FSRC_GMEM]);
+    if (!T.grid && !T.cards) {
+        SROW(L"CPU", L"Tctl/Tdie", v->srcShow[FSRC_CPU], v->srcHold[FSRC_CPU]);
+        SROW(L"Coolant", L"Titan 280 RX", v->srcShow[FSRC_COOL], v->srcHold[FSRC_COOL]);
+        SROW(L"GPU", v->gpuName, v->srcShow[FSRC_GEDGE], v->srcHold[FSRC_GEDGE]);
+        SROW(L"GPU hotspot", NULL, v->srcShow[FSRC_GHOT], v->srcHold[FSRC_GHOT]);
+        SROW(L"GPU memory", NULL, v->srcShow[FSRC_GMEM], v->srcHold[FSRC_GMEM]);
+    }
     for (int i = 0; i < v->nsen; i++) SROW(v->sen[i].name, NULL, 1, v->sen[i].t);
     for (int i = 0; i < v->nssd; i++) SROW(v->srcName[FSRC_SSD0 + i], v->srcSub[FSRC_SSD0 + i], v->srcShow[FSRC_SSD0 + i], v->srcHold[FSRC_SSD0 + i]);
 #undef SROW
@@ -3039,7 +3125,7 @@ static void paintFans(void)
     x = RCOL; R = x + COLW - 16;
     int sel = aioSel();                                  /* 1: the AIO's fan curve, 2: the pump curve */
     FanCurve *f = &g_fcfg.c[g_fcurve < FAN_NT ? g_fcurve : FT_CPU];
-    sectionTitle(L"Curves", x, SEC_Y);
+    sectionTitle(T.grid ? L"Curve" : T.cards ? L"Active Curve" : L"Curves", x, SEC_Y);
     group(x, G_Y, FR_BOT - G_Y);
     y = G_Y;
     /* 1: whose curve is shown: the two board / GPU fans, the radiator (or the hub's own) fans, the pump */
@@ -4064,7 +4150,7 @@ static void paintSettings(void)
 {
     float x = LCOL, R = x + COLW - 16, y;
     sectionTitleSub(L"General", L"Flux itself", x, SEC_Y);
-    group(x, G_Y, 4 * ROW);
+    group(x, G_Y, 7 * ROW);
     y = G_Y;
     rowLabel(x, y, ROW, L"Start with Windows", L"runs in the tray after sign-in", 260);
     toggle(H_AUTOSTART, R, y + ROW / 2.0f, g_autostart == 1);
@@ -4072,10 +4158,23 @@ static void paintSettings(void)
     rowLabel(x, y, ROW, L"Fan control", L"off: the BIOS and the driver run the fans", 280);   /* moved here from Fans & Temps (2.9.83) */
     toggle(H_FMASTER, R, y + ROW / 2.0f, g_fcfg.master);
     y += ROW; sep(x, y);
-    rowLabel(x, y, ROW, L"Theme", NULL, 120);
-    static const wchar_t *th[5] = { L"Line", L"List", L"Ink", L"Early", L"Light" };
-    seg(H_THEMESEG, R, y + ROW / 2.0f, 52, th, 5, T.oneline ? 0 : T.list ? 1 : T.ink ? 2 : T.dark ? 3 : 4, 0x1F);
-    y += ROW; sep(x, y);
+    rowLabel(x, y, ROW, L"Theme", L"Grid and Cards are new in 1.1.12", 280);
+    y += ROW;
+    {
+        static const wchar_t *th[7] = { L"Line", L"List", L"Ink", L"Early", L"Light", L"Grid", L"Cards" };
+        int sel = T.cards ? 6 : T.grid ? 5 : T.oneline ? 0 : T.list ? 1 : T.ink ? 2 : T.dark ? 3 : 4;
+        float sw = (COLW - 32) / 4.0f, x0 = x + 16, y0 = y + 6;
+        for (int i = 0; i < 7; i++) {
+            int row = i < 4 ? 0 : 1, col = i < 4 ? i : i - 4;
+            float sx = x0 + col * sw, sy = y0 + row * 34;
+            int on = i == sel, hot = g_hot == H_THEMESEG && g_hotSeg == i;
+            if (on) fillRR(sx + 2, sy, sw - 6, 26, 5, T.sel);
+            else if (hot) fillRR(sx + 2, sy, sw - 6, 26, 5, T.hover);
+            text(th[i], sx, sy, sw - 4, 26, 12, on, on ? T.selText : T.sub, 1);
+            zone(H_THEMESEG, sx, sy, sw - 2, 26, 0, i);
+        }
+    }
+    y += 2 * ROW; sep(x, y);
     rowLabel(x, y, ROW, L"Size", L"also Ctrl + mouse wheel", 200);   /* 2.9.150 */
     {
         static const wchar_t *zs[5] = { L"80%", L"90%", L"100%", L"110%", L"125%" };
@@ -4208,8 +4307,10 @@ static void tabFix(void)
 {
     if (g_tab < 5 && !tabShown(kTabOrder[g_tab])) g_tab = 2;
 }
+static void paintCardsRail(void);
 static void paintSidebar(void)
 {
+    if (T.cards) { paintCardsRail(); return; }
     float x = 18, w = SIDE_W - 18, y = HY;
     if (!T.list) fillRR(x, y, w, g_winH - HY - 18, 14, T.group);   /* List: the navigation sits on the page, as in Windows 11 */
     float wmH = 17, wmW = wmH * wordmarkAspect();
@@ -5045,10 +5146,210 @@ static void paintLineHeader(void)
     if (rest[0]) text(rest, sx + lw + 10, sy, room - lw - 10, 40, 20, 0, T.sub, 0);
 }
 
+static void kpiTemp(float t, wchar_t *out)
+{
+    if (isnan(t)) lstrcpyW(out, L"\x2013");
+    else swprintf(out, 16, L"%.0f", t);
+}
+
+/* Telemetry Grid (1.1.12): top bar with the Flux mark, uppercase tabs, Tests / Logs / Settings and the status,
+ * then a strip of six live readings. No sidebar. */
+static void paintGridHeader(void)
+{
+    float y = 18, x = 28;
+    float wmH = 16, wmW = wmH * wordmarkAspect();
+    drawWordmark(x, y + 6, wmW, wmH);
+    x += wmW + 40;
+    static const wchar_t *names[5] = { L"AIO", L"VOLTS", L"GPU", L"FANS & TEMPS", L"OVERLAY" };
+    static const int extra[3] = { 6, 7, 5 };
+    static const wchar_t *enames[3] = { L"Tests", L"Logs", L"Settings" };
+    tabFix();
+    float gap = WIN_W < 1100 ? 16 : 28;
+    for (int k = 0; k < 5; k++) {
+        int i = k;
+        if (!tabShown(i)) continue;
+        const wchar_t *nm = names[i];
+        int on = g_tab < 5 && kTabOrder[g_tab] == i;
+        int hot = g_hot == H_TAB && g_hotSeg == i;
+        float w = textW(nm, 13, 1) + 2;
+        text(nm, x, y, w + 4, 28, 13, 1, on || hot ? T.text : T.sub, 0);
+        if (on) line(x, y + 30, x + w, y + 30, 2, T.text);
+        zone(H_TAB, x - 6, y - 4, w + 12, 40, 0, i);
+        x += w + gap;
+    }
+    float rx = WIN_W - 28;
+    wchar_t msg[80];
+    int st = statusEval(msg, 80);
+    float sw = textW(st == ST_OK ? L"All good" : msg, 13, 0) + 22;
+    rx -= sw;
+    circle(rx + 4, y + 16, 4, st == ST_WARN ? C_AMBER : C_ACCENT());
+    text(st == ST_OK ? L"All good" : st == ST_WARN ? msg : L"Checking\x2026", rx + 14, y, sw - 10, 32, 13, 0, st == ST_WARN ? C_AMBER : T.text, 0);
+    if (st == ST_WARN && g_stTab >= 0) zone(H_STATUS, rx, y, sw, 32, 0, g_stTab);
+    for (int k = 2; k >= 0; k--) {
+        int i = extra[k];
+        const wchar_t *nm = enames[k];
+        int on = g_tab == i, hot = g_hot == H_TAB && g_hotSeg == i;
+        float w = textW(nm, 13, 0) + 4;
+        rx -= w + 22;
+        text(nm, rx, y, w, 32, 13, on, on || hot ? T.text : T.sub, 0);
+        if (i == 7 && (g_hotAlert || g_logUnseen)) text(L"\x25CF", rx + w, y - 4, 12, 14, 8, 1, C_AMBER, 0);
+        if (i == 6 && recOn()) text(L"\x25CF", rx + w, y - 4, 12, 14, 8, 1, C_RED, 0);
+        zone(H_TAB, rx - 4, y - 2, w + 10, 36, 0, i);
+    }
+    line(0, 64, WIN_W, 64, 1, T.line);
+
+    const FanView *fv = fanView();
+    float kw = WIN_W / 6.0f, ky = 64;
+    struct { const wchar_t *lab, *sub; float t; } k[6];
+    wchar_t cpuS[48], liqS[48], gpuS[48], mbS[48];
+    lstrcpyW(cpuS, L"Tctl/Tdie");
+    if (tabShown(0) && g_st.aioName[0]) swprintf(liqS, 48, L"%ls", g_st.aioName); else lstrcpyW(liqS, L"Coolant");
+    lstrcpynW(gpuS, fv->gpuName[0] ? fv->gpuName : L"Edge", 48);
+    lstrcpynW(mbS, fv->board[0] ? fv->board : L"Board", 48);
+    k[0].lab = L"CPU"; k[0].sub = cpuS; k[0].t = fv->ok && fv->srcShow[FSRC_CPU] ? fv->srcHold[FSRC_CPU] : g_st.cpu;
+    k[1].lab = L"LIQUID"; k[1].sub = liqS; k[1].t = fv->ok && fv->srcShow[FSRC_COOL] ? fv->srcHold[FSRC_COOL] : g_st.liquid;
+    k[2].lab = L"GPU"; k[2].sub = gpuS; k[2].t = fv->ok && fv->srcShow[FSRC_GEDGE] ? fv->srcHold[FSRC_GEDGE] : NAN;
+    k[3].lab = L"HOTSPOT"; k[3].sub = L"over GPU"; k[3].t = fv->ok && fv->srcShow[FSRC_GHOT] ? fv->srcHold[FSRC_GHOT] : NAN;
+    k[4].lab = L"GPU MEMORY"; k[4].sub = gpuS; k[4].t = fv->ok && fv->srcShow[FSRC_GMEM] ? fv->srcHold[FSRC_GMEM] : NAN;
+    k[5].lab = L"MOTHERBOARD"; k[5].sub = mbS; k[5].t = fv->ok && fv->srcShow[FSRC_MB] ? fv->srcHold[FSRC_MB] : NAN;
+    for (int i = 0; i < 6; i++) {
+        float kx = i * kw;
+        if (i) line(kx, ky, kx, ky + GRID_KPI, 1, T.line);
+        text(k[i].lab, kx + 18, ky + 10, kw - 28, 16, 11, 1, T.sub, 0);
+        wchar_t tv[16];
+        kpiTemp(k[i].t, tv);
+        textBig(tv, kx + 18, ky + 26, kw - 40, 40, 32, isnan(k[i].t) ? T.faint : T.text, 0);
+        if (!isnan(k[i].t)) text(L"\x00B0", kx + 18 + textW(tv, 20, 0) + 18, ky + 34, 16, 24, 16, 0, T.sub, 0);
+        text(k[i].sub, kx + 18, ky + 66, kw - 28, 16, 11, 0, T.faint, 0);
+    }
+    line(0, ky + GRID_KPI, WIN_W, ky + GRID_KPI, 1, T.line);
+    if (isnan(g_st.cpu)) zone(H_CPUINFO, 18, ky + 26, kw - 28, 40, 0, 0);
+}
+
+/* Sidebar Cards: three thermal cards under the page title */
+static void paintCardsHero(void)
+{
+    const FanView *fv = fanView();
+    float gap = 16, x0 = LCOL, y = HY + HH + 8, h = CARDS_HERO - 16;
+    float w = (WIN_W - LCOL - RMARG - 2 * gap) / 3.0f;
+    wchar_t tv[16], meta[80], rpm[24];
+    float cpu = fv->ok && fv->srcShow[FSRC_CPU] ? fv->srcHold[FSRC_CPU] : g_st.cpu;
+    float liq = fv->ok && fv->srcShow[FSRC_COOL] ? fv->srcHold[FSRC_COOL] : g_st.liquid;
+    float gpu = fv->ok && fv->srcShow[FSRC_GEDGE] ? fv->srcHold[FSRC_GEDGE] : NAN;
+    float hot = fv->ok && fv->srcShow[FSRC_GHOT] ? fv->srcHold[FSRC_GHOT] : NAN;
+    float mem = fv->ok && fv->srcShow[FSRC_GMEM] ? fv->srcHold[FSRC_GMEM] : NAN;
+
+    fillRR(x0, y, w, h, 12, T.group);
+    text(L"PROCESSOR", x0 + 16, y + 10, 120, 16, 11, 1, T.sub, 0);
+    {
+        const TcView *tvw = tcView();
+        if (tvw->ok && tvw->cpu.name[0]) text(tvw->cpu.name, x0 + 140, y + 10, w - 156, 16, 11, 0, T.faint, 2);
+    }
+    kpiTemp(cpu, tv);
+    textBig(tv, x0 + 16, y + 28, 90, 40, 32, isnan(cpu) ? T.faint : T.text, 0);
+    if (!isnan(cpu)) text(L"\x00B0C", x0 + 78, y + 40, 36, 22, 14, 0, T.sub, 0);
+    text(L"Tctl / Tdie", x0 + w - 150, y + 32, 134, 16, 11, 0, T.sub, 2);
+    fillRR(x0 + 16, y + h - 16, w - 32, 4, 2, T.track);
+    if (!isnan(cpu)) fillRR(x0 + 16, y + h - 16, (w - 32) * (cpu > 100 ? 100 : cpu) / 100.0f, 4, 2, T.text);
+
+    float x1 = x0 + w + gap;
+    fillRR(x1, y, w, h, 12, T.group);
+    text(L"LIQUID & PUMP", x1 + 16, y + 10, 140, 16, 11, 1, T.sub, 0);
+    if (tabShown(0) && g_st.aioName[0]) text(g_st.aioName, x1 + w - 170, y + 10, 154, 16, 11, 0, T.faint, 2);
+    kpiTemp(liq, tv);
+    textBig(tv, x1 + 16, y + 28, 90, 40, 32, isnan(liq) ? T.faint : T.text, 0);
+    if (!isnan(liq)) text(L"\x00B0C", x1 + 78, y + 40, 36, 22, 14, 0, T.sub, 0);
+    {
+        int pr = pumpRpm();
+        if (pr >= 0) { fmtRpm(pr, rpm); swprintf(meta, 80, L"Pump %d%% \x00B7 %ls", g_st.pumpPct, rpm); }
+        else lstrcpyW(meta, L"Pump");
+        text(meta, x1 + w - 200, y + 32, 184, 16, 11, 0, T.sub, 2);
+    }
+    fillRR(x1 + 16, y + h - 16, w - 32, 4, 2, T.track);
+    if (!isnan(liq)) fillRR(x1 + 16, y + h - 16, (w - 32) * (liq > 100 ? 100 : liq) / 100.0f, 4, 2, C_ACCENT());
+
+    float x2 = x1 + w + gap;
+    fillRR(x2, y, w, h, 12, T.group);
+    text(L"GRAPHICS", x2 + 16, y + 10, 120, 16, 11, 1, T.sub, 0);
+    if (fv->gpuName[0]) text(fv->gpuName, x2 + w - 190, y + 10, 174, 16, 11, 0, T.faint, 2);
+    kpiTemp(gpu, tv);
+    textBig(tv, x2 + 16, y + 28, 90, 40, 32, isnan(gpu) ? T.faint : T.text, 0);
+    if (!isnan(gpu)) text(L"\x00B0C", x2 + 78, y + 40, 36, 22, 14, 0, T.sub, 0);
+    {
+        wchar_t hs[16], ms[16];
+        kpiTemp(hot, hs); kpiTemp(mem, ms);
+        swprintf(meta, 80, L"Hotspot %ls\x00B0 \x00B7 VRAM %ls\x00B0", hs, ms);
+        text(meta, x2 + w - 210, y + 28, 194, 16, 11, 0, T.sub, 2);
+        if (fv->ok && fv->gPct >= 0) swprintf(meta, 80, L"Fans %d%%", fv->gPct); else lstrcpyW(meta, L"Fans");
+        text(meta, x2 + w - 210, y + 46, 194, 16, 11, 0, T.sub, 2);
+    }
+    fillRR(x2 + 16, y + h - 16, w - 32, 4, 2, T.track);
+    if (!isnan(gpu)) fillRR(x2 + 16, y + h - 16, (w - 32) * (gpu > 100 ? 100 : gpu) / 100.0f, 4, 2, T.text);
+}
+
+static void paintCardsRail(void)
+{
+    float x = 0, w = SIDE_W, y = 0;
+    fillRect(x, y, w, g_winH, ARGBC(0x090B0E));
+    line(w, 0, w, g_winH, 1, ARGBC(0x181C22));
+    float wmH = 18, wmW = wmH * wordmarkAspect();
+    if (wmW > w - 36) { wmW = w - 36; wmH = wmW / wordmarkAspect(); }
+    drawWordmark(x + 22, y + 24, wmW, wmH);
+    tabFix();
+    text(L"MONITOR & CONTROL", x + 22, y + 64, w - 36, 16, 10, 1, T.faint, 0);
+    static const wchar_t *names[5] = { L"AIO", L"Volts", L"GPU", L"Fans & Temps", L"Overlay" };
+    const FanView *fv = fanView();
+    float iy = y + 86;
+    int shown = 0;
+    for (int i = 0; i < 5; i++) {
+        if (!tabShown(i)) continue;
+        int on = g_tab < 5 && kTabOrder[g_tab] == i, hot = g_hot == H_TAB && g_hotSeg == i;
+        float ry = iy + shown++ * 40;
+        if (on) fillRR(x + 12, ry, w - 24, 34, 8, T.hover);
+        else if (hot) fillRR(x + 12, ry, w - 24, 34, 8, T.tile);
+        text(names[i], x + 24, ry, w - 80, 34, 13, on, on || hot ? T.text : T.sub, 0);
+        wchar_t b[16];
+        b[0] = 0;
+        if (i == 0) { int pr = pumpRpm(); if (pr >= 0) wsprintfW(b, L"%d", pr); }
+        else if (i == 1) { const TcView *tv = tcView(); lstrcpyW(b, tv->ok ? (tv->bad ? L"!" : L"OK") : L"\x2026"); }
+        else if (i == 2) kpiTemp(fv->ok && fv->srcShow[FSRC_GEDGE] ? fv->srcHold[FSRC_GEDGE] : NAN, b);
+        else if (i == 3) kpiTemp(fv->ok && fv->srcShow[FSRC_COOL] ? fv->srcHold[FSRC_COOL] : g_st.liquid, b);
+        else if (i == 4) lstrcpyW(b, g_osd.on ? L"On" : L"Off");
+        if (b[0]) text(b, x + w - 62, ry, 40, 34, 11, 0, on ? C_ACCENT() : T.faint, 2);
+        zone(H_TAB, x + 12, ry, w - 24, 34, 0, i);
+    }
+    float sy = iy + shown * 40 + 16;
+    text(L"SYSTEM", x + 22, sy, w - 36, 16, 10, 1, T.faint, 0);
+    static const int extra[3] = { 6, 7, 5 };
+    static const wchar_t *enames[3] = { L"Tests", L"Logs", L"Settings" };
+    for (int k = 0; k < 3; k++) {
+        int i = extra[k];
+        float ry = sy + 22 + k * 40;
+        int on = g_tab == i, hot = g_hot == H_TAB && g_hotSeg == i;
+        if (on) fillRR(x + 12, ry, w - 24, 34, 8, T.hover);
+        else if (hot) fillRR(x + 12, ry, w - 24, 34, 8, T.tile);
+        text(enames[k], x + 24, ry, w - 48, 34, 13, on, on || hot ? T.text : T.sub, 0);
+        if (i == 7 && (g_hotAlert || g_logUnseen)) text(L"\x25CF", x + w - 40, ry, 16, 34, 11, 1, C_AMBER, 1);
+        if (i == 6 && recOn()) text(L"\x25CF", x + w - 40, ry, 16, 34, 11, 1, C_RED, 1);
+        zone(H_TAB, x + 12, ry, w - 24, 34, 0, i);
+    }
+    float fy = g_winH - 86;
+    fillRR(x + 14, fy, w - 28, 36, 8, T.tile);
+    wchar_t msg[80];
+    int st = statusEval(msg, 80);
+    circle(x + 28, fy + 18, 3.5f, st == ST_WARN ? C_AMBER : C_ACCENT());
+    text(st == ST_OK ? L"All good" : st == ST_WARN ? msg : L"Checking\x2026", x + 38, fy, w - 58, 36, 12, 0, st == ST_WARN ? C_AMBER : T.text, 0);
+    wchar_t ver[40];
+    swprintf(ver, 40, L"Flux %ls", VSHOW(PANEL_VERSION));
+    text(ver, x + 18, fy + 42, w - 36, 16, 11, 0, T.faint, 0);
+}
+
 static void paintAll(void)
 {
-    if (T.oneline) paintLineHeader();
+    if (T.grid) paintGridHeader();
+    else if (T.oneline) paintLineHeader();
     else { paintSidebar(); paintHeader(); }
+    if (T.cards) paintCardsHero();
     if (g_tab == 0) {
         paintLighting();
         if (devShown()) paintDevices();
@@ -6263,12 +6564,21 @@ static void darkMenus(HWND hwnd, int dark)
     if (flush) flush();
 }
 
+static void minTrack(HWND hwnd, int *mw, int *mh);
+static void canvasFromClient(int cw, int ch);
+static void frameSize(HWND hwnd, int *fw, int *fh);
 static void applyTheme(int dark)                   /* 0 light, 1 dark, 2 ocean */
 {
     if (dark == 2) dark = 3;                             /* Ocean (2.9.132) was taken out in 2.9.134: Ink instead */
-    T = dark == 5 ? LINE : dark == 4 ? LIST : dark == 3 ? INK : dark ? DARK : LIGHT;
-    g_colW = (g_winW - LCOL - RMARG - 18) / 2;          /* One line has no sidebar: the columns take its room */
+    T = dark == 7 ? CARDS : dark == 6 ? GRID : dark == 5 ? LINE : dark == 4 ? LIST : dark == 3 ? INK : dark ? DARK : LIGHT;
+    if (g_winW < WIN_W_BASE) g_winW = WIN_W_BASE;
+    g_colW = (g_winW - LCOL - RMARG - 18) / 2;          /* One line / Grid have no sidebar: the columns take its room */
     if (g_colW < COLW_BASE) g_colW = COLW_BASE;
+    {
+        int nh = layoutHeight();
+        g_winHBase = nh;
+        if (g_winH < nh) g_winH = nh;
+    }
     g_nfonts = 0;                                        /* Ink uses other faces: start the font cache over (the old ones are
                                                           * left alive: an edit box may still have one selected) */
     darkMenus(g_hwnd, dark);
@@ -6286,6 +6596,36 @@ static void applyTheme(int dark)                   /* 0 light, 1 dark, 2 ocean *
     DwmSetWindowAttribute(g_hwnd, 36, &txt, sizeof txt);
     DwmSetWindowAttribute(g_hwnd, 34, &border, sizeof border);
     DwmSetWindowAttribute(g_hwnd, 33, &corner, sizeof corner);
+    if (!IsZoomed(g_hwnd)) {                             /* Grid / Cards change the reserved height and the sidebar width */
+        int fw, fh, mw, mh;
+        frameSize(g_hwnd, &fw, &fh);
+        minTrack(g_hwnd, &mw, &mh);
+        RECT wr, wa;
+        GetWindowRect(g_hwnd, &wr);
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+        float sb = g_dpiScale * g_zoom;
+        int wantW = (int)(WIN_W_BASE * sb + 0.5f) + fw;
+        int wantH = (int)(g_winHBase * sb + 0.5f) + fh;
+        if (wantW > wa.right - wa.left) wantW = wa.right - wa.left;
+        if (wantH > wa.bottom - wa.top) wantH = wa.bottom - wa.top;
+        int ww = wr.right - wr.left, wh = wr.bottom - wr.top;
+        if (ww < wantW) ww = wantW;
+        if (wh < wantH) wh = wantH;
+        if (ww < mw) ww = mw;
+        if (wh < mh) wh = mh;
+        int x = wr.left, y = wr.top;
+        if (x + ww > wa.right) x = wa.right - ww;
+        if (y + wh > wa.bottom) y = wa.bottom - wh;
+        if (x < wa.left) x = wa.left;
+        if (y < wa.top) y = wa.top;
+        if (ww != wr.right - wr.left || wh != wr.bottom - wr.top || x != wr.left || y != wr.top)
+            SetWindowPos(g_hwnd, NULL, x, y, ww, wh, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    {                                                    /* keep the canvas inside the client, even if the window could not grow */
+        RECT cr;
+        GetClientRect(g_hwnd, &cr);
+        if (cr.right > 0 && cr.bottom > 0) canvasFromClient(cr.right, cr.bottom);
+    }
     redraw();
     for (int i = 0; i < LK_MAXPTS; i++)
         for (int col = 0; col < 2; col++)
@@ -7923,8 +8263,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (val >= 0 && val < 5) { static const float zv[5] = { 0.8f, 0.9f, 1.0f, 1.1f, 1.25f }; setZoom(hwnd, zv[val]); }
             break;
         case H_THEMESEG:
-            if (val >= 0 && val <= 4) {                  /* Line, List, Ink, Dark, Light */
-                int mode = val == 0 ? 5 : val == 1 ? 4 : val == 2 ? 3 : val == 3 ? 1 : 0;
+            if (val >= 0 && val <= 6) {                  /* Line, List, Ink, Dark, Light, Grid, Cards */
+                int mode = val == 0 ? 5 : val == 1 ? 4 : val == 2 ? 3 : val == 3 ? 1 : val == 4 ? 0 : val == 5 ? 6 : 7;
                 applyTheme(mode);
                 regSet(L"Theme", (DWORD)mode);
             }
@@ -8477,7 +8817,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
     else { HDC dc = GetDC(NULL); g_dpiScale = GetDeviceCaps(dc, LOGPIXELSX) / 96.0f; ReleaseDC(NULL, dc); }
     sizeWindow(g_hwnd, 1);
     loadPlace(g_hwnd);                                   /* where it was last time (2.9.150) */
-    applyTheme(T.oneline ? 5 : T.list ? 4 : T.ink ? 3 : T.dark);
+    applyTheme(themeId());
     /* Explorer broadcasts "TaskbarCreated" when the taskbar comes up (or back after a restart); Panel runs as admin,
      * so the message has to be let through UIPI explicitly */
     g_wmTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");

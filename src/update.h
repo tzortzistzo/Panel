@@ -4,9 +4,9 @@
 
 /* Panel's own version: the update check compares it with version.txt in github.com/tzortzistzo/panel.
  * Keep it equal to FILEVERSION in app.rc and the version in app.manifest. */
-#define PANEL_VERSION L"2.9.167"
+#define PANEL_VERSION L"2.9.168"
 
-/* 2.9.167 on: shown as 1.1.10, 1.1.11, ... The update check, versions.txt and the signatures keep the 2.9.N numbers, so
+/* 2.9.168 on: shown as 1.1.10, 1.1.11, ... The update check, versions.txt and the signatures keep the 2.9.N numbers, so
  * a Flux from before the change still sees each release as newer. Only what people read uses the new numbers. */
 static inline void verShow(const wchar_t *v, wchar_t *out, int n)
 {

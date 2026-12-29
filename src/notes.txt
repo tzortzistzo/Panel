@@ -650,3 +650,7 @@ v1.1.10 (2.9.166 inside)
 
 v1.1.11 (2.9.167 inside)
 - New theme One line (Settings > Theme > Line): no sidebar, the pages as words across the top, and one sentence that says how the PC is ("All good. CPU 58°, GPU 34°, liquid 32°; fans quiet."). No card backgrounds, a hairline above and below each group, white and grey only; amber when something wants a look.
+
+v1.1.12 (2.9.168 inside)
+- New theme Telemetry Grid (Settings > Theme > Grid): jet-black page, top tabs, a strip of six live readings, Manrope and JetBrains Mono.
+- New theme Sidebar Cards (Settings > Theme > Cards): a left rail with live badges, elevated cards, three thermal cards under the page title.
