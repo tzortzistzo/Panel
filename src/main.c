@@ -51,6 +51,7 @@ typedef struct {
     int list;                     /* 1.1.10: the List look (Windows 11 Settings: flat grey page, cards with a fine rim, bright captions, Segoe UI Variable) */
     int grid;                     /* 1.1.12: Telemetry Grid (jet black, top tabs, KPI strip, Manrope + JetBrains Mono) */
     int cards;                    /* 1.1.12: Sidebar Cards (left rail with live badges, elevated cards on a near-black canvas) */
+    int early;                    /* 1.1.13: Early in the Sidebar Cards colours and cards (the user liked them) */
 } Theme;
 
 /* light: a warm cream (darker than before, for an OLED), no pure white anywhere. Cards sit a shade warmer/darker than the page.
@@ -63,11 +64,13 @@ static const Theme LIGHT = { 0,
 
 /* dark (2.9.65): a deep blue-grey page with soft colour light behind (paintMesh), glass cards (white at a few
  * percent, so the light shows through), cool off-white text and a light blue accent */
+/* 1.1.13: Early takes the Sidebar Cards colours (near-black canvas, elevated cards with a #1b2028 rim, sky-blue accent,
+ * Manrope + JetBrains Mono) and keeps its own layout */
 static const Theme DARK = { 1,
-    ARGBC(0x141416), ARGBC(0x222225), ARGBC(0x333337), ARGBC(0xF2F2F4), ARGBC(0x98989F), ARGBC(0x55555B),
-    ARGBC(0x333337), ARGBC(0xF2F2F4), ARGBC(0x141416), ARGBC(0x3F3F44), ARGBC(0x46464B), ARGBC(0x303034), ARGBC(0xF2F2F4),
-    RGB(0x14, 0x14, 0x16), RGB(0x22, 0x22, 0x25), RGB(0xF2, 0xF2, 0xF4), RGB(0x98, 0x98, 0x9F), RGB(0x33, 0x33, 0x37),
-    RGB(0x33, 0x33, 0x37), 0, 0, 0, 0, 0, 0 };
+    ARGBC(0x060709), ARGBC(0x0C0F13), ARGBC(0x1B2028), ARGBC(0xF2F4F8), ARGBC(0x8C96A6), ARGBC(0x6B7485),
+    ARGBC(0x181D25), ARGBC(0xF2F4F8), ARGBC(0x090B0E), ARGBC(0x14181F), ARGBC(0x242A35), ARGBC(0x10141A), ARGBC(0xFFFFFF),
+    RGB(0x06, 0x07, 0x09), RGB(0x0C, 0x0F, 0x13), RGB(0xF2, 0xF4, 0xF8), RGB(0x8C, 0x96, 0xA6), RGB(0x1B, 0x20, 0x28),
+    RGB(0x18, 0x1D, 0x25), 0, 0, 0, 0, 0, 0, 1 };
 
 /* Ink (2.9.133, after the "Ink Orbit" features section): greys only, a fine diagonal hatch on the page, square cards
  * lit a little from the top, corner marks like on a drawing, Manrope for words and JetBrains Mono for the figures */
@@ -125,9 +128,9 @@ static int TrackMenuOD(HMENU m, UINT f, int x, int y, int r, HWND h, const RECT 
 #define ACCENT_LINE  0xF2F2F2      /* One line: white */
 #define ACCENT_GRID  0x8EC5FF      /* Telemetry Grid: the live operating point */
 #define ACCENT_CARDS 0x5AA8FF      /* Sidebar Cards: the live accent */
-static ARGB  C_ACCENT(void) { return ARGBC(T.cards ? ACCENT_CARDS : T.grid ? ACCENT_GRID : T.oneline ? ACCENT_LINE : T.list ? ACCENT_LIST : T.ink ? ACCENT_INK : T.ocean ? ACCENT_OCEAN : T.dark ? ACCENT_DARK : ACCENT_LIGHT); }
-static unsigned accentRgb(void) { return T.cards ? ACCENT_CARDS : T.grid ? ACCENT_GRID : T.oneline ? ACCENT_LINE : T.list ? ACCENT_LIST : T.ink ? ACCENT_INK : T.ocean ? ACCENT_OCEAN : T.dark ? ACCENT_DARK : ACCENT_LIGHT; }
-static int themeMono(void) { return T.ink || T.grid || T.cards; }
+static ARGB  C_ACCENT(void) { return ARGBC(T.cards || T.early ? ACCENT_CARDS : T.grid ? ACCENT_GRID : T.oneline ? ACCENT_LINE : T.list ? ACCENT_LIST : T.ink ? ACCENT_INK : T.ocean ? ACCENT_OCEAN : T.dark ? ACCENT_DARK : ACCENT_LIGHT); }
+static unsigned accentRgb(void) { return T.cards || T.early ? ACCENT_CARDS : T.grid ? ACCENT_GRID : T.oneline ? ACCENT_LINE : T.list ? ACCENT_LIST : T.ink ? ACCENT_INK : T.ocean ? ACCENT_OCEAN : T.dark ? ACCENT_DARK : ACCENT_LIGHT; }
+static int themeMono(void) { return T.ink || T.grid || T.cards || T.early; }
 static int themeId(void) { return T.cards ? 7 : T.grid ? 6 : T.oneline ? 5 : T.list ? 4 : T.ink ? 3 : T.dark ? 1 : 0; }
 
 /* ------------------------------------------------------------------ layout (DIP) */
@@ -174,7 +177,7 @@ static int g_winW = 880 + 176, g_colW = COLW_BASE;
 enum { H_NONE, H_TAB, H_EXITINFO, H_PUMPMODE, H_THEME, H_TARGET, H_FX, H_FX2, H_FX3, H_FX4, H_GROUP, H_SLOT, H_SWATCH, H_PALETTE, H_BRIGHT, H_SPEED, H_SYNC, H_PROFILE, H_COPY,
        H_SENSOR, H_VIEW, H_CURVE, H_POINT, H_GRAPH, H_ADDPT, H_DELPT, H_AUTOSTART, H_QUITICUE, H_CPUINFO, H_TCSAVE, H_TCCHECK, H_TCINFO, H_FCOPY,
        H_FMASTER, H_FEN, H_FCURVE, H_FSENSOR, H_FSTEP, H_FSLIDER, H_FAUTO, H_FRPM, H_FGQUIET, H_SENSORDD, H_PUMPDD, H_FADV, H_RGBON, H_GOCURVES, H_RADROW, H_VERINST, H_THEMESEG, H_SIZESEG,
-       H_GTSTEP, H_GTSLIDER, H_GTAPPLY, H_GTRESET, H_GTCUR, H_GTSTART, H_GTCOPY, H_GTSLOT, H_GTSAVE, H_GTCLEAR, H_OSDON, H_OSDITEM, H_GTAUTO, H_RTSSSTART, H_GTLOCK, H_STATUS, H_LOGS, H_CVEDIT, H_CVREVERT, H_CVDONE, H_UPDATE, H_UPDCHECK, H_UPDLOCK, H_UPDVERS, H_LEDCAL, H_LEDCORR, H_REC, H_TESTCOPY, H_SIMBOX, H_SIMAPPLY, H_SIMRESET, H_LOGFULL, H_LOGFILT, H_FCHECK, H_FSOUND, H_FTEST, H_FACCEPT, H_HDR, H_AIOGONE, H_REPORT };
+       H_GTSTEP, H_GTSLIDER, H_GTAPPLY, H_GTRESET, H_GTCUR, H_GTSTART, H_GTCOPY, H_GTSLOT, H_GTSAVE, H_GTCLEAR, H_OSDON, H_OSDITEM, H_GTAUTO, H_RTSSSTART, H_GTLOCK, H_STATUS, H_LOGS, H_CVEDIT, H_CVREVERT, H_CVDONE, H_UPDATE, H_UPDCHECK, H_UPDLOCK, H_UPDVERS, H_LEDCAL, H_LEDCORR, H_REC, H_TESTCOPY, H_SIMBOX, H_SIMAPPLY, H_SIMRESET, H_LOGFULL, H_LOGFILT, H_FCHECK, H_FSOUND, H_FTEST, H_FACCEPT, H_HDR, H_AIOGONE, H_REPORT, H_LOGCLEAR };
 
 #define WM_X_STATUS (WM_APP + 1)
 #define WM_X_EDIT   (WM_APP + 2)
@@ -329,10 +332,11 @@ static void fillRR(float x, float y, float w, float h, float r, ARGB c)
         GdipDeletePen(pen);
         return;
     }
-    if (T.cards && c == T.group && r >= 10 && h >= 40) {  /* Sidebar Cards: elevated fill and a #1b2028 rim */
-        T.cards = 0;
+    if ((T.cards || T.early) && c == T.group && r >= 10 && h >= 40) {  /* Sidebar Cards (and Early since 1.1.13): elevated fill and a #1b2028 rim */
+        int ca = T.cards, ea = T.early;
+        T.cards = T.early = 0;
         fillRR(x, y, w, h, 12, c);
-        T.cards = 1;
+        T.cards = ca; T.early = ea;
         GpPath *pa = NULL;
         GdipCreatePath(FillModeAlternate, &pa);
         float R2 = 12 * S, X = x * S + 0.5f, Y = y * S + 0.5f, W = w * S - 1, H = h * S - 1;
@@ -531,7 +535,7 @@ static HFONT uiFont(int px, int weight)
     } else if ((T.list || T.oneline) && hasSegVar()) {                 /* List: Segoe UI Variable, the Windows 11 face (Windows 10: Segoe UI) */
         face = weight >= FW_SEMIBOLD && weight < FW_BOLD ? L"Segoe UI Variable Text Semibold" : L"Segoe UI Variable Text";
         w = weight >= FW_BOLD ? FW_BOLD : FW_NORMAL;
-    } else if ((T.ink || T.grid || T.cards) && g_manrope >= 4) {
+    } else if ((T.ink || T.grid || T.cards || T.early) && g_manrope >= 4) {
         if (weight >= FW_BOLD) { face = L"Manrope"; w = FW_BOLD; }
         else if (weight >= FW_SEMIBOLD) { face = L"Manrope SemiBold"; w = FW_NORMAL; }
         else if (weight >= FW_MEDIUM) { face = L"Manrope Medium"; w = FW_NORMAL; }
@@ -1350,9 +1354,9 @@ static void toggle(int id, float right, float cy, int on)
 
 static void button(int id, float x, float y, float w, float h, const wchar_t *label)
 {
-    fillRR(x, y, w, h, T.ocean ? h / 2 : T.ink || T.grid ? 3 : T.cards ? 7 : 8, g_hot == id ? T.hover : T.track);
+    fillRR(x, y, w, h, T.ocean ? h / 2 : T.ink || T.grid ? 3 : T.cards || T.early ? 7 : 8, g_hot == id ? T.hover : T.track);
     if (T.ink || T.grid) { GpPen *pen = NULL; GdipCreatePen1(T.grid ? ARGBC(0x33363D) : ARGBC(0x363636), 1.0f * S, UnitPixel, &pen); GdipDrawRectangle(G, pen, x * S, y * S, w * S, h * S); GdipDeletePen(pen); }
-    else if (T.cards) strokeRR(x, y, w, h, 7, 1, T.line);
+    else if (T.cards || T.early) strokeRR(x, y, w, h, 7, 1, T.line);
     text(label, x, y, w, h, 12.5f, 0, T.text, 1);
     zone(id, x, y, w, h, 0, 0);
 }
@@ -4787,7 +4791,8 @@ static void paintTests(void)
 /* ---- the Logs page (2.9.130): on the left what Panel watches and how each stands, on the right the log, newest first,
  * each line with the reasoning under it */
 static int g_logFilt;                                 /* 0 all, 1 warnings and errors */
-static volatile LONG g_stoN30 = -1, g_bootN30 = -1;     /* 2.9.154: storage problems; blue screens and unclean restarts */
+static volatile LONG g_stoN30 = -1, g_bootN30 = -1;
+static volatile LONG g_evtRecount;                     /* 1.1.13: Logs > Clear: count the 30 days again now, from the clear on */     /* 2.9.154: storage problems; blue screens and unclean restarts */
 static volatile LONG g_wheaN30, g_tdrN30;            /* defined with the hardware-event thread below */
 static int g_ssdNew[4];
 /* ---- Flux's own use of the PC (2.9.144): memory, CPU, GDI objects, handles, threads, every 10 s. Over a limit, or memory
@@ -4896,6 +4901,26 @@ static void healthRow(float x, float y, const wchar_t *name, const wchar_t *stat
     wordsText(a, sx, y + 2.5f, 17, T.sub);
     if (b) wordsText(b, sx, y + 19.5f, 17, T.sub);
 }
+static void logClearAll(void)
+{
+    g_logCount = 0; g_logHead = 0; g_logUnseen = 0;
+    g_hotAlert = 0; regSet(L"HotAlertOn", 0);
+    FILETIME ft; GetSystemTimeAsFileTime(&ft);
+    ULONGLONG now = ((ULONGLONG)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
+    HKEY k;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) == ERROR_SUCCESS) {
+        RegSetValueExW(k, L"EvtClearedAt", 0, REG_QWORD, (const BYTE *)&now, sizeof now);
+        RegCloseKey(k);
+    }
+    InterlockedExchange(&g_wheaN30, 0); InterlockedExchange(&g_tdrN30, 0);
+    InterlockedExchange(&g_stoN30, 0); InterlockedExchange(&g_bootN30, 0);
+    InterlockedExchange(&g_evtRecount, 1);
+    faultEventsClear();
+    logAdd(LG_INFO, L"Log cleared: the Windows log counts from now on");
+    logRefresh();
+    redraw();
+}
+
 static void paintLogs(void)
 {
     float x = LCOL;
@@ -5086,6 +5111,7 @@ static void paintLogs(void)
     if (!shown) text(g_logFilt ? L"No warnings." : L"Nothing logged yet.", x, G_Y, COLW, 60, 12, 0, T.faint, 1);
     button(H_LOGFULL, R - 140, bottom + 10, 140, 30, L"Open full log");
     button(H_REPORT, R - 290, bottom + 10, 140, 30, L"Warranty report");
+    button(H_LOGCLEAR, x + 16, bottom + 10, 72, 30, L"Clear");   /* 1.1.13 */
 }
 
 static int recOn(void) { return g_rec.on; }
@@ -5844,11 +5870,26 @@ static DWORD WINAPI evtThread(LPVOID unused)
     for (;;) {
         /* the last 30 days, counted again every hour (for the Logs page) */
         static ULONGLONG countAt;
+        if (InterlockedExchange(&g_evtRecount, 0)) countAt = 0;
         if (!countAt || GetTickCount64() - countAt > 3600000) {
             countAt = GetTickCount64();
             static wchar_t qq[1600];
             LONG nw = 0, nt = 0, ns = 0, nb = 0;
-            swprintf(qq, 1600, L"*[System[%ls and TimeCreated[timediff(@SystemTime) <= 2592000000]]]", kSel);
+            ULONGLONG clr = 0;                           /* 1.1.13: after Logs > Clear only what came later counts */
+            {
+                HKEY k; DWORD type, sz = sizeof clr;
+                if (RegOpenKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, KEY_QUERY_VALUE, &k) == ERROR_SUCCESS) {
+                    if (RegQueryValueExW(k, L"EvtClearedAt", NULL, &type, (BYTE *)&clr, &sz) != ERROR_SUCCESS || type != REG_QWORD) clr = 0;
+                    RegCloseKey(k);
+                }
+            }
+            if (clr) {
+                FILETIME ft; SYSTEMTIME s;
+                ft.dwLowDateTime = (DWORD)clr; ft.dwHighDateTime = (DWORD)(clr >> 32);
+                FileTimeToSystemTime(&ft, &s);
+                swprintf(qq, 1600, L"*[System[%ls and TimeCreated[timediff(@SystemTime) <= 2592000000] and TimeCreated[@SystemTime >= '%04d-%02d-%02dT%02d:%02d:%02d.000Z']]]",
+                         kSel, s.wYear, s.wMonth, s.wDay, s.wHour, s.wMinute, s.wSecond);
+            } else swprintf(qq, 1600, L"*[System[%ls and TimeCreated[timediff(@SystemTime) <= 2592000000]]]", kSel);
             EVT_HANDLE r = q(NULL, L"System", qq, EvtQueryChannelPath);
             if (r) {
                 EVT_HANDLE ev[16]; DWORD got = 0;
@@ -8102,6 +8143,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             redraw();
             break;
         case H_LOGFULL: logShow(); break;
+        case H_LOGCLEAR:                                 /* 1.1.13: a problem that is dealt with (a dead USB drive taken out) can go */
+            if (MessageBoxW(hwnd, L"Clear the log, and count the Windows log's problems only from now on?\n\nThe warranty report keeps its history.",
+                            L"Flux", MB_YESNO | MB_ICONQUESTION) == IDYES) logClearAll();
+            break;
         case H_REPORT: reportMake(); break;
         case H_FCHECK: {
             wchar_t sp[8];

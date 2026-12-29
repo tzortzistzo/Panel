@@ -31,7 +31,8 @@ const FaultRow *faultRow(int i);
 int  faultWorst(wchar_t *msg, int n);              /* FS_*; the worst row's text */
 int  faultCanAccept(void);                         /* something is below what this PC used to have */
 void faultAccept(void);                            /* "this is normal now": today's values become the reference */
-void faultEvent(int row, int n);                   /* a Windows hardware event that belongs to a row (counted since start) */
+void faultEvent(int row, int n);
+void faultEventsClear(void);                      /* Logs > Clear (1.1.13): the Windows events counted since start, back to 0 */                   /* a Windows hardware event that belongs to a row (counted since start) */
 void faultDiag(wchar_t *out, int cap);
 
 int  faultCheckStart(void);                        /* the full check, about a minute; 0: one is running */

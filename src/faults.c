@@ -559,6 +559,7 @@ void faultTick(const FaultFeed *f)
 
 const FaultRow *faultRow(int i) { return &g_row[i]; }
 void faultEvent(int row, int n) { if (row >= 0 && row < FR_N) g_ev[row] += n; }
+void faultEventsClear(void) { memset(g_ev, 0, sizeof g_ev); }
 
 int faultWorst(wchar_t *msg, int n)
 {
