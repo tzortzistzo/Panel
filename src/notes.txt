@@ -647,3 +647,6 @@ v2.9.165
 v1.1.10 (2.9.166 inside)
 - Versions are now shown as 1.1.10, 1.1.11, ... The update check and the signed list keep the 2.9.N numbers, so older Flux versions still update.
 - New theme List (Settings > Theme), after the Windows 11 Settings app: flat dark grey page, cards with a fine rim, brighter captions, the Windows sky-blue accent, Segoe UI Variable on Windows 11.
+
+v1.1.11 (2.9.167 inside)
+- New theme One line (Settings > Theme > Line): no sidebar, the pages as words across the top, and one sentence that says how the PC is ("All good. CPU 58°, GPU 34°, liquid 32°; fans quiet."). No card backgrounds, a hairline above and below each group, white and grey only; amber when something wants a look.

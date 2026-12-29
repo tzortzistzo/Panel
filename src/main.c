@@ -48,6 +48,7 @@ typedef struct {
     COLORREF bgRGB, groupRGB, textRGB, capRGB, borderRGB, trackRGB;
     int ocean;                    /* 2.9.132: the Ocean look (soft colour light behind, round glass cards, pill buttons) */
     int ink;                      /* 2.9.133: the Ink look (grey, a fine diagonal hatch, square cards with corner marks, Manrope + JetBrains Mono) */
+    int oneline;                  /* 1.1.11: the One line look (no sidebar, tabs as words, one sentence that says how the PC is) */
     int list;                     /* 1.1.10: the List look (Windows 11 Settings: flat grey page, cards with a fine rim, bright captions, Segoe UI Variable) */
 } Theme;
 
@@ -81,11 +82,19 @@ static const Theme LIST = { 1,
     ARGBC(0x202020), ARGBC(0x2B2B2B), ARGBC(0x3A3A3A), ARGBC(0xF5F5F5), ARGBC(0xC8C8C8), ARGBC(0x9C9C9C),
     ARGBC(0x3A3A3A), ARGBC(0xF5F5F5), ARGBC(0x202020), ARGBC(0x353535), ARGBC(0x4A4A4A), ARGBC(0x333333), ARGBC(0xFFFFFF),
     RGB(0x20, 0x20, 0x20), RGB(0x2B, 0x2B, 0x2B), RGB(0xF5, 0xF5, 0xF5), RGB(0xC8, 0xC8, 0xC8), RGB(0x3A, 0x3A, 0x3A),
-    RGB(0x3A, 0x3A, 0x3A), 0, 0, 1 };
+    RGB(0x3A, 0x3A, 0x3A), 0, 0, 0, 1 };
+
+/* One line (1.1.11): as little as can be. A near-black page, no card backgrounds (a hairline above and below a group),
+ * white words, grey for everything secondary, no accent colour but white; colour only for what wants a look */
+static const Theme LINE = { 1,
+    ARGBC(0x111113), ARGBC(0x111113), ARGBC(0x222225), ARGBC(0xF2F2F2), ARGBC(0x8A8A90), ARGBC(0x5C5C62),
+    ARGBC(0x1D1D20), ARGBC(0xF2F2F2), ARGBC(0x111113), ARGBC(0x29292D), ARGBC(0x333337), ARGBC(0x1A1A1D), ARGBC(0xFFFFFF),
+    RGB(0x11, 0x11, 0x13), RGB(0x11, 0x11, 0x13), RGB(0xF2, 0xF2, 0xF2), RGB(0x8A, 0x8A, 0x90), RGB(0x22, 0x22, 0x25),
+    RGB(0x1D, 0x1D, 0x20), 0, 0, 1, 0 };
 
 static Theme T;
 static int TrackMenuOD(HMENU m, UINT f, int x, int y, int r, HWND h, const RECT *rc);
-#define TOGGLE_ON() (T.ink ? ARGBC(0x34C759) : C_ACCENT())   /* 2.9.147: an "on" switch (and a tick) in Ink is green, as on an iPhone */
+#define TOGGLE_ON() (T.ink || T.oneline ? ARGBC(0x34C759) : C_ACCENT())   /* 2.9.147: an "on" switch (and a tick) in Ink is green, as on an iPhone */
 #define KNOB_C() (T.dark ? ARGBC(0xFFFFFF) : T.knob)   /* switch and slider knobs: cream, not white, in the light theme */
 #define C_AMBER (T.ocean ? ARGBC(0xE8BD62) : ARGBC(0xFF9F0A))
 #define C_RED   (T.ocean ? ARGBC(0xF2937C) : ARGBC(0xFF3B30))
@@ -96,16 +105,17 @@ static int TrackMenuOD(HMENU m, UINT f, int x, int y, int r, HWND h, const RECT 
 #define ACCENT_OCEAN 0x79B6E3      /* sky blue on the ocean page */
 #define ACCENT_INK   0xD6D6D6      /* Ink: the ink itself, a light grey */
 #define ACCENT_LIST  0x60CDFF      /* List: the Windows 11 dark-mode accent */
-static ARGB  C_ACCENT(void) { return ARGBC(T.list ? ACCENT_LIST : T.ink ? ACCENT_INK : T.ocean ? ACCENT_OCEAN : T.dark ? ACCENT_DARK : ACCENT_LIGHT); }
-static unsigned accentRgb(void) { return T.list ? ACCENT_LIST : T.ink ? ACCENT_INK : T.ocean ? ACCENT_OCEAN : T.dark ? ACCENT_DARK : ACCENT_LIGHT; }
+#define ACCENT_LINE  0xF2F2F2      /* One line: white */
+static ARGB  C_ACCENT(void) { return ARGBC(T.oneline ? ACCENT_LINE : T.list ? ACCENT_LIST : T.ink ? ACCENT_INK : T.ocean ? ACCENT_OCEAN : T.dark ? ACCENT_DARK : ACCENT_LIGHT); }
+static unsigned accentRgb(void) { return T.oneline ? ACCENT_LINE : T.list ? ACCENT_LIST : T.ink ? ACCENT_INK : T.ocean ? ACCENT_OCEAN : T.dark ? ACCENT_DARK : ACCENT_LIGHT; }
 
 /* ------------------------------------------------------------------ layout (DIP) */
-#define SIDE_W  176                 /* the navigation on the left (2.9.59) */
+#define SIDE_W  (T.oneline ? 0 : 176)  /* the navigation on the left (2.9.59); One line has none (tabs in the header) */
 #define WIN_W_BASE (880 + SIDE_W)  /* the smallest width the layout is drawn for */
 #define COLW_BASE  413
 /* 2.9.139: a normal window. Resizing gives the pages more room (wider columns, the footer at the bottom) instead of
  * zooming everything; the text size changes only with Ctrl + wheel / Ctrl +/- / Ctrl 0, like a browser */
-static int g_winW = WIN_W_BASE, g_colW = COLW_BASE;
+static int g_winW = 880 + 176, g_colW = COLW_BASE;
 #define WIN_W   g_winW
 #define COLW    g_colW
 #define RMARG   18                  /* right margin */
@@ -278,6 +288,14 @@ static void fillRR(float x, float y, float w, float h, float r, ARGB c)
         GdipDrawLine(G, pen, Rr * S, Tp * S, (Rr - k) * S, Tp * S); GdipDrawLine(G, pen, Rr * S, Tp * S, Rr * S, (Tp + k) * S);
         GdipDrawLine(G, pen, L * S, B * S, (L + k) * S, B * S);    GdipDrawLine(G, pen, L * S, B * S, L * S, (B - k) * S);
         GdipDrawLine(G, pen, Rr * S, B * S, (Rr - k) * S, B * S);  GdipDrawLine(G, pen, Rr * S, B * S, Rr * S, (B - k) * S);
+        GdipDeletePen(pen);
+        return;
+    }
+    if (T.oneline && c == T.group && r >= 10 && h >= 40) {  /* One line: no card, a hairline above and below */
+        GpPen *pen = NULL;
+        GdipCreatePen1(ARGBC(0x232326), 1.0f, UnitPixel, &pen);
+        GdipDrawLine(G, pen, x * S, y * S + 0.5f, (x + w) * S, y * S + 0.5f);
+        GdipDrawLine(G, pen, x * S, (y + h) * S - 0.5f, (x + w) * S, (y + h) * S - 0.5f);
         GdipDeletePen(pen);
         return;
     }
@@ -463,7 +481,7 @@ static HFONT uiFont(int px, int weight)
     if (px < 0 && g_mono) {                              /* the Ink theme's figures: JetBrains Mono (asked for with px < 0) */
         face = weight >= FW_SEMIBOLD ? L"JetBrains Mono SemiBold" : L"JetBrains Mono";
         w = FW_NORMAL;
-    } else if (T.list && hasSegVar()) {                 /* List: Segoe UI Variable, the Windows 11 face (Windows 10: Segoe UI) */
+    } else if ((T.list || T.oneline) && hasSegVar()) {                 /* List: Segoe UI Variable, the Windows 11 face (Windows 10: Segoe UI) */
         face = weight >= FW_SEMIBOLD && weight < FW_BOLD ? L"Segoe UI Variable Text Semibold" : L"Segoe UI Variable Text";
         w = weight >= FW_BOLD ? FW_BOLD : FW_NORMAL;
     } else if (T.ink && g_manrope >= 4) {
@@ -4055,8 +4073,8 @@ static void paintSettings(void)
     toggle(H_FMASTER, R, y + ROW / 2.0f, g_fcfg.master);
     y += ROW; sep(x, y);
     rowLabel(x, y, ROW, L"Theme", NULL, 120);
-    static const wchar_t *th[4] = { L"List", L"Ink", L"Early", L"Light" };
-    seg(H_THEMESEG, R, y + ROW / 2.0f, 58, th, 4, T.list ? 0 : T.ink ? 1 : T.dark ? 2 : 3, 0xF);
+    static const wchar_t *th[5] = { L"Line", L"List", L"Ink", L"Early", L"Light" };
+    seg(H_THEMESEG, R, y + ROW / 2.0f, 52, th, 5, T.oneline ? 0 : T.list ? 1 : T.ink ? 2 : T.dark ? 3 : 4, 0x1F);
     y += ROW; sep(x, y);
     rowLabel(x, y, ROW, L"Size", L"also Ctrl + mouse wheel", 200);   /* 2.9.150 */
     {
@@ -4971,10 +4989,66 @@ static void paintLogs(void)
 }
 
 static int recOn(void) { return g_rec.on; }
+/* One line (1.1.11): no sidebar. The header is the Flux mark and the pages as plain words (the open one underlined),
+ * and under it one sentence that says how the PC is: the status first, then the CPU, GPU and liquid, then the fans */
+static void paintLineHeader(void)
+{
+    float x = LCOL + 2, y = HY + 6;
+    float wmH = 13, wmW = wmH * wordmarkAspect();
+    drawWordmark(x, y + 4, wmW, wmH);
+    x += wmW + 34;
+    static const wchar_t *names[5] = { L"AIO", L"Volts", L"GPU", L"Fans & Temps", L"Overlay" };
+    static const int extra[3] = { 6, 7, 5 };
+    static const wchar_t *enames[3] = { L"Tests", L"Logs", L"Settings" };
+    tabFix();
+    for (int k = 0; k < 8; k++) {
+        int i = k < 5 ? k : extra[k - 5];
+        if (k < 5 && !tabShown(i)) continue;
+        const wchar_t *nm = k < 5 ? names[i] : enames[k - 5];
+        int on = k < 5 ? g_tab < 5 && kTabOrder[g_tab] == i : g_tab == i;
+        int hot = g_hot == H_TAB && g_hotSeg == i;
+        float w = textW(nm, 13, on) + 2;
+        text(nm, x, y, w + 4, 22, 13, on, on || hot ? T.text : T.sub, 0);
+        if (on) line(x, y + 25, x + w, y + 25, 1.5f, T.text);
+        if (i == 7 && (g_hotAlert || g_logUnseen)) text(L"\x25CF", x + w, y - 6, 12, 14, 8, 1, C_AMBER, 0);
+        if (i == 6 && recOn()) text(L"\x25CF", x + w, y - 6, 12, 14, 8, 1, C_RED, 0);
+        zone(H_TAB, x - 6, y - 4, w + 12, 32, 0, i);
+        x += w + 26;
+    }
+
+    wchar_t msg[96], lead[110], rest[160];
+    int st = statusEval(msg, 96);
+    ARGB lc = T.text;
+    if (st == ST_OK) lstrcpyW(lead, L"All good.");
+    else if (st == ST_WARN) { swprintf(lead, 110, L"%ls.", msg); lc = C_AMBER; }
+    else lstrcpyW(lead, L"Checking\x2026");
+    const FanView *fv = fanView();
+    rest[0] = 0;
+    if (fv->ok) {
+        static const struct { int src; const wchar_t *nm; } rd[3] = { { FSRC_CPU, L"CPU" }, { FSRC_GEDGE, L"GPU" }, { FSRC_COOL, L"liquid" } };
+        int n = 0;
+        for (int i = 0; i < 3; i++) {
+            if (!fv->srcShow[rd[i].src] || isnan(fv->srcHold[rd[i].src])) continue;
+            size_t l = wcslen(rest);
+            swprintf(rest + l, 160 - l, L"%ls%ls %.0f\x00B0", n ? L", " : L"", rd[i].nm, fv->srcHold[rd[i].src]);
+            n++;
+        }
+        int mx = -1;
+        for (int t = 0; t < FAN_NT; t++) if (fv->canCtl[t] && fv->outPct[t] > mx) mx = fv->outPct[t];
+        size_t l = wcslen(rest);
+        if (mx >= 0) swprintf(rest + l, 160 - l, mx <= 45 ? L"%ls fans quiet." : L"%ls fans at %d%%.", n ? L";" : L"", mx);
+        else if (n) swprintf(rest + l, 160 - l, L".");
+    }
+    float sx = LCOL + 2, sy = HY + 44, room = WIN_W - RMARG - sx;
+    float lw = textW(lead, 20, 0);
+    text(lead, sx, sy, lw + 8, 40, 20, 0, lc, 0);
+    if (rest[0]) text(rest, sx + lw + 10, sy, room - lw - 10, 40, 20, 0, T.sub, 0);
+}
+
 static void paintAll(void)
 {
-    paintSidebar();
-    paintHeader();
+    if (T.oneline) paintLineHeader();
+    else { paintSidebar(); paintHeader(); }
     if (g_tab == 0) {
         paintLighting();
         if (devShown()) paintDevices();
@@ -6192,7 +6266,9 @@ static void darkMenus(HWND hwnd, int dark)
 static void applyTheme(int dark)                   /* 0 light, 1 dark, 2 ocean */
 {
     if (dark == 2) dark = 3;                             /* Ocean (2.9.132) was taken out in 2.9.134: Ink instead */
-    T = dark == 4 ? LIST : dark == 3 ? INK : dark ? DARK : LIGHT;
+    T = dark == 5 ? LINE : dark == 4 ? LIST : dark == 3 ? INK : dark ? DARK : LIGHT;
+    g_colW = (g_winW - LCOL - RMARG - 18) / 2;          /* One line has no sidebar: the columns take its room */
+    if (g_colW < COLW_BASE) g_colW = COLW_BASE;
     g_nfonts = 0;                                        /* Ink uses other faces: start the font cache over (the old ones are
                                                           * left alive: an edit box may still have one selected) */
     darkMenus(g_hwnd, dark);
@@ -7847,8 +7923,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (val >= 0 && val < 5) { static const float zv[5] = { 0.8f, 0.9f, 1.0f, 1.1f, 1.25f }; setZoom(hwnd, zv[val]); }
             break;
         case H_THEMESEG:
-            if (val >= 0 && val <= 3) {                  /* List, Ink, Dark, Light */
-                int mode = val == 0 ? 4 : val == 1 ? 3 : val == 2 ? 1 : 0;
+            if (val >= 0 && val <= 4) {                  /* Line, List, Ink, Dark, Light */
+                int mode = val == 0 ? 5 : val == 1 ? 4 : val == 2 ? 3 : val == 3 ? 1 : 0;
                 applyTheme(mode);
                 regSet(L"Theme", (DWORD)mode);
             }
@@ -8358,6 +8434,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
     loadSettings();
     loadFanCfg();
     if (g_freshInstall) { g_fcurve = FT_GPU; saveFanCfg(); }
+    if (!regGet(L"LineOnce", 0)) { regSet(L"Theme", 5); regSet(L"LineOnce", 1); }   /* 1.1.11, once: the user chose One line */
     applyTheme((int)regGet(L"Theme", (DWORD)defaultDark()));
 
     WNDCLASSEXW wc;
@@ -8400,7 +8477,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
     else { HDC dc = GetDC(NULL); g_dpiScale = GetDeviceCaps(dc, LOGPIXELSX) / 96.0f; ReleaseDC(NULL, dc); }
     sizeWindow(g_hwnd, 1);
     loadPlace(g_hwnd);                                   /* where it was last time (2.9.150) */
-    applyTheme(T.list ? 4 : T.ink ? 3 : T.dark);
+    applyTheme(T.oneline ? 5 : T.list ? 4 : T.ink ? 3 : T.dark);
     /* Explorer broadcasts "TaskbarCreated" when the taskbar comes up (or back after a restart); Panel runs as admin,
      * so the message has to be let through UIPI explicitly */
     g_wmTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
