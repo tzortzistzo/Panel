@@ -659,3 +659,7 @@ v1.1.12 (2.9.168 inside)
 v1.1.13 (2.9.169 inside)
 - Early takes the Sidebar Cards colours: near-black page, elevated cards with a fine rim, the sky-blue accent, Manrope with JetBrains Mono for the figures. Its layout stays as it was.
 - Logs: a Clear button. It empties the log, and the Windows log's problems (Health > Windows log, the drive row) are counted from that moment on. The warranty report keeps its history.
+
+v1.1.14 (2.9.170 inside)
+- A drive's temperature counts as frozen only if it doesn't move one degree in 15 minutes while writing 24 GB or more (was 2 degrees and 8 GB): the Corsair under the board's heatsink stays steady through a game download.
+- A frozen reading that no fan follows is a quiet note in the log, without the warning sound or the amber dot.

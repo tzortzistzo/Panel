@@ -1378,7 +1378,9 @@ static DWORD WINAPI ssdThread(LPVOID unused)
                         for (int k = 0; k < s->wn; k++) { float x = s->wt[(old + k) % 180]; if (x < lo) lo = x; if (x > hi) hi = x; }
                         s->wGB = s->wr[last] >= s->wr[old] ? (float)(s->wr[last] - s->wr[old]) / 1e9f : 0;
                         s->wSpan = hi - lo;
-                        s->stuck = s->wGB >= 8.0f && s->wSpan < 2.0f;
+                        /* 1.1.14: a drive under a big heatsink (the board's) can write a download's worth and stay within a
+                         * degree; frozen now means not one degree in 15 min while writing 24+ GB */
+                        s->stuck = s->wGB >= 24.0f && s->wSpan < 1.0f;
                     }
                 }
                 if (plausible(t)) {

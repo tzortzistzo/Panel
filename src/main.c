@@ -6210,7 +6210,15 @@ static void sensorWatch(void)
         if (fv->srcStuck[i] == was[i]) continue;
         was[i] = fv->srcStuck[i];
         const wchar_t *nm = fv->srcName[i][0] ? fv->srcName[i] : L"A sensor";
-        if (fv->srcStuck[i]) {
+        int follow = 0;                                  /* 1.1.14: does a fan curve follow it? if none, it is only a note */
+        for (int t = 0; t < FAN_NT; t++) {
+            const FanCurve *c = &g_fcfg.c[t];
+            if (c->mix == FMIX_ONE ? c->src == i : (c->mask >> i & 1)) follow = 1;
+        }
+        if (fv->srcStuck[i] && !follow) {
+            logWhy(LG_INFO, L"Why: a real temperature always moves a little. No fan follows this reading, so nothing changes; Flux only notes it.",
+                   L"%ls: its reading hasn't moved for a while (no fan follows it)", nm);
+        } else if (fv->srcStuck[i]) {
             logWhy(LG_WARN, L"Why: a real temperature always moves a little, and the readings around it moved. A frozen value can be a sensor or driver that stopped updating; "
                             L"trusting it could leave the fans slow while things heat up, so the curves that follow it run at full speed until it moves again.",
                    L"%ls: its reading has not changed for a long time: not trusted (the fans following it run safe)", nm);
