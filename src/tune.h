@@ -72,6 +72,7 @@ void tcUpdate(void);                          /* on the UI thread when msg arriv
 const TcView *tcView(void);
 void tcRecheck(void);
 void tcSaveBaseline(void);
+void tcGpuApplied(unsigned flags, int volt, int maxClk, int power, int vram);   /* GPU_* flags: Flux applied these */
 
 /* ---- 9070XT tab (gputune.c / tunegpu.c): voltage offset, power limit, core clocks, VRAM clock, TDC; profiles */
 enum { GK_VOLT, GK_POWER, GK_FMAX, GK_FMIN, GK_VRAM, GK_TDC, GK_N };

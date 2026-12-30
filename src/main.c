@@ -1604,23 +1604,11 @@ static void paintHeader(void)
     text(sub, after, HY + 46, 370, 20, 12.5f, 0, T.sub, 0);
     if (T.cards) return;                                 /* the three thermal cards under the title carry the readings */
 
-    /* CPU · Liquid · GPU | GPU hotspot · Δ (2.9.132), right-aligned columns 72 apart; a thin line before the hotspot pair */
+    /* CPU · Liquid · GPU, right-aligned columns 72 apart (1.1.15: the hotspot pair is gone from the header) */
     float r = WIN_W - RMARG - 20;
     {
         const FanView *fv = fanView();
         float g = fv->ok && fv->srcShow[FSRC_GEDGE] ? fv->srcHold[FSRC_GEDGE] : NAN;   /* the Radeon's edge temperature */
-        float h = fv->ok && fv->srcShow[FSRC_GHOT] ? fv->srcHold[FSRC_GHOT] : NAN;
-        float d = !isnan(g) && !isnan(h) ? h - g : NAN;
-        if (!isnan(d)) swprintf(v, 24, L"%.1f\x00B0", d); else lstrcpyW(v, L"\x2013");
-        text(v, r - 110, HY + 30, 110, 34, 21, 1, isnan(d) ? T.faint : d >= 30 ? C_AMBER : T.text, 2);
-        text(L"\x0394 hotspot", r - 110, HY + 12, 110, 18, 11.5f, 0, T.sub, 2);
-        r -= 72;
-        fmtTemp(h, v);
-        text(v, r - 110, HY + 30, 110, 34, 21, 1, isnan(h) ? T.faint : T.text, 2);
-        text(L"Hotspot", r - 110, HY + 12, 110, 18, 11.5f, 0, T.sub, 2);
-        r -= 62;
-        line(r + 2, HY + 18, r + 2, HY + 58, 1, T.line);   /* the GPU's own pair, apart from the rest */
-        r -= 10;
         fmtTemp(g, v);
         text(v, r - 110, HY + 30, 110, 34, 21, 1, isnan(g) ? T.faint : T.text, 2);
         text(L"GPU", r - 110, HY + 12, 110, 18, 11.5f, 0, T.sub, 2);
@@ -3548,9 +3536,9 @@ static void hdCheck(const HdDay *t)
                            L"With the same tuning, a 5+ degree rise points at the paste / putty under the cooler ageing (reported on Gigabyte RX 9070 XT cards). "
                            L"Not proof: watch a few more days; if it keeps rising, a repaste or the warranty."
                          : L"Why: above 30 degrees the gap is large for this card at 250 W. Watch whether it keeps rising; the GPU page shows the days.";
-        if (up) logAdd(LG_WARN, L"GPU hotspot: %.1f\x00B0 above the GPU today (at 250 W, %ls), %.1f\x00B0 more than the first days with the same tuning (%.1f\x00B0). The paste under the cooler may be ageing: see the GPU page",
+        if (up) logAdd(LG_WARN, L"GPU hotspot: %.1f\x00B0 above the GPU today (at 250 W, %ls), %.1f\x00B0 more than the first days with the same tuning (%.1f\x00B0). The paste under the cooler may be ageing",
                        now, tt, now - base, base);
-        else logAdd(LG_WARN, L"GPU hotspot: %.1f\x00B0 above the GPU today (at 250 W, %ls): high. See the GPU page", now, tt);
+        else logAdd(LG_WARN, L"GPU hotspot: %.1f\x00B0 above the GPU today (at 250 W, %ls): high", now, tt);
         if (g_hwnd) redraw();
     }
 }
@@ -3789,7 +3777,7 @@ static void hdTick(void)
 
 /* the GPU page's Hotspot section: the gap now, today's (at 250 W), the reference, and the days as a line */
 static float g_gtLeftBottom;
-static void paintHotspot(float y)
+static __attribute__((unused)) void paintHotspot(float y)
 {
     if (g_hdN < 0) hdLoad();
     float x = LCOL, W = WIN_W - LCOL - RMARG;
@@ -4014,8 +4002,7 @@ static void paintGpuTune(void)
         text(copied ? L"Copied \x2713" : L"Copy diagnostics", R - 110, ny, 110, 26, 11, 0, copied ? C_ACCENT() : T.sub, 1);
         zone(H_GTCOPY, R - 110, ny, 110, 26, 0, 0);
     }
-    float yb = g_gtLeftBottom > ny + 64 ? g_gtLeftBottom : ny + 64;
-    paintHotspot(yb + 30);
+    /* 1.1.15: no Hotspot section on the GPU page any more (the gap watch still runs and logs) */
 }
 
 /* ------------------------------------------------------------------ Game Overlay tab (osd.c) */
@@ -7933,6 +7920,21 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         gtSetVisible(g_tab == 3 && IsWindowVisible(hwnd) && !IsIconic(hwnd));   /* GPU tab on screen */
         gtUpdate();
         gtEditSync();
+        {   /* 1.1.15: a profile Flux applied and the card now has becomes the saved GPU setup on the Volts tab */
+            static GtValues pushed;
+            const GtView *gv = gtView();
+            if (gv->ok && gv->armed && gv->matches && (gv->state == GT_APPLIED || gv->state == GT_REAPPLIED) &&
+                memcmp(&pushed, &gv->applied, sizeof pushed)) {
+                const GtValues *a = &gv->applied;
+                unsigned f = 0;
+                if (a->mask >> GK_VOLT & 1) f |= GPU_VOLT;
+                if (a->mask >> GK_FMAX & 1) f |= GPU_CLK;
+                if (a->mask >> GK_POWER & 1) f |= GPU_POWER;
+                if (a->mask >> GK_VRAM & 1) f |= GPU_VRAM;
+                pushed = *a;
+                tcGpuApplied(f, a->val[GK_VOLT], a->val[GK_FMAX], a->val[GK_POWER], a->val[GK_VRAM]);
+            }
+        }
         if (g_tab == 3 && IsWindowVisible(hwnd) && !IsIconic(hwnd) && !g_dragSlider) redraw();
         return 0;
     case WM_X_FANS:

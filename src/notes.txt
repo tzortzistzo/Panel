@@ -663,3 +663,7 @@ v1.1.13 (2.9.169 inside)
 v1.1.14 (2.9.170 inside)
 - A drive's temperature counts as frozen only if it doesn't move one degree in 15 minutes while writing 24 GB or more (was 2 degrees and 8 GB): the Corsair under the board's heatsink stays steady through a game download.
 - A frozen reading that no fan follows is a quiet note in the log, without the warning sound or the amber dot.
+
+v1.1.15 (2.9.171 inside)
+- Volts: a GPU profile you apply in Flux becomes the saved GPU setup, so the tab no longer shows it as a change (red X). CPU and memory stay as you saved them.
+- The GPU hotspot is gone from the top bar and from the GPU page.

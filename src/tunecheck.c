@@ -260,3 +260,24 @@ void tcSaveBaseline(void)
     }
     evaluate();
 }
+/* 1.1.15: a GPU profile applied from Flux is the setup you chose: the saved GPU values follow it (only the keys it sets;
+ * CPU and memory stay as saved), so the Volts tab does not show the tuning you applied as a change. UI thread. */
+void tcGpuApplied(unsigned flags, int volt, int maxClk, int power, int vram)
+{
+    if (!flags) return;
+    if (g_base.version != 1) { memset(&g_base, 0, sizeof g_base); g_base.version = 1; GetLocalTime(&g_base.when); }
+    if (!(g_base.has & B_GPU)) g_base.gpuHas = 0;
+    g_base.has |= B_GPU;
+    g_base.gpuHas |= (int)flags;
+    if (flags & GPU_VOLT) g_base.volt = volt;
+    if (flags & GPU_CLK) g_base.maxClk = maxClk;
+    if (flags & GPU_POWER) g_base.power = power;
+    if (flags & GPU_VRAM) g_base.vram = vram;
+    HKEY k;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, TC_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) == ERROR_SUCCESS) {
+        RegSetValueExW(k, L"TuneBaseline", 0, REG_BINARY, (const BYTE *)&g_base, sizeof g_base);
+        RegCloseKey(k);
+    }
+    evaluate();
+    tcRecheck();
+}
