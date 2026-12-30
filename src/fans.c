@@ -817,7 +817,7 @@ static int driveCh(const FanView *v, int ch, int pwm, ULONGLONG now)
 #define NVME_BOOST_OFF 62.0f
 #define NVME_CPU_COOL  60.0f
 #define NVME_CPU_WARM  65.0f
-#define NVME_BOOST_PCT 4
+#define NVME_BOOST_PCT 7
 static void control(FanView *v, const GpuFanInfo *gi, ULONGLONG now)
 {
     EnterCriticalSection(&g_ctlCs);
@@ -845,7 +845,7 @@ static void control(FanView *v, const GpuFanInfo *gi, ULONGLONG now)
     int fc = (g_procs & PR_FANCONTROL) != 0;
 
     /* 1.1.17 NVMe boost: a game that barely warms the CPU keeps the front fans slow, and the drive on the back of the board
-     * warms up. The hottest NVMe drive over 65 C while the CPU is under 60 C: the front fans +4% over their curve. It ends
+     * warms up. The hottest NVMe drive over 65 C while the CPU is under 60 C: the front fans +7% over their curve (1.1.19; was +4%). It ends
      * when the drive is back to 62 C or less for 30 s, or the CPU reaches 65 C. A stuck or missing reading never starts it. */
     {
         static int on, src = -1;
