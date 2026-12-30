@@ -2932,6 +2932,9 @@ static void aioCard(float x, float y, float w)
 static void fanSourceText(const FanView *v, const FanCurve *f, wchar_t *out);
 
 /* what a controllable fan's card says under its name */
+#ifndef C_GREEN
+#define C_GREEN (T.ocean ? ARGBC(0x6FD3B0) : ARGBC(0x10B981))
+#endif
 static const wchar_t *ctlTag(const FanView *v, int t, ARGB *c, wchar_t *buf)
 {
     *c = T.faint;
@@ -2942,6 +2945,14 @@ static const wchar_t *ctlTag(const FanView *v, int t, ARGB *c, wchar_t *buf)
             wchar_t sn[48], tv[16];
             FanCurve onLiq;
             const FanCurve *fc = &g_fcfg.c[t];
+            if (t == FT_CPU && v->nvmeBoost && v->nvmeSrc >= FSRC_SSD0 && v->nvmeSrc < FSRC_N) {
+                /* 1.1.17: the NVMe boost is on: shown in green, so it reads as for a while */
+                fmtTemp(v->src[v->nvmeSrc], tv);
+                const wchar_t *dn = v->srcName[v->nvmeSrc];   /* "SSD D:" */
+                swprintf(buf, 48, L"Following NVMe %ls %ls", !wcsncmp(dn, L"SSD ", 4) ? dn + 4 : dn, tv);
+                *c = C_GREEN;
+                return buf;
+            }
             if (t == FT_CPU && cpuSyncActive()) { onLiq = *fc; onLiq.src = FSRC_COOL; onLiq.mix = FMIX_ONE; onLiq.mask = 1u << FSRC_COOL; fc = &onLiq; }
             fanSourceText(v, fc, sn);
             /* the live reading, as in the header (2.9.104): the curve itself works on the held value (hysteresis), shown under the graph */
@@ -7952,6 +7963,19 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_X_FANS:
         fanUpdate();
         osdSetCpu(fanView()->src[FSRC_CPU]);
+        {   /* 1.1.17: the NVMe boost starting and ending goes to the log */
+            static int was;
+            const FanView *bv = fanView();
+            if (bv->ok && !!bv->nvmeBoost != was) {
+                was = !!bv->nvmeBoost;
+                wchar_t dt[16], ct[16];
+                fmtTemp(bv->nvmeSrc >= 0 ? bv->src[bv->nvmeSrc] : NAN, dt);
+                fmtTemp(bv->src[FSRC_CPU], ct);
+                if (was) logAdd(LG_INFO, L"Front fans +%d%%: %ls is at %ls while the CPU is cool (%ls)", bv->nvmeBoost,
+                                bv->nvmeSrc >= 0 ? bv->srcName[bv->nvmeSrc] : L"an NVMe drive", dt, ct);
+                else logAdd(LG_INFO, L"Front fans back to their curve (CPU %ls)", ct);
+            }
+        }
         if (g_tab == 2 && IsWindowVisible(hwnd) && !IsIconic(hwnd)) { relayout(); if (g_drag < 0 && !g_dragSlider) redraw(); }
         else if (IsWindowVisible(hwnd) && !IsIconic(hwnd)) {
             /* the header's GPU temperature: other tabs redraw only when the shown value changes */

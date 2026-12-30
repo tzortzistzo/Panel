@@ -670,3 +670,6 @@ v1.1.15 (2.9.171 inside)
 
 v1.1.16 (2.9.172 inside)
 - The top bar shows the GPU hotspot and its gap (Δ) again. Only the GPU page's Hotspot section stays gone.
+
+v1.1.17 (2.9.173 inside)
+- NVMe boost: when the hottest NVMe drive is over 65° and the CPU is under 60°, the front fans run 4% above their curve. Fans & Temps shows "following → NVMe D: 66°" in green while it's on. It ends by itself when the drive is back to 62° or less for 30 s, or the CPU reaches 65°. A stuck or missing drive reading never starts it; a manual speed wins over it. Start and end go to the log.

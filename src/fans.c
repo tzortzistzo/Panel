@@ -813,6 +813,11 @@ static int driveCh(const FanView *v, int ch, int pwm, ULONGLONG now)
     return ok;
 }
 
+#define NVME_BOOST_ON  65.0f
+#define NVME_BOOST_OFF 62.0f
+#define NVME_CPU_COOL  60.0f
+#define NVME_CPU_WARM  65.0f
+#define NVME_BOOST_PCT 4
 static void control(FanView *v, const GpuFanInfo *gi, ULONGLONG now)
 {
     EnterCriticalSection(&g_ctlCs);
@@ -838,6 +843,32 @@ static void control(FanView *v, const GpuFanInfo *gi, ULONGLONG now)
     if (g_delayArm) { g_delayArm = 0; g_delayUntil = now + (ULONGLONG)cfg.delay * 1000; }
     v->waitS = now < g_delayUntil ? (int)((g_delayUntil - now + 999) / 1000) : 0;
     int fc = (g_procs & PR_FANCONTROL) != 0;
+
+    /* 1.1.17 NVMe boost: a game that barely warms the CPU keeps the front fans slow, and the drive on the back of the board
+     * warms up. The hottest NVMe drive over 65 C while the CPU is under 60 C: the front fans +4% over their curve. It ends
+     * when the drive is back to 62 C or less for 30 s, or the CPU reaches 65 C. A stuck or missing reading never starts it. */
+    {
+        static int on, src = -1;
+        static ULONGLONG coolSince;
+        float hot = NAN; int hs = -1;
+        for (int i = 0; i < v->nssd && i < FAN_MAXSSD; i++) {
+            int k = FSRC_SSD0 + i;
+            if (v->srcStuck[k] || isnan(v->src[k])) continue;
+            if (isnan(hot) || v->src[k] > hot) { hot = v->src[k]; hs = k; }
+        }
+        float cpu = v->src[FSRC_CPU];
+        if (!on) {
+            if (!isnan(hot) && hot > NVME_BOOST_ON && !isnan(cpu) && cpu < NVME_CPU_COOL) { on = 1; src = hs; coolSince = 0; }
+        } else {
+            float d = src >= 0 && !v->srcStuck[src] ? v->src[src] : NAN;
+            if (!isnan(hot) && hs != src && hot > (isnan(d) ? -1.0f : d)) { src = hs; d = hot; }   /* another drive is hotter */
+            if (isnan(d) || isnan(cpu) || cpu >= NVME_CPU_WARM) on = 0;
+            else if (d <= NVME_BOOST_OFF) { if (!coolSince) coolSince = now; if (now - coolSince >= 30000) on = 0; }
+            else coolSince = 0;
+        }
+        v->nvmeBoost = on ? NVME_BOOST_PCT : 0;
+        v->nvmeSrc = on ? src : -1;
+    }
 
     for (int t = 0; t < FAN_NT; t++) {
         Ctl *c = &g_c[t];
@@ -894,6 +925,9 @@ static void control(FanView *v, const GpuFanInfo *gi, ULONGLONG now)
                 int m = (int)g_man[t];
                 pct = m;
                 v->manual[t] = m;
+            } else if (t == FT_CPU && v->nvmeBoost) {
+                pct += v->nvmeBoost;                     /* 1.1.17: the NVMe boost, on top of the curve */
+                if (pct > 100) pct = 100;
             }
         }
         if (pct < 0) pct = 0;

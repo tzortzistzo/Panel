@@ -149,6 +149,9 @@ typedef struct {
     int gUse, gPow, gClk, gLanes, gThrT;   /* 2.9.154, from the driver's sensor list; -1 unknown (gThrT: held back by temperature) */
     /* 2.9.130: a sensor whose reading has not moved for too long (stuck): the curves treat it as lost */
     int srcStuck[FSRC_N];
+    /* 1.1.17: a hot NVMe drive while the CPU is cool: the front fans run a little above their curve, for a while */
+    int nvmeBoost;                /* % added to the front fans now (0 = off) */
+    int nvmeSrc;                  /* FSRC_SSD0 + i: the drive that asked for it */
 } FanView;
 
 void fanStart(HWND notify, UINT msg, int startDelayed);   /* reads (and controls) every second on its own thread, posts msg */
