@@ -1604,11 +1604,23 @@ static void paintHeader(void)
     text(sub, after, HY + 46, 370, 20, 12.5f, 0, T.sub, 0);
     if (T.cards) return;                                 /* the three thermal cards under the title carry the readings */
 
-    /* CPU · Liquid · GPU, right-aligned columns 72 apart (1.1.15: the hotspot pair is gone from the header) */
+    /* CPU · Liquid · GPU | GPU hotspot · Δ (2.9.132), right-aligned columns 72 apart; a thin line before the hotspot pair */
     float r = WIN_W - RMARG - 20;
     {
         const FanView *fv = fanView();
         float g = fv->ok && fv->srcShow[FSRC_GEDGE] ? fv->srcHold[FSRC_GEDGE] : NAN;   /* the Radeon's edge temperature */
+        float h = fv->ok && fv->srcShow[FSRC_GHOT] ? fv->srcHold[FSRC_GHOT] : NAN;
+        float d = !isnan(g) && !isnan(h) ? h - g : NAN;
+        if (!isnan(d)) swprintf(v, 24, L"%.1f\x00B0", d); else lstrcpyW(v, L"\x2013");
+        text(v, r - 110, HY + 30, 110, 34, 21, 1, isnan(d) ? T.faint : d >= 30 ? C_AMBER : T.text, 2);
+        text(L"\x0394 hotspot", r - 110, HY + 12, 110, 18, 11.5f, 0, T.sub, 2);
+        r -= 72;
+        fmtTemp(h, v);
+        text(v, r - 110, HY + 30, 110, 34, 21, 1, isnan(h) ? T.faint : T.text, 2);
+        text(L"Hotspot", r - 110, HY + 12, 110, 18, 11.5f, 0, T.sub, 2);
+        r -= 62;
+        line(r + 2, HY + 18, r + 2, HY + 58, 1, T.line);   /* the GPU's own pair, apart from the rest */
+        r -= 10;
         fmtTemp(g, v);
         text(v, r - 110, HY + 30, 110, 34, 21, 1, isnan(g) ? T.faint : T.text, 2);
         text(L"GPU", r - 110, HY + 12, 110, 18, 11.5f, 0, T.sub, 2);

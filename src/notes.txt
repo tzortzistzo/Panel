@@ -666,4 +666,7 @@ v1.1.14 (2.9.170 inside)
 
 v1.1.15 (2.9.171 inside)
 - Volts: a GPU profile you apply in Flux becomes the saved GPU setup, so the tab no longer shows it as a change (red X). CPU and memory stay as you saved them.
-- The GPU hotspot is gone from the top bar and from the GPU page.
+- The GPU page no longer has the Hotspot section.
+
+v1.1.16 (2.9.172 inside)
+- The top bar shows the GPU hotspot and its gap (Δ) again. Only the GPU page's Hotspot section stays gone.
