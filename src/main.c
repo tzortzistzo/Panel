@@ -6510,7 +6510,7 @@ static void destroyCells(void)
 /* (re)creates the boxes when what they show changes */
 static void syncTable(void)
 {
-    int shown = IsWindowVisible(g_hwnd) && (g_tab == 0 || g_tab == 2) && g_view == 1 && !pumpFixedShown();
+    int shown = IsWindowVisible(g_hwnd) && g_tab == 2 && g_view == 1 && !pumpFixedShown();   /* 1.1.20: only Fans & Temps has the curves now (the AIO tab showed the boxes) */
     const Curve *c = curCurve();
     if (g_tblSig.view == g_view && g_tblSig.tab == g_curveTab && g_tblSig.active == g_set.active && g_tblSig.n == c->n &&
         g_tblSig.sensor == curProf()->sensor && g_tblSig.dark == T.dark && g_tblSig.shown == shown && g_tblSig.s == S &&

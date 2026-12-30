@@ -679,3 +679,6 @@ v1.1.18 (2.9.174 inside)
 
 v1.1.19 (2.9.175 inside)
 - NVMe boost: the front fans now run 7% above their curve while it's on (was 4%).
+
+v1.1.20 (2.9.176 inside)
+- AIO tab: the curve's Table boxes no longer show up over the Pump and LED heat cards after you edit a curve in Table view on Fans & Temps.
