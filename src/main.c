@@ -2869,9 +2869,9 @@ static void fanRow(float x, float y, float w, const wchar_t *name, const wchar_t
             tagEnd = ax + 20 + textW(tag + 10, 12, 1);
         } else { text(tag, tx, ty + 1, right - tx, 24, 12, 0, tagC, 0); tagEnd = tx + textW(tag, 12, 0); }
         if (g_rowHdr >= 0) {                             /* what this header follows: a menu */
-            if (tagEnd > right - 16) tagEnd = right - 16;
-            chevron(tagEnd + 10, ty + 13, g_hot == H_HDR && g_hotSeg == g_rowHdr ? T.text : T.faint);
-            zone(H_HDR, tx - 4, ty, tagEnd + 20 - tx, 24, 0, g_rowHdr);
+            if (tagEnd > right - 4) tagEnd = right - 4;
+            /* 1.1.18: no chevron (the user didn't like it): the text itself still opens the menu */
+            zone(H_HDR, tx - 4, ty, tagEnd + 8 - tx, 24, 0, g_rowHdr);
         }
     }
     /* the slider (or a bar when Panel doesn't control it) */
