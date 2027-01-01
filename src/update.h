@@ -4,7 +4,7 @@
 
 /* Panel's own version: the update check compares it with version.txt in github.com/tzortzistzo/panel.
  * Keep it equal to FILEVERSION in app.rc and the version in app.manifest. */
-#define PANEL_VERSION L"2.9.178"
+#define PANEL_VERSION L"2.9.179"
 
 /* 2.9.170 on: shown as 1.1.10, 1.1.11, ... The update check, versions.txt and the signatures keep the 2.9.N numbers, so
  * a Flux from before the change still sees each release as newer. Only what people read uses the new numbers. */
@@ -41,4 +41,5 @@ void updInstall(void);
 /* UPD_READY: starts the installed exe with the given arguments; returns 1 if it started (then Panel must exit) */
 int updRelaunch(const wchar_t *args);
 /* the installed exe's path (%ProgramFiles%\Panel\Panel.exe) */
+void updProgramFiles(wchar_t *pf);              /* 1.1.23: Program Files from the known folder (MAX_PATH) */
 void updTarget(wchar_t *path);

@@ -12,6 +12,7 @@
  *   Panel.exe -> Panel.old (a running exe can be renamed, not overwritten), Panel.new -> Panel.exe.
  * If the second step fails the old one is put back. Panel.old is deleted at the next start. */
 #include "update.h"
+#include <shlobj.h>
 #include <winhttp.h>
 #include <wincrypt.h>
 #include <bcrypt.h>
@@ -70,11 +71,19 @@ int updState(wchar_t *ver, int nver, wchar_t *why, int nwhy)
     return st;
 }
 
+/* 1.1.23: Program Files from Windows' known folder, not from environment variables (a user can set those for their own
+ * session, and the elevated Flux would then install to / start from a folder they can write) */
+void updProgramFiles(wchar_t *pf)                /* MAX_PATH */
+{
+    PWSTR k = NULL;
+    lstrcpyW(pf, L"C:\\Program Files");
+    if (SUCCEEDED(SHGetKnownFolderPath(&FOLDERID_ProgramFiles, 0, NULL, &k)) && k && k[0]) lstrcpynW(pf, k, MAX_PATH);
+    if (k) CoTaskMemFree(k);
+}
 void updTarget(wchar_t *path)
 {
-    wchar_t pf[MAX_PATH] = L"C:\\Program Files";
-    GetEnvironmentVariableW(L"ProgramW6432", pf, MAX_PATH);
-    if (!pf[0]) GetEnvironmentVariableW(L"ProgramFiles", pf, MAX_PATH);
+    wchar_t pf[MAX_PATH];
+    updProgramFiles(pf);
     StringCchPrintfW(path, MAX_PATH, L"%ls\\Panel\\Panel.exe", pf);
 }
 
@@ -226,6 +235,7 @@ static int sha256Hex(const BYTE *p, DWORD n, char *hex)
 }
 
 static volatile LONG g_locked;                   /* "Lock this version": no checks, nothing offered */
+static volatile LONG g_installing;               /* 1.1.23: an install is moving files (the checker leaves Panel.old alone) */
 static volatile LONG g_manual;                   /* the running check was asked for: report "up to date" / failure */
 
 static void check(void)
@@ -282,7 +292,7 @@ static DWORD WINAPI checker(LPVOID unused)
     DWORD wait = 60000;
     for (;;) {
         WaitForSingleObject(g_wake, wait);
-        DeleteFileW(old);                        /* left over from the last update (it was still running then) */
+        if (!g_installing) DeleteFileW(old);     /* left over from the last update (it was still running then); 1.1.23: never during an install */
         if (!g_locked) check();
         wait = 6 * 3600 * 1000;
     }
@@ -321,7 +331,7 @@ static int writeAll(const wchar_t *path, const char *p, DWORD n)
     return ok;
 }
 
-static DWORD WINAPI installer(LPVOID unused)
+static DWORD WINAPI installerBody(LPVOID unused)
 {
     (void)unused;
     char sha[65], got[65], sig[129];
@@ -379,6 +389,14 @@ static DWORD WINAPI installer(LPVOID unused)
     return 0;
 }
 
+static DWORD WINAPI installer(LPVOID unused)   /* 1.1.23: marks the install, so the checker can't delete Panel.old in the middle of it */
+{
+    InterlockedExchange(&g_installing, 1);
+    DWORD r = installerBody(unused);
+    InterlockedExchange(&g_installing, 0);
+    return r;
+}
+
 void updInstall(void)
 {
     if (!g_hwnd) return;
@@ -400,19 +418,23 @@ static DWORD WINAPI lister(LPVOID unused)
     (void)unused;
     char *txt = NULL;
     int n = httpGet(UPD_LIST, &txt, 1024 * 1024), cnt = 0;
+    static UpdItem list[UPD_LISTMAX];            /* 1.1.23: built here, then copied under the lock (the UI reads g_list) */
     if (n > 0) {
         char *p = txt;
         while (*p && cnt < UPD_LISTMAX) {
             char *eol = strchr(p, '\n');
             if (eol) *eol = 0;
-            UpdItem *it = &g_list[cnt];
+            UpdItem *it = &list[cnt];
             if (parseVersion(p, it->ver, it->sha, &it->size, it->sig) && sigOk(it->ver, it->sha, it->size, it->sig)) cnt++;
             if (!eol) break;
             p = eol + 1;
         }
     }
     free(txt);
+    EnterCriticalSection(&g_cs);
+    if (n > 0) memcpy(g_list, list, (size_t)cnt * sizeof *list);
     InterlockedExchange(&g_listN, n > 0 ? cnt : -1);
+    LeaveCriticalSection(&g_cs);
     InterlockedExchange(&g_listBusy, 0);
     if (g_hwnd) PostMessageW(g_hwnd, g_msg, 1, 0);
     return 0;
@@ -428,11 +450,12 @@ void updLoadList(void)
 
 int updList(UpdItem *out, int max)
 {
+    EnterCriticalSection(&g_cs);
     int n = (int)g_listN;
-    if (n < 0) return -1;
     if (n > max) n = max;
     for (int i = 0; i < n; i++) out[i] = g_list[i];
-    return n;
+    LeaveCriticalSection(&g_cs);
+    return n < 0 ? -1 : n;
 }
 
 void updInstallItem(const UpdItem *it)

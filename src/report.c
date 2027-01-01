@@ -227,7 +227,16 @@ static int field(char **p, char *out, int n)                 /* the next tab-sep
     *p = *s == '\t' ? s + 1 : NULL;
     return 1;
 }
-static void u8(const char *s, wchar_t *w, int n) { if (!MultiByteToWideChar(CP_UTF8, 0, s, -1, w, n)) w[n - 1] = 0; }
+/* 1.1.23: a text too long for w (a history line edited or damaged by hand) is cut, never left unterminated */
+static void u8(const char *s, wchar_t *w, int n)
+{
+    if (MultiByteToWideChar(CP_UTF8, 0, s, -1, w, n)) return;
+    int len = (int)strlen(s);
+    if (len > n - 1) len = n - 1;                        /* UTF-8 bytes >= UTF-16 units, so n-1 bytes always fit */
+    while (len > 0 && ((unsigned char)s[len] & 0xC0) == 0x80) len--;   /* not in the middle of a character */
+    int k = len ? MultiByteToWideChar(CP_UTF8, 0, s, len, w, n - 1) : 0;
+    w[k > 0 && k < n ? k : 0] = 0;
+}
 
 int repWrite(const wchar_t *path, const RepData *d)
 {
@@ -331,7 +340,7 @@ int repWrite(const wchar_t *path, const RepData *d)
             if (!ok) continue;
             int link = f1[0] == 'L';
             if (link != !pass || f1[0] == 'N') continue;
-            wchar_t w0[32], w2[400], w3[1000];
+            wchar_t w0[32], w2[400], w3[1500];
             u8(f0, w0, 32); u8(f2, w2, 400); u8(f3, w3, 1000);
             if (!cnt++) {
                 head(&o, pass ? tr(L"Faults and warnings", L"Βλάβες και προειδοποιήσεις") : tr(L"PCIe link over time", L"Η σύνδεση PCIe στον χρόνο"));

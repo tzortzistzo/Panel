@@ -551,6 +551,30 @@ static HFONT uiFont(int px, int weight)
     return f;
 }
 
+/* 1.1.23: fonts from before a theme change. A child window (an edit box) may still have one selected, so each is deleted
+ * only when no child window of Flux reports it with WM_GETFONT; checked at each theme change. */
+static HFONT g_retired[256];
+static int g_nretired;
+typedef struct { HFONT f; int used; } FontUse;
+static BOOL CALLBACK fontUseCb(HWND h, LPARAM lp) { FontUse *u = (FontUse *)lp; if ((HFONT)SendMessageW(h, WM_GETFONT, 0, 0) == u->f) { u->used = 1; return FALSE; } return TRUE; }
+static int fontInUse(HFONT f)
+{
+    FontUse u = { f, 0 };
+    if (g_hwnd) EnumChildWindows(g_hwnd, fontUseCb, (LPARAM)&u);
+    return u.used;
+}
+static void fontsRetire(void)
+{
+    int k = 0;
+    for (int i = 0; i < g_nretired; i++) { if (fontInUse(g_retired[i])) g_retired[k++] = g_retired[i]; else DeleteObject(g_retired[i]); }
+    g_nretired = k;
+    for (int i = 0; i < g_nfonts; i++) {
+        if (g_nretired < 256) g_retired[g_nretired++] = g_fonts[i].f;
+        else if (!fontInUse(g_fonts[i].f)) DeleteObject(g_fonts[i].f);   /* full (can't happen in practice): never delete one in use */
+    }
+    g_nfonts = 0;
+}
+
 static int fw(int weight) { return weight >= 2 ? FW_BOLD : weight ? FW_SEMIBOLD : FW_NORMAL; }
 
 /* 2.9.131, one type scale for the whole app: every size asked for lands on one of four, so the same kind of text is the
@@ -1039,9 +1063,8 @@ static int taskExists(void) { int rc = -1; schtasks(L"/query /tn \"Flux\"", &rc)
 /* the installed copy: %ProgramFiles%\Panel\Panel.exe (only administrators can change it) */
 static void installDir(wchar_t *dir)              /* dir: MAX_PATH */
 {
-    wchar_t pf[MAX_PATH] = L"C:\\Program Files";
-    GetEnvironmentVariableW(L"ProgramW6432", pf, MAX_PATH);
-    if (!pf[0]) GetEnvironmentVariableW(L"ProgramFiles", pf, MAX_PATH);
+    wchar_t pf[MAX_PATH];
+    updProgramFiles(pf);                             /* 1.1.23: the known folder, not environment variables */
     StringCchPrintfW(dir, MAX_PATH, L"%ls\\Panel", pf);
 }
 
@@ -7067,8 +7090,8 @@ static void applyTheme(int dark)                   /* 0 light, 1 dark, 2 ocean *
         g_winHBase = nh;
         if (g_winH < nh) g_winH = nh;
     }
-    g_nfonts = 0;                                        /* Ink uses other faces: start the font cache over (the old ones are
-                                                          * left alive: an edit box may still have one selected) */
+    fontsRetire();                                       /* Ink uses other faces: start the font cache over. 1.1.23: the old ones
+                                                          * are kept aside and deleted later, once no edit box has one */
     darkMenus(g_hwnd, dark);
     if (g_editBrush) DeleteObject(g_editBrush);
     if (g_cellBrush) DeleteObject(g_cellBrush);

@@ -693,3 +693,10 @@ v1.1.22 (2.9.178 inside)
 - The "screen at 75 Hz, it used to be 480" warning looks at the fastest screen, and stays quiet while a monitor is missing.
 - Throttling: while the GPU is busy, a clock dip under 85% of the session's typical clock for 5 s is put down to heat, the power limit, or neither. Heat and unexplained dips go to the log; power-limit dips are counted. The CPU at 95° goes to the log. At the end of each game, one line sums it up (time at the power limit, typical clock, dips, hottest readings).
 - The month, like for like: at the start of each month, last month goes to the log against the first days/month, only from readings in the same conditions (hotspot gap and GPU over case air at 250 W, liquid over case air, drives at rest over case air), so months with more or less play compare. Health has a new "Drives at rest" row.
+
+v1.1.23 (2.9.179 inside)
+- Fixes from an outside code review (only the ones confirmed):
+  - The install folder comes from Windows' known Program Files folder, not from environment variables (a user could point those at a folder they can write, and Flux runs as administrator).
+  - Changing theme no longer leaks fonts: the old ones are deleted once nothing uses them.
+  - Warranty report: a very long line in history.txt is cut instead of writing garbage into the report.
+  - Updates: the version list is copied under a lock, and Panel.old is never deleted while an update is being installed.
