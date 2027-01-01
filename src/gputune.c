@@ -2,8 +2,10 @@
  * at the saved profile, in place of MSI Afterburner, with 5 profile slots. Writes go only through tunegpu.c's
  * gpuTuneApply (ADL Overdrive8, as Afterburner does). Apply at startup is off until the user turns it on.
  * Safety: an "applying" marker in HKCU\Software\TitanControl\GpuTune is set before every write and cleared after 60 s
- * of stable values (or on a clean exit); if it is still there at start, or the values fall back to stock on their own
- * (a driver reset after an unstable undervolt), nothing is applied until the user presses Apply again.
+ * of stable values (or on a clean exit).
+ * 1.1.22 (the user's choice): a crash does not drop the tuning. Values back at stock on their own (a driver reset) are
+ * written again 10 s later, the profile as it was last applied; a start after a crash applies at startup as usual. Only a
+ * loop stops it: 3 driver resets within 15 minutes, or 3 starts in a row after a crash, and then Apply is needed.
  * Enforcement polls with Get calls only every 2.5 s, re-applies at most 3 times a minute, and stops while
  * MSIAfterburner.exe runs. */
 #include <windows.h>
@@ -95,6 +97,23 @@ static void markerSet(int on)
     if (RegCreateKeyExW(HKEY_CURRENT_USER, GT_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) != ERROR_SUCCESS) return;
     if (on) { DWORD v = 1; RegSetValueExW(k, L"Applying", 0, REG_DWORD, (const BYTE *)&v, sizeof v); }
     else RegDeleteValueW(k, L"Applying");
+    RegCloseKey(k);
+}
+
+static DWORD regDw(const wchar_t *name)
+{
+    HKEY k;
+    DWORD v = 0, sz = sizeof v, ty = 0;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, GT_KEY, 0, KEY_QUERY_VALUE, &k) != ERROR_SUCCESS) return 0;
+    if (RegQueryValueExW(k, name, NULL, &ty, (BYTE *)&v, &sz) != ERROR_SUCCESS || ty != REG_DWORD) v = 0;
+    RegCloseKey(k);
+    return v;
+}
+static void regDwSet(const wchar_t *name, DWORD v)
+{
+    HKEY k;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, GT_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) != ERROR_SUCCESS) return;
+    RegSetValueExW(k, name, 0, REG_DWORD, (const BYTE *)&v, sizeof v);
     RegCloseKey(k);
 }
 
@@ -193,11 +212,18 @@ static DWORD WINAPI gtWorker(LPVOID unused)
     prof = g_prof;
     LeaveCriticalSection(&g_cs);
 
-    int crash = markerGet();                 /* left from a session that did not finish an apply */
+    int crash = markerGet();                 /* left from a session that did not finish an apply (or marked by a crash) */
+    /* 1.1.22: a crash no longer blocks the start-up apply; only 3 starts in a row after a crash do (a loop: the tuning may
+     * take the PC down every time) */
+    int crashStarts = crash ? regDw(L"CrashStarts") + 1 : 0;
+    regDwSet(L"CrashStarts", (DWORD)crashStarts);
+    int loop = crashStarts >= 3;
     GtValues av;                             /* the values being kept: the profile as it was when applied */
     memset(&av, 0, sizeof av);
-    int armed = 0, state = crash ? GT_CRASH : GT_IDLE, external = 0, mismatch = 0, verify = 0, rejKey = -1, rejWant = 0, rejHave = 0;
-    int startPending = !crash && prof.atStartup;
+    int armed = 0, state = loop ? GT_CRASH : GT_IDLE, external = 0, mismatch = 0, verify = 0, rejKey = -1, rejWant = 0, rejHave = 0;
+    int startPending = !loop && prof.atStartup;
+    int resets = 0;                          /* driver resets answered with a re-apply */
+    ULONGLONG resetAt[3] = { 0 }, reapplyAt = 0;
     int held = state;                        /* 2.9.155: the state under GT_NA / GT_BLOCKED, back when that passes */
     ULONGLONG start = GetTickCount64(), wroteAt = 0, hist[MAX_REAPPLY] = { 0 };
     ULONGLONG waitUntil = start + (ULONGLONG)(g_delayed ? g_delayS : 0) * 1000;
@@ -224,7 +250,7 @@ static DWORD WINAPI gtWorker(LPVOID unused)
         int match = ok && av.mask && matches(&av, &t);
 
         if (InterlockedExchange(&g_reqResume, 0)) {
-            if (armed || (prof.atStartup && state != GT_CRASH && held != GT_CRASH)) { startPending = 1; armed = 0; }
+            if (armed || (prof.atStartup && state != GT_CRASH && held != GT_CRASH)) { startPending = 1; armed = 0; reapplyAt = 0; }
             waitUntil = now + (ULONGLONG)g_delayS * 1000;
         }
         int wantReset = InterlockedExchange(&g_reqReset, 0);
@@ -265,8 +291,9 @@ static DWORD WINAPI gtWorker(LPVOID unused)
             armed = 0; startPending = 0;
             state = doWrite(&all, 1, &wroteAt) ? GT_IDLE : GT_ERROR;
         } else if (wantApply) {
-            startPending = 0; external = 0; mismatch = 0; crash = 0;
+            startPending = 0; external = 0; mismatch = 0; crash = 0; reapplyAt = 0;
             memset(hist, 0, sizeof hist);
+            memset(resetAt, 0, sizeof resetAt);
             av = pv;
             if (doWrite(&av, 0, &wroteAt)) { armed = 1; state = GT_APPLIED; verify = 1; }
             else { armed = 0; state = GT_ERROR; }
@@ -281,12 +308,29 @@ static DWORD WINAPI gtWorker(LPVOID unused)
         } else if (armed) {
             if (state == GT_BLOCKED) state = GT_APPLIED;       /* Afterburner closed: enforce again */
             mismatch = match ? 0 : mismatch + 1;
-            if (mismatch >= 2 && now - wroteAt > 5000) {        /* two polls in a row, not right after a write */
+            if (reapplyAt) {                                   /* 1.1.22: after a driver reset, the profile again once the driver settled */
+                if (match) reapplyAt = 0;
+                else if (now >= reapplyAt) {
+                    reapplyAt = 0; mismatch = 0;
+                    state = doWrite(&av, 0, &wroteAt) ? GT_REAPPLIED : GT_ERROR;
+                    if (state == GT_ERROR) armed = 0; else verify = 1;
+                }
+            } else if (mismatch >= 2 && now - wroteAt > 5000) { /* two polls in a row, not right after a write */
                 if (!atStock(&av, &t, 0) && atStock(&av, &t, 1)) {
-                    /* every key back to stock without us: a driver reset (TDR) after an unstable setting, or Adrenalin's reset */
-                    armed = 0; state = GT_CRASH;
-                    if (!g_stopping) markerSet(1);                 /* no auto-apply at the next start either */
-                    InterlockedExchange(&g_wrote, 0);
+                    /* every key back to stock without us: a driver reset (TDR) after an unstable setting, or Adrenalin's reset.
+                     * 1.1.22: the same profile again in 10 s (the user's choice), unless it is the 3rd reset in 15 minutes */
+                    int n = 0;
+                    for (int i = 0; i < 3; i++) if (resetAt[i] && now - resetAt[i] < 900000) n++;
+                    for (int i = 0; i < 3; i++) if (!resetAt[i] || now - resetAt[i] >= 900000) { resetAt[i] = now; break; }
+                    resets++;
+                    if (n >= 2) {
+                        armed = 0; state = GT_CRASH;
+                        if (!g_stopping) markerSet(1);             /* a loop: no auto-apply at the next start either */
+                        InterlockedExchange(&g_wrote, 0);
+                    } else {
+                        reapplyAt = now + 10000;
+                        mismatch = 0;
+                    }
                 } else {
                     int n = 0;
                     for (int i = 0; i < MAX_REAPPLY; i++) if (hist[i] && now - hist[i] < 60000) n++;
@@ -302,7 +346,10 @@ static DWORD WINAPI gtWorker(LPVOID unused)
             }
         }
         /* the marker goes once the values stayed as written for a minute */
-        if (wroteAt && now - wroteAt > STABLE_MS && (match || !armed) && state != GT_CRASH && !g_stopping) { markerSet(0); wroteAt = 0; }
+        if (wroteAt && now - wroteAt > STABLE_MS && (match || !armed) && state != GT_CRASH && !g_stopping) {
+            markerSet(0); wroteAt = 0;
+            if (crashStarts) { crashStarts = 0; regDwSet(L"CrashStarts", 0); }   /* 1.1.22: ran a minute fine: the loop count starts over */
+        }
 
         static GtView v;
         memset(&v, 0, sizeof v);
@@ -316,6 +363,9 @@ static DWORD WINAPI gtWorker(LPVOID unused)
         v.applied = av;
         v.lastExternal = external;
         v.rejKey = rejKey; v.rejWant = rejWant; v.rejHave = rejHave;
+        v.resets = resets;
+        v.resetWaitS = reapplyAt && reapplyAt > now ? (int)((reapplyAt - now + 999) / 1000) : 0;
+        v.crashStarts = crashStarts;
         v.waitS = state == GT_WAIT ? (int)((waitUntil - now + 999) / 1000) : 0;
         for (int i = 0; i < MAX_REAPPLY; i++) if (hist[i] && now - hist[i] < 60000) v.reapplies++;
         EnterCriticalSection(&g_cs);

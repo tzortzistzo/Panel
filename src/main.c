@@ -3341,13 +3341,19 @@ static const wchar_t *gtStatus(const GtView *v, ARGB *c)
 {
     *c = T.faint;
     if (!v->ok) return L"Reading\x2026";
+    if (v->resetWaitS > 0 && v->armed) {                 /* 1.1.22 */
+        static wchar_t b[64];
+        *c = C_AMBER;
+        swprintf(b, 64, L"Driver reset \x00B7 re-applying in %d s", v->resetWaitS);
+        return b;
+    }
     switch (v->state) {
     case GT_NA: return L"No Radeon with manual tuning";
     case GT_WAIT: { static wchar_t b[48]; swprintf(b, 48, L"Applying in %d s", v->waitS); return b; }
     case GT_APPLIED: *c = C_ACCENT(); return v->matches ? L"Applied by Flux" : L"Applying\x2026";
     case GT_REAPPLIED: *c = C_ACCENT(); return L"Re-applied (changed externally)";
     case GT_BLOCKED: *c = C_AMBER; return L"Close MSI Afterburner to let Flux apply";
-    case GT_CRASH: *c = C_AMBER; return L"Last apply may have crashed. Apply again?";
+    case GT_CRASH: *c = C_AMBER; return L"Crashed again and again \x00B7 Apply again?";
     case GT_PAUSED: *c = C_AMBER; return L"Changed externally 3 times in a minute \x00B7 paused";
     case GT_ERROR: *c = C_RED; return L"Apply failed \x00B7 see Copy diagnostics";
     case GT_REJECTED: {
@@ -3759,9 +3765,127 @@ static void playTick(float p, float gEdge, float gHot)
     if (++sinceSave >= 300) { sinceSave = 0; tlSave(); wkSave(); }
 }
 
+/* ---- 1.1.22 the month, like for like. How much someone plays changes how many readings a month has, not what they say:
+ * only like-for-like ones count. The GPU numbers come from the days above (the hotspot gap and the GPU over the case air,
+ * both scaled to 250 W, the liquid over the case air), each day against the first days with the same tuning. The drives
+ * are read at rest: no game or load, GPU under 60 W, CPU under 55 C, for 10 minutes in a row; then each second adds
+ * drive minus case air (the board sensor), so the room's temperature drops out. At the first second of a new month, last
+ * month goes to the log against the first month; Health shows the drives' row. */
+typedef struct { DWORD month; float sum[FAN_MAXSSD]; DWORD n[FAN_MAXSSD]; } DrvMon;
+#define DM_N 24
+static DrvMon g_dm[DM_N];
+static int g_dmN = -1;
+static DWORD monthOfDay(DWORD day)                       /* days since 1601 -> year * 12 + month - 1 */
+{
+    ULARGE_INTEGER u; u.QuadPart = (ULONGLONG)day * 864000000000ULL;
+    FILETIME ft; ft.dwLowDateTime = u.LowPart; ft.dwHighDateTime = u.HighPart;
+    SYSTEMTIME st; FileTimeToSystemTime(&ft, &st);
+    return (DWORD)st.wYear * 12 + st.wMonth - 1;
+}
+static void dmSave(void)
+{
+    HKEY k;
+    if (g_dmN > 0 && RegCreateKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) == ERROR_SUCCESS) {
+        RegSetValueExW(k, L"DrvIdle", 0, REG_BINARY, (const BYTE *)g_dm, g_dmN * (DWORD)sizeof(DrvMon));
+        RegCloseKey(k);
+    }
+}
+static void dmLoad(void)
+{
+    HKEY k; DWORD ty = 0, sz = sizeof g_dm;
+    g_dmN = 0;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, KEY_QUERY_VALUE, &k) == ERROR_SUCCESS) {
+        if (RegQueryValueExW(k, L"DrvIdle", NULL, &ty, (BYTE *)g_dm, &sz) == ERROR_SUCCESS && ty == REG_BINARY && sz % sizeof(DrvMon) == 0) g_dmN = (int)(sz / sizeof(DrvMon));
+        RegCloseKey(k);
+    }
+}
+static float dmRef(int i, DWORD notMonth)               /* the first month with an hour of rest readings for drive i */
+{
+    for (int m = 0; m < g_dmN; m++) if (g_dm[m].month != notMonth && g_dm[m].n[i] >= 3600) return g_dm[m].sum[i] / g_dm[m].n[i];
+    return NAN;
+}
+static const wchar_t *monthName(DWORD m)
+{
+    static const wchar_t *const nm[12] = { L"January", L"February", L"March", L"April", L"May", L"June", L"July", L"August", L"September", L"October", L"November", L"December" };
+    return nm[m % 12];
+}
+static void monthReport(DWORD m)
+{
+    float sg = 0, sc = 0, sl = 0; DWORD wg = 0, wc = 0; int days = 0;
+    for (int i = 0; i < g_hdN; i++) {
+        const HdDay *d = &g_hd[i];
+        if (monthOfDay(d->day) != m) continue;
+        if (d->n >= HD_MIN) {
+            int same = 0; float b = hdBaseFor(d, &same), v = hdNorm(d);
+            if (!isnan(b) && !isnan(v)) { sg += (v - b) * d->n; wg += d->n; days++; }
+        }
+        float g, l, gr, fr;
+        if (d->nC >= HD_MIN && hdCoolRef(d, &g, &l, &gr, &fr)) { sc += (hdCool(d, 0) - g) * d->nC; sl += (hdCool(d, 1) - l) * d->nC; wc += d->nC; }
+    }
+    wchar_t line[480], part[120];
+    swprintf(line, 480, L"%ls, like for like:", monthName(m));
+    int warn = 0, any = 0;
+    if (days >= 3 && wg) {
+        float dg = sg / wg;
+        swprintf(part, 120, L" hotspot gap %+.1f\x00B0 against the first days (%d days of play)", dg, days);
+        StringCchCatW(line, 480, part); any = 1; if (dg >= 4) warn = 1;
+    } else StringCchCatW(line, 480, L" too few days of play for the GPU"), any = 1;
+    if (days >= 3 && wc) {
+        float dc = sc / wc, dl = sl / wc;
+        swprintf(part, 120, L" \x00B7 GPU over case air %+.1f\x00B0, liquid %+.1f\x00B0", dc, dl);
+        StringCchCatW(line, 480, part); if (dc >= 4 || dl >= 3) warn = 1;
+    }
+    const FanView *fv = fanView();
+    for (int k = 0; k < g_dmN; k++) if (g_dm[k].month == m) {
+        for (int i = 0; i < FAN_MAXSSD && i < fv->nssd; i++) {
+            if (g_dm[k].n[i] < 3600) continue;
+            float v = g_dm[k].sum[i] / g_dm[k].n[i], r = dmRef(i, m);
+            if (isnan(r)) swprintf(part, 120, L" \x00B7 %ls at rest %.1f\x00B0 over case air (the first month)", fv->srcName[FSRC_SSD0 + i], v);
+            else { swprintf(part, 120, L" \x00B7 %ls at rest %+.1f\x00B0", fv->srcName[FSRC_SSD0 + i], v - r); if (v - r >= 5) warn = 1; }
+            StringCchCatW(line, 480, part);
+        }
+    }
+    if (!any) return;
+    g_logDetail = L"Why: each number compares readings taken in the same conditions (the GPU at the same power, the drives at rest, all against the case air), "
+                  L"so a month with little play shows fewer readings, not different ones. A few degrees up over months: dust in the filters, paste ageing, a tired pump.";
+    logAdd(warn ? LG_WARN : LG_INFO, L"%ls", line);
+}
+static int thrOn(void);
+static void monthTick(void)
+{
+    if (g_dmN < 0) dmLoad();
+    DWORD m = monthOfDay(hdToday());
+    DWORD last = (DWORD)regGet(L"MonthLast", 0);
+    if (!last) regSet(L"MonthLast", (int)m);
+    else if (last != m) { monthReport(last); regSet(L"MonthLast", (int)m); }
+    /* the drives at rest */
+    static int restS, sinceSave;
+    const FanView *fv = fanView();
+    const OsdView *ov = osdView();
+    float mb = fv->ok && fv->srcShow[FSRC_MB] && !fv->srcStuck[FSRC_MB] ? fv->src[FSRC_MB] : NAN;
+    float cpu = fv->ok && fv->srcShow[FSRC_CPU] ? fv->src[FSRC_CPU] : NAN;
+    float p = ov->ok && ov->gpuOk && (ov->gHas & GO_PWR) ? (float)ov->gPwr : NAN;
+    int rest = !isnan(mb) && !isnan(cpu) && cpu < 55.0f && !isnan(p) && p < 60.0f && !osdGame() && !thrOn();
+    restS = rest ? restS + 1 : 0;
+    if (restS < 600) return;
+    if (!g_dmN || g_dm[g_dmN - 1].month != m) {
+        if (g_dmN == DM_N) { memmove(g_dm + 1, g_dm + 2, (DM_N - 2) * sizeof(DrvMon)); g_dmN--; }   /* full: keep the first (the reference) */
+        memset(&g_dm[g_dmN], 0, sizeof(DrvMon));
+        g_dm[g_dmN++].month = m;
+    }
+    DrvMon *d = &g_dm[g_dmN - 1];
+    for (int i = 0; i < FAN_MAXSSD && i < fv->nssd; i++) {
+        int k = FSRC_SSD0 + i;
+        if (!fv->srcShow[k] || fv->srcStuck[k] || isnan(fv->src[k])) continue;
+        d->sum[i] += fv->src[k] - mb; d->n[i]++;
+    }
+    if (++sinceSave >= 300) { sinceSave = 0; dmSave(); }
+}
+
 static void hdTick(void)
 {
     if (g_hdN < 0) hdLoad();
+    monthTick();
     const FanView *fv = fanView();
     const OsdView *ov = osdView();
     float e = fv->ok && fv->srcShow[FSRC_GEDGE] ? fv->srcHold[FSRC_GEDGE] : NAN;
@@ -4017,7 +4141,7 @@ static void paintGpuTune(void)
         ny += 22;
     }
     textWrap(L"Test new values with a stress test and games before turning on Apply at startup. "
-             L"If the driver crashes it resets to stock, and Flux stops applying.",
+             L"If the driver crashes, Flux applies the same profile again 10 s later; 3 crashes in 15 minutes stop it.",
              x + 16, ny, COLW - 32 - 124, 64, 11, T.faint);
     {
         int copied = g_copiedAt && GetTickCount() - g_copiedAt < 1600;
@@ -4937,7 +5061,7 @@ static void paintLogs(void)
     const ARGB OK = ARGBC(0x10B981), WARN = C_AMBER, NONE = T.faint, BAD = C_RED;
     sectionTitleSub(L"Health", L"what Flux watches", x, SEC_Y);
     const float rh = HRH;
-    int nrows = 15;
+    int nrows = 16;                                      /* 1.1.22: + drives at rest */
     group(x, G_Y, nrows * rh);
     float y = G_Y;
     wchar_t st[240];
@@ -4988,6 +5112,29 @@ static void paintLogs(void)
             d = dg >= 4 || dl >= 3 ? WARN : OK;
         } else lstrcpyW(st, L"Collecting days to compare");
         healthRow(x, y, L"Dust, cooling", st, d, 0);
+        y += rh;
+    }
+    /* 3b the drives at rest, over the case air (1.1.22) */
+    {
+        const FanView *fv = fanView();
+        ARGB d = NONE;
+        st[0] = 0;
+        int any = 0, hasRef = 0;
+        if (g_dmN > 0) {
+            const DrvMon *m = &g_dm[g_dmN - 1];
+            for (int i = 0; i < FAN_MAXSSD && i < fv->nssd; i++) {
+                if (m->n[i] < 600) continue;
+                float v = m->sum[i] / m->n[i], r = dmRef(i, m->month);
+                wchar_t p[70];
+                if (isnan(r)) swprintf(p, 70, L"%ls%ls %.1f\x00B0 over case air", any ? L" \x00B7 " : L"", fv->srcName[FSRC_SSD0 + i], v);
+                else { swprintf(p, 70, L"%ls%ls %+.1f\x00B0", any ? L" \x00B7 " : L"", fv->srcName[FSRC_SSD0 + i], v - r); hasRef = 1; if (v - r >= 5) d = WARN; }
+                StringCchCatW(st, ARRAYSIZE(st), p);
+                any = 1;
+            }
+        }
+        if (!any) lstrcpyW(st, L"Collecting: 10 min at rest at a time");
+        else { if (d == NONE) d = OK; StringCchCatW(st, ARRAYSIZE(st), hasRef ? L" against the first month" : L" \x00B7 learning the first month"); }
+        healthRow(x, y, L"Drives at rest", st, d, 0);
         y += rh;
     }
     /* 4 fans */
@@ -5742,6 +5889,7 @@ static void drivePopup(const wchar_t *title, const wchar_t *msg)
     if (h) CloseHandle(h); else { InterlockedDecrement(&g_popN); free(t); }
 }
 /* a fault: the sound (faults.c), a notification with its text, the amber Logs tab. sev 1 soft, 2 the alarm */
+static ULONGLONG g_gpuResetAt;                           /* 1.1.22: when the last GPU driver reset was seen (any source) */
 static void faultAlarm(int sev, const wchar_t *title, const wchar_t *msg)
 {
     int drive = !wcsncmp(title, L"A drive", 7) || !wcsncmp(title, L"A volume", 8);
@@ -6081,7 +6229,7 @@ static void evtNote(EvtNote *e)                       /* on the UI thread */
     int k = e->kind & 7, quiet = sev < 2 && lastAt[k] && lastId[k] == e->id && now - lastAt[k] < 600000;
     logWhy(sev >= 2 ? LG_ERR : LG_WARN, why, L"%ls", m);
     if (!quiet) { faultAlarm(sev, title, m); lastAt[k] = now; lastId[k] = e->id; }
-    if (e->kind == EV_TDR) tlCrash();
+    if (e->kind == EV_TDR) { tlCrash(); g_gpuResetAt = GetTickCount64(); }
 }
 
 /* what the fault watch looks at, once a second (2.9.154) */
@@ -6237,9 +6385,273 @@ static void sensorWatch(void)
     }
 }
 
+/* ---- 1.1.22: "the screen lost signal" vs "the GPU crashed". Every 5 s the active monitors (their names, as Windows gets
+ * them from the monitor) are compared with the last list. A monitor that goes is judged a minute later, when every sign
+ * of a GPU driver reset has had time to arrive (Flux's own GPU tuning seeing stock values, Windows' display timeout
+ * event 4101, a new WATCHDOG report in C:\Windows\LiveKernelReports): with one within a minute of the loss, the screen
+ * went dark because of the crash; without, the GPU kept running and it is the screen, its cable or its port (or it was
+ * switched off, which outside a game is just noted). A monitor back within seconds is a link drop-out. */
+#define MON_MAX 8
+typedef struct { wchar_t name[64]; LUID ad; UINT32 id; } MonId;
+typedef struct { MonId m; ULONGLONG at; int game, judged; } MonLost;
+static MonId g_mon[MON_MAX];
+static int g_monN = -1;
+static MonLost g_monLost[MON_MAX];
+static int g_monLostN;
+static int monList(MonId *out, int max)
+{
+    UINT32 np = 0, nm = 0;
+    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &np, &nm) != ERROR_SUCCESS || !np || np > 64 || nm > 128) return -1;
+    DISPLAYCONFIG_PATH_INFO pa[64];
+    DISPLAYCONFIG_MODE_INFO mo[128];
+    if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &np, pa, &nm, mo, NULL) != ERROR_SUCCESS) return -1;
+    int n = 0;
+    for (UINT32 i = 0; i < np && n < max; i++) {
+        DISPLAYCONFIG_TARGET_DEVICE_NAME tn;
+        memset(&tn, 0, sizeof tn);
+        tn.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+        tn.header.size = sizeof tn;
+        tn.header.adapterId = pa[i].targetInfo.adapterId;
+        tn.header.id = pa[i].targetInfo.id;
+        MonId *m = &out[n];
+        memset(m, 0, sizeof *m);
+        m->ad = pa[i].targetInfo.adapterId; m->id = pa[i].targetInfo.id;
+        if (DisplayConfigGetDeviceInfo(&tn.header) == ERROR_SUCCESS && tn.monitorFriendlyDeviceName[0]) lstrcpynW(m->name, tn.monitorFriendlyDeviceName, 64);
+        else swprintf(m->name, 64, L"Screen %u", (unsigned)m->id);
+        int dup = 0;
+        for (int j = 0; j < n; j++) if (out[j].id == m->id && out[j].ad.LowPart == m->ad.LowPart && out[j].ad.HighPart == m->ad.HighPart) dup = 1;
+        if (!dup) n++;
+    }
+    return n;
+}
+static int monSame(const MonId *a, const MonId *b) { return a->id == b->id && !lstrcmpW(a->name, b->name); }   /* adapter LUIDs change with a driver reset */
+static void monDur(ULONGLONG ms, wchar_t *o, int n)
+{
+    ULONGLONG sN = ms / 1000;
+    if (sN < 60) swprintf(o, n, L"%llu s", sN);
+    else if (sN < 3600) swprintf(o, n, L"%llu min %llu s", sN / 60, sN % 60);
+    else swprintf(o, n, L"%llu h %llu min", sN / 3600, sN / 60 % 60);
+}
+/* a new WATCHDOG report (a GPU driver timeout, LiveKernelEvent 141 / 117) since the last look: logged, and counted as a
+ * reset. The first look only learns the newest one (older crashes were already seen, or not ours to report now). */
+static void lkrScan(void)
+{
+    static ULONGLONG seen = (ULONGLONG)-1;
+    if (seen == (ULONGLONG)-1) {
+        HKEY k; DWORD ty, sz = sizeof seen;
+        seen = 0;
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, KEY_QUERY_VALUE, &k) == ERROR_SUCCESS) {
+            if (RegQueryValueExW(k, L"LkrSeen", NULL, &ty, (BYTE *)&seen, &sz) != ERROR_SUCCESS || ty != REG_QWORD) seen = 0;
+            RegCloseKey(k);
+        }
+        if (!seen) seen = 1;                             /* never looked: learn the newest without a log line */
+    }
+    wchar_t dir[MAX_PATH], pat[MAX_PATH];
+    if (!GetWindowsDirectoryW(dir, MAX_PATH)) return;
+    swprintf(pat, MAX_PATH, L"%ls\\LiveKernelReports\\WATCHDOG\\*.dmp", dir);
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) { if (seen == 1) seen = 2; return; }
+    ULONGLONG best = 0; wchar_t bestName[MAX_PATH] = L"";
+    do {
+        ULONGLONG t = ((ULONGLONG)fd.ftLastWriteTime.dwHighDateTime << 32) | fd.ftLastWriteTime.dwLowDateTime;
+        if (t > best) { best = t; lstrcpynW(bestName, fd.cFileName, MAX_PATH); }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    if (!best || best <= seen) { if (seen == 1) seen = 2; return; }
+    int first = seen == 1;                               /* never looked before: learn it, no line */
+    seen = best;
+    HKEY k;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) == ERROR_SUCCESS) {
+        RegSetValueExW(k, L"LkrSeen", 0, REG_QWORD, (const BYTE *)&seen, sizeof seen);
+        RegCloseKey(k);
+    }
+    if (first) return;
+    ULONGLONG nowT = GetTickCount64();
+    int known = g_gpuResetAt && nowT - g_gpuResetAt < 180000;
+    g_logDetail = L"Why: Windows writes a WATCHDOG report when the display driver stops answering (LiveKernelEvent 141: the GPU hung; 117: "
+                  L"Windows reset the driver). In a game with an undervolt this is the classic sign of a little too little voltage.";
+    logAdd(known ? LG_INFO : LG_WARN, known ? L"Windows' report of that GPU driver reset: %ls" : L"GPU driver timeout recorded by Windows (%ls): the GPU hung and the driver was reset", bestName);
+    if (!known) { g_gpuResetAt = nowT; tlCrash(); g_hotAlert = 1; regSet(L"HotAlertOn", 1); }
+}
+static void monJudge(MonLost *l, ULONGLONG nowT, int back)
+{
+    int crash = g_gpuResetAt && g_gpuResetAt + 60000 >= l->at && g_gpuResetAt <= nowT;
+    wchar_t d[32];
+    monDur(nowT - l->at, d, 32);
+    if (crash) {
+        g_logDetail = L"Why: when the GPU driver resets, every screen goes dark for a moment; a fast screen on DisplayPort with DSC (like 480 Hz) "
+                      L"often stays on \"no signal\" afterwards, while a simpler one comes back. Win+Ctrl+Shift+B or switching the screen off and on usually brings it back.";
+        logAdd(LG_WARN, back ? L"%ls lost signal for %ls because the GPU driver reset (see above)" : L"%ls lost signal because the GPU driver reset (see above)", l->m.name, d);
+    } else if (back) {
+        g_logDetail = L"Why: the screen disappeared from Windows and came back within seconds, and the GPU kept running (no driver reset). "
+                      L"That is the link between the card and the screen: the cable (best a certified DP 2.1 one at 480 Hz), its plugs, the port, or the screen's firmware.";
+        logAdd(l->game ? LG_WARN : LG_INFO, L"%ls dropped out for %ls and came back; the GPU was fine: the cable or the link%ls", l->m.name, d, l->game ? L" (during a game)" : L"");
+    } else if (l->game) {
+        g_logDetail = L"Why: the screen disappeared from Windows during a game, and nothing says the GPU crashed (no driver reset, no Windows timeout record). "
+                      L"So it is the screen, its cable or its port, not the graphics card. Try another cable or port; check the screen's firmware.";
+        logAdd(LG_WARN, L"%ls lost signal during a game while the GPU kept running: the screen, its cable or its port (not the graphics card)", l->m.name);
+        g_hotAlert = 1; regSet(L"HotAlertOn", 1);
+    } else logAdd(LG_INFO, L"%ls is off or disconnected (the GPU is fine)", l->m.name);
+    l->judged = 1;
+}
+static void monTick(void)
+{
+    static unsigned n;
+    ULONGLONG nowT = GetTickCount64();
+    if (++n % 30 == 0) lkrScan();
+    if (n % 5) return;
+    MonId cur[MON_MAX];
+    int cn = monList(cur, MON_MAX);
+    if (cn < 0) return;
+    if (g_monN < 0) { memcpy(g_mon, cur, sizeof cur); g_monN = cn; return; }
+    if (cn == 0) return;                                 /* every screen gone at once: a mode change in progress, or all off */
+    for (int i = 0; i < g_monN; i++) {                   /* gone */
+        int still = 0;
+        for (int j = 0; j < cn; j++) if (monSame(&g_mon[i], &cur[j])) still = 1;
+        if (!still && g_monLostN < MON_MAX) {
+            MonLost *l = &g_monLost[g_monLostN++];
+            l->m = g_mon[i]; l->at = nowT; l->game = osdGame(); l->judged = 0;
+        }
+    }
+    for (int j = 0; j < cn; j++) {                       /* back */
+        for (int i = 0; i < g_monLostN; i++) if (monSame(&g_monLost[i].m, &cur[j])) {
+            MonLost *l = &g_monLost[i];
+            if (!l->judged) { lkrScan(); monJudge(l, nowT, 1); }
+            else { wchar_t d[32]; monDur(nowT - l->at, d, 32); logAdd(LG_INFO, L"%ls is back (after %ls)", l->m.name, d); }
+            g_monLost[i] = g_monLost[--g_monLostN];
+            break;
+        }
+    }
+    for (int i = 0; i < g_monLostN; i++)                 /* judged a minute after it went */
+        if (!g_monLost[i].judged && nowT - g_monLost[i].at >= 60000) { lkrScan(); monJudge(&g_monLost[i], nowT, 0); }
+    for (int i = g_monLostN - 1; i >= 0; i--)            /* gone for an hour: unplugged for good, not a loss any more */
+        if (g_monLost[i].judged && nowT - g_monLost[i].at >= 3600000) g_monLost[i] = g_monLost[--g_monLostN];
+    memcpy(g_mon, cur, sizeof cur); g_monN = cn;
+    faultMonitorsGone(g_monLostN);
+}
+
+/* ---- 1.1.22 throttling: while the GPU is busy (90%+ in use, in a game or a load), its clock against the session's typical
+ * clock. A dip under 85% of it for 5 s or more is put down to what held it back: heat (hotspot 105+ or GPU 95+), the power
+ * limit (at the session's top power), or neither. Heat and unexplained dips go to the log when they happen (at most one line
+ * per kind every 10 minutes); power-limit dips are normal with a lowered limit and are only counted. The CPU at its
+ * limit (95 C on the 9800X3D) goes to the log too. When the session ends (30 s without load), one line sums it up.
+ * Only the readings Flux already has (the overlay's GPU numbers every second). */
+typedef struct {
+    int on; ULONGLONG start, lastAct, lastTh, lastUnk, lastCpu;
+    DWORD busyS, plS, thS, cpuS; int pwrPct, hasPct;
+    unsigned clkH[160], pwH[300];
+    int run, runTh, runPl; float runMinClk;
+    int dPl, dTh, dUnk;
+    float maxHot, maxEdge, maxCpu; int cpuRun;
+} ThrSess;
+static ThrSess g_thr;
+static int thrOn(void) { return g_thr.on; }
+static int thrPct(const unsigned *h, int nb, DWORD tot, float q)
+{
+    DWORD want = (DWORD)(tot * q), acc = 0;
+    for (int i = 0; i < nb; i++) { acc += h[i]; if (acc > want) return i; }
+    return nb - 1;
+}
+static void thrEnd(ULONGLONG nowT)
+{
+    ThrSess *t = &g_thr;
+    if (t->busyS >= 300) {
+        wchar_t d[32], pl[40] = L"", l[400];
+        monDur(nowT - t->start, d, 32);
+        int med = thrPct(t->clkH, 160, t->busyS, 0.5f) * 25 + 12, cap = thrPct(t->pwH, 300, t->busyS, 0.95f) * 2 + 1;
+        if (t->hasPct) swprintf(pl, 40, L", power limit %+d%%", t->pwrPct);
+        swprintf(l, 400, L"Game session %ls: GPU busy %lu min, at its power limit %.0f%% of it (about %d W%ls), typical clock %d MHz \x00B7 "
+                         L"clock dips: %d at the power limit, %d from heat, %d unexplained \x00B7 hottest: hotspot %.0f\x00B0, GPU %.0f\x00B0, CPU %.0f\x00B0%ls",
+                 d, (unsigned long)(t->busyS / 60), 100.0f * t->plS / t->busyS, cap, pl, med, t->dPl, t->dTh, t->dUnk,
+                 t->maxHot, t->maxEdge, t->maxCpu, t->cpuS ? L" \x00B7 the CPU reached its limit" : L"");
+        g_logDetail = L"Why: with a lowered power limit the GPU spends much of a game at that limit, and its clock moves with the scene: that is normal "
+                      L"and costs only what the limit costs. Dips from heat mean the cooling can't keep up; unexplained ones are worth a look if they come with stutter.";
+        logAdd(t->dTh || t->cpuS ? LG_WARN : LG_INFO, L"%ls", l);
+    }
+    memset(t, 0, sizeof *t);
+}
+static void thrTick(void)
+{
+    ThrSess *t = &g_thr;
+    const OsdView *ov = osdView();
+    const FanView *fv = fanView();
+    ULONGLONG nowT = GetTickCount64();
+    float hot = fv->ok && fv->srcShow[FSRC_GHOT] && !fv->srcStuck[FSRC_GHOT] ? fv->src[FSRC_GHOT] : NAN;
+    float edge = fv->ok && fv->srcShow[FSRC_GEDGE] && !fv->srcStuck[FSRC_GEDGE] ? fv->src[FSRC_GEDGE] : NAN;
+    float cpu = fv->ok && fv->srcShow[FSRC_CPU] && !fv->srcStuck[FSRC_CPU] ? fv->src[FSRC_CPU] : NAN;
+    int have = ov->ok && ov->gpuOk && (ov->gHas & GO_CLK) && (ov->gHas & GO_USE) && (ov->gHas & GO_PWR);
+    float p = have ? (float)ov->gPwr : NAN;
+    int busy = have && ov->gUse >= 90 && ov->gClk > 0 && p > 0;
+    int act = osdGame() || (busy && p >= 150);
+    if (!t->on) {
+        if (!act) return;
+        memset(t, 0, sizeof *t);
+        t->on = 1; t->start = nowT;
+        t->maxHot = t->maxEdge = t->maxCpu = -1000;
+    }
+    if (act) t->lastAct = nowT;
+    else if (nowT - t->lastAct > 30000) { thrEnd(nowT); return; }
+    const GtView *gv = gtView();
+    int pct = gv->ok && gv->cur.ok && gv->cur.has[GK_POWER] ? gv->cur.val[GK_POWER] : 0, hp = gv->ok && gv->cur.ok && gv->cur.has[GK_POWER];
+    if (t->busyS && (hp != t->hasPct || pct != t->pwrPct)) {   /* the power limit changed: the old top power means nothing now */
+        memset(t->clkH, 0, sizeof t->clkH); memset(t->pwH, 0, sizeof t->pwH); t->busyS = t->plS = 0; t->run = 0;
+    }
+    t->pwrPct = pct; t->hasPct = hp;
+    if (!isnan(hot) && hot > t->maxHot) t->maxHot = hot;
+    if (!isnan(edge) && edge > t->maxEdge) t->maxEdge = edge;
+    if (!isnan(cpu) && cpu > t->maxCpu) t->maxCpu = cpu;
+    if (!isnan(cpu) && cpu >= 95.0f) {                   /* the 9800X3D's limit: it lowers its clocks to stay there */
+        t->cpuS++;
+        if (++t->cpuRun == 3 && (!t->lastCpu || nowT - t->lastCpu >= 600000)) {
+            t->lastCpu = nowT;
+            g_logDetail = L"Why: the CPU holds itself at 95\x00B0 by lowering its clocks, so in a CPU-heavy game the FPS can drop. The cooler (pump, fans, liquid) is the place to look.";
+            logAdd(LG_WARN, L"CPU reached its temperature limit (%.0f\x00B0): it lowers its clocks to stay there", cpu);
+        }
+    } else t->cpuRun = 0;
+    if (!busy) { t->run = 0; return; }                   /* not busy (a menu, a loading screen): low clocks are not throttling */
+    int ci = ov->gClk / 25, pi = (int)(p / 2);
+    t->clkH[ci < 160 ? ci : 159]++; t->pwH[pi < 300 ? pi : 299]++; t->busyS++;
+    if (t->busyS < 60) return;                           /* the typical clock needs a minute of load first */
+    float med = thrPct(t->clkH, 160, t->busyS, 0.5f) * 25.0f + 12.0f, cap = thrPct(t->pwH, 300, t->busyS, 0.95f) * 2.0f + 1.0f;
+    int atPl = p >= cap * 0.97f, heat = (!isnan(hot) && hot >= 105.0f) || (!isnan(edge) && edge >= 95.0f);
+    if (atPl) t->plS++;
+    if (heat) t->thS++;
+    if (ov->gClk < med * 0.85f) {
+        if (!t->run++) { t->runTh = t->runPl = 0; t->runMinClk = (float)ov->gClk; }
+        if (heat) t->runTh = 1;
+        if (atPl) t->runPl = 1;
+        if (ov->gClk < t->runMinClk) t->runMinClk = (float)ov->gClk;
+        return;
+    }
+    if (t->run >= 5) {                                   /* a dip of 5 s or more has ended: what held the clock back */
+        if (t->runTh) {
+            t->dTh++;
+            if (!t->lastTh || nowT - t->lastTh >= 600000) {
+                t->lastTh = nowT;
+                g_logDetail = L"Why: the GPU lowers its clock when the hotspot nears its limit (about 110\x00B0) or the GPU itself gets very hot. More GPU fan, "
+                              L"more case airflow, or a look at the paste helps.";
+                logAdd(LG_WARN, L"GPU throttled from heat for %d s: clock down to %.0f MHz (typical %.0f), hotspot %.0f\x00B0", t->run, t->runMinClk, med, t->maxHot);
+            }
+        } else if (t->runPl) t->dPl++;
+        else {
+            t->dUnk++;
+            if (!t->lastUnk || nowT - t->lastUnk >= 600000) {
+                t->lastUnk = nowT;
+                g_logDetail = L"Why: the clock fell while the GPU was busy, not hot and not at its power limit. It can be the game itself (a CPU-bound scene), "
+                              L"the driver, or the voltage curve with an undervolt.";
+                logAdd(LG_INFO, L"GPU clock dipped for %d s to %.0f MHz (typical %.0f) with no heat and not at the power limit", t->run, t->runMinClk, med);
+            }
+        }
+    }
+    t->run = 0;
+}
+
 /* once a second, shown or not: changes of state become log lines */
 static void statusTick(void)
 {
+    thrTick();
+    monTick();
     hdTick();
     { static int n; if (++n % 10 == 0) ssdWatch(); }
     sensorWatch();
@@ -6289,13 +6701,31 @@ static void statusTick(void)
         int wd = fanWatchdogTrips();
         if (wd != lastWd) { if (wd > lastWd) logAdd(LG_WARN, L"Front and top fans handed back to the BIOS until the fan loop runs again"); lastWd = wd; }
     }
+    {   /* 1.1.22: a driver reset answered with a re-apply of the same profile */
+        static int lastResets;
+        if (gv->ok && gv->resets != lastResets) {
+            if (gv->resets > lastResets) {
+                wchar_t a[96];
+                gtSummary(&gv->applied, a, 96);
+                g_logDetail = L"Why: the driver reset the GPU (a TDR: it stopped answering for ~2 s), which puts the tuning back to stock. "
+                              L"You chose to keep your profile after a crash, so Flux writes it again once the driver has settled. "
+                              L"3 resets within 15 minutes stop that (a loop). If it keeps happening in one game, a little less undervolt helps.";
+                logAdd(LG_WARN, gv->state == GT_CRASH ? L"GPU driver reset: the 3rd in 15 minutes, so the profile (%ls) is not applied again until Apply"
+                                                     : L"GPU driver reset: the tuning went to stock; Flux applies the same profile again in 10 s (%ls)", a);
+                tlCrash();
+                g_gpuResetAt = GetTickCount64();
+            }
+            lastResets = gv->resets;
+        }
+    }
     if (gv->ok && gv->state != lastGt) {
         static const wchar_t *const gn[] = { L"not applied", L"waiting for the start delay", L"profile applied", L"re-applied after an outside change",
-                                             L"blocked: MSI Afterburner is running", L"last apply may have crashed: not applied again until Apply",
+                                             L"blocked: MSI Afterburner is running", L"crashed again and again (3 driver resets in 15 minutes, or 3 starts in a row after a crash): not applied again until Apply",
                                              L"paused: changed from outside 3 times in a minute", L"apply failed (Copy diagnostics on the GPU tab)", L"no Radeon with manual tuning",
                                              L"not taken by the card (a value past what the driver allows): not applied again" };
         int s = gv->state;
-        if (s == GT_CRASH) {                             /* 2.9.129: counted for the tuning that was in force */
+        if (s == GT_CRASH && gv->resets) {              /* 1.1.22: the 3rd reset: already counted above */
+        } else if (s == GT_CRASH) {                      /* 2.9.129: counted for the tuning that was in force */
             if (GetTickCount64() > 90000) { if (!regGet(L"TlCounted", 0)) { tlCrash(); regSet(L"TlCounted", 1); } }   /* seen live, once */
             else if (regGet(L"TlCounted", 0)) regSet(L"TlCounted", 0);              /* at start: counted when it happened */
             else tlCrash();                                                         /* at start, not seen then (the PC froze) */
@@ -8963,11 +9393,12 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR cmd, int nShow)
     {
         wchar_t when[24] = L"?";
         if (gtWentDownLive(when, 24)) {
-            gtMarkCrash();
+            gtMarkCrash();                               /* 1.1.22: counts toward "3 starts in a row after a crash" only */
             logWhy(LG_WARN, L"Why: Windows recorded that the PC restarted without shutting down cleanly (Kernel-Power 41) while the GPU tuning was "
                             L"applied. A freeze, a black screen or a sudden reboot in a game is the classic sign of an undervolt that is a little too much; "
-                            L"it can also be a power cut or the reset button. So the tuning is not applied by itself this time: press Apply when you're ready.",
-                   L"GPU tuning: the PC went down without shutting down (%ls) while it was applied: not applied at start", when);
+                            L"it can also be a power cut or the reset button. You chose to keep your profile after a crash, so it is applied at start as usual; "
+                            L"after 3 such starts in a row Flux waits for Apply.",
+                   L"GPU tuning: the PC went down without shutting down (%ls) while it was applied; the profile is applied again at start", when);
             tlCrash();
         }
         gtLiveSet(0);

@@ -685,3 +685,11 @@ v1.1.20 (2.9.176 inside)
 
 v1.1.21 (2.9.177 inside)
 - GPU hotspot alarm: over 98°, or more than 30° over the GPU edge temperature, Flux sounds the alarm and the voice says "GPU hotspot is too hot" or "GPU hotspot delta is too high. Check logs." Same sound as the drive alarm, with a notification and a line in Logs. It must hold for 5 seconds (no alarm from one odd reading or the first seconds of a load), rings again only after it has been 3° lower for a minute, and at most every 5 minutes. Follows the alarm sound switch in Settings.
+
+v1.1.22 (2.9.178 inside)
+- GPU tuning survives a crash: after a driver reset (the tuning goes to stock), Flux applies the same profile again 10 s later; after the PC went down with the tuning on, it is applied at start as usual. Only a loop stops it: 3 driver resets within 15 minutes, or 3 starts in a row after a crash; then it waits for Apply.
+- Screen or GPU? When a monitor disappears, Flux waits a minute for every sign of a GPU driver reset (its own tuning seeing stock values, Windows' display timeout, a new WATCHDOG report in LiveKernelReports) and logs either "lost signal because the GPU driver reset" or "lost signal while the GPU kept running: the screen, its cable or its port". A monitor back within seconds is logged as a link drop-out; a monitor switched off outside a game is just noted.
+- Windows' WATCHDOG reports (LiveKernelEvent 141/117, the GPU hung) are now caught and logged as GPU driver crashes.
+- The "screen at 75 Hz, it used to be 480" warning looks at the fastest screen, and stays quiet while a monitor is missing.
+- Throttling: while the GPU is busy, a clock dip under 85% of the session's typical clock for 5 s is put down to heat, the power limit, or neither. Heat and unexplained dips go to the log; power-limit dips are counted. The CPU at 95° goes to the log. At the end of each game, one line sums it up (time at the power limit, typical clock, dips, hottest readings).
+- The month, like for like: at the start of each month, last month goes to the log against the first days/month, only from readings in the same conditions (hotspot gap and GPU over case air at 250 W, liquid over case air, drives at rest over case air), so months with more or less play compare. Health has a new "Drives at rest" row.

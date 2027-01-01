@@ -25,6 +25,7 @@ typedef struct {
 typedef void (*FaultFn)(int sev, const wchar_t *title, const wchar_t *msg, const wchar_t *why);
 
 void faultStart(HWND notify, UINT msg, FaultFn raise);
+void faultMonitorsGone(int n);                     /* 1.1.22: monitors missing now: no refresh-rate warning meanwhile */
 void faultMsg(WPARAM wp, LPARAM lp);               /* on the UI thread when msg arrives */
 void faultTick(const FaultFeed *f);                /* on the UI thread, once a second */
 const FaultRow *faultRow(int i);

@@ -112,6 +112,9 @@ typedef struct {
     GtValues applied;              /* what Panel wrote last (the profile as it was at Apply) */
     int lastExternal;              /* the last re-apply followed an outside change */
     int rejKey, rejWant, rejHave;  /* GT_REJECTED: the key the card did not take, what Panel wrote, what the card kept */
+    int resets;                    /* 1.1.22: driver resets seen and answered with a re-apply (counts up; main logs each) */
+    int resetWaitS;                /* 1.1.22: seconds left before the re-apply after a driver reset (0: none pending) */
+    int crashStarts;               /* 1.1.22: starts in a row that found the last session ended in a crash */
 } GtView;
 void gtStart(HWND notify, UINT msg, int startDelayed, int delayS);
 void gtUpdate(void);

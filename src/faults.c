@@ -206,6 +206,18 @@ static DWORD WINAPI probeThread(LPVOID unused)
             memset(&dm, 0, sizeof dm);
             dm.dmSize = sizeof dm;
             if (EnumDisplaySettingsW(NULL, ENUM_CURRENT_SETTINGS, &dm)) { p->hz = (int)dm.dmDisplayFrequency; p->hzW = (int)dm.dmPelsWidth; p->hzH = (int)dm.dmPelsHeight; }
+            {   /* 1.1.22: the fastest active screen, not only the main one (a second 75 Hz screen made main at times read as "480 -> 75") */
+                DISPLAY_DEVICEW dd;
+                for (DWORD di = 0; di < 16; di++) {
+                    memset(&dd, 0, sizeof dd); dd.cb = sizeof dd;
+                    if (!EnumDisplayDevicesW(NULL, di, &dd, 0)) break;
+                    if (!(dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP)) continue;
+                    DEVMODEW d2; memset(&d2, 0, sizeof d2); d2.dmSize = sizeof d2;
+                    if (EnumDisplaySettingsW(dd.DeviceName, ENUM_CURRENT_SETTINGS, &d2) && (int)d2.dmDisplayFrequency > p->hz) {
+                        p->hz = (int)d2.dmDisplayFrequency; p->hzW = (int)d2.dmPelsWidth; p->hzH = (int)d2.dmPelsHeight;
+                    }
+                }
+            }
             probeLan(p);
             probeDevices(p);
             if (!PostMessageW(g_nw, g_nm, 0, (LPARAM)p)) free(p);
@@ -218,6 +230,8 @@ static DWORD WINAPI probeThread(LPVOID unused)
 /* ---------------------------------------------------------------- the readings, judged (UI thread) */
 static Probe g_p; static int g_pOk;
 static int g_load;                                           /* the GPU is working: its link and clocks mean something */
+static volatile LONG g_monGone;                              /* 1.1.22: monitors missing now (main.c's display watch) */
+void faultMonitorsGone(int n) { InterlockedExchange(&g_monGone, n > 0 ? n : 0); }
 static int g_ev[FR_N];
 static float g_cpuT = NAN;
 static ULONGLONG g_loadAt;
@@ -264,8 +278,9 @@ static void probeDone(Probe *p)
             raisef(2, L"The CPU shows fewer cores", L"Why: Windows sees fewer processors than at an earlier start: a BIOS setting (SMT, core count) or, rarely, a failing core.",
                    L"CPU: %d threads, it used to be %d", p->cpus, g_best[B_CPUS]);
     }
-    /* the screen: only outside games (they change the mode themselves) */
-    if (!g_load && p->hz > 1 && hold(&hHz, below(B_HZ, p->hz) && p->hz < g_best[B_HZ] * 3 / 4, 100000) == 1)
+    /* the screen: only outside games (they change the mode themselves), and (1.1.22) not while a monitor has gone: the display
+     * watch in main.c says that one, and the refresh rate then is another screen's */
+    if (!g_load && !g_monGone && p->hz > 1 && hold(&hHz, below(B_HZ, p->hz) && p->hz < g_best[B_HZ] * 3 / 4, 100000) == 1)
         raisef(1, L"The screen runs at a lower refresh rate", L"Why: a driver update or reset, or a different cable, often puts the screen back to 60 Hz. Windows Settings, System, Display, Advanced display.",
                L"The screen is at %d Hz, it used to be %d Hz", p->hz, g_best[B_HZ]);
     if (p->lanUp && hold(&hLan, below(B_LAN, p->lanMbit), 50000) == 1)
