@@ -39,6 +39,7 @@ static volatile LONG g_chatBusy;
 static HWND g_chatEdit, g_chatKeyEdit;
 static WNDPROC g_chatEditOld, g_chatKeyOld;
 static int g_chatKeyOpen;
+static int g_chatKeyOk = -1;                          /* 1.1.25: whether a key is saved, cached (chatHasKey) */
 static const wchar_t *const kChatTgt[CT_N] = { L"Front fans", L"Top fans", L"GPU fans", L"Pump" };
 static const char *const kChatTgtId[CT_N] = { "front", "top", "gpu", "pump" };
 
@@ -54,7 +55,7 @@ static int chatKeyGet(wchar_t *out, int n)
     if (r != ERROR_SUCCESS || ty != REG_BINARY || !sz) return 0;
     DATA_BLOB in = { sz, buf }, o = { 0, NULL };
     if (!CryptUnprotectData(&in, NULL, NULL, NULL, NULL, CRYPTPROTECT_UI_FORBIDDEN, &o)) return 0;
-    int ok = o.cbData >= sizeof(wchar_t) && o.cbData < (DWORD)n * sizeof(wchar_t);
+    int ok = o.cbData >= sizeof(wchar_t) && o.cbData % sizeof(wchar_t) == 0 && o.cbData < (DWORD)n * sizeof(wchar_t);
     if (ok) { memcpy(out, o.pbData, o.cbData); out[o.cbData / sizeof(wchar_t)] = 0; }
     SecureZeroMemory(o.pbData, o.cbData);
     LocalFree(o.pbData);
@@ -64,15 +65,21 @@ static void chatKeySet(const wchar_t *key)
 {
     HKEY k;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) != ERROR_SUCCESS) return;
-    if (!key || !key[0]) { RegDeleteValueW(k, L"ChatKey"); RegCloseKey(k); return; }
+    if (!key || !key[0]) { RegDeleteValueW(k, L"ChatKey"); RegCloseKey(k); g_chatKeyOk = -1; return; }
     DATA_BLOB in = { (DWORD)(lstrlenW(key) * sizeof(wchar_t)), (BYTE *)key }, o = { 0, NULL };
     if (CryptProtectData(&in, L"Flux Gemini key", NULL, NULL, NULL, CRYPTPROTECT_UI_FORBIDDEN, &o)) {
         RegSetValueExW(k, L"ChatKey", 0, REG_BINARY, o.pbData, o.cbData);
         LocalFree(o.pbData);
     }
     RegCloseKey(k);
+    g_chatKeyOk = -1;                                    /* read again at the next look */
 }
-static int chatHasKey(void) { wchar_t k[256]; int ok = chatKeyGet(k, 256); SecureZeroMemory(k, sizeof k); return ok; }
+/* 1.1.25: cached (the page asked DPAPI on every repaint); -1 = not read yet, set again whenever the key is saved */
+static int chatHasKey(void)
+{
+    if (g_chatKeyOk < 0) { wchar_t k[256]; g_chatKeyOk = chatKeyGet(k, 256); SecureZeroMemory(k, sizeof k); }
+    return g_chatKeyOk;
+}
 
 /* ---------------------------------------------------------------- today's use, by Pacific time */
 static ULONGLONG ftOf(const SYSTEMTIME *st) { FILETIME f; SystemTimeToFileTime(st, &f); return ((ULONGLONG)f.dwHighDateTime << 32) | f.dwLowDateTime; }
@@ -237,7 +244,22 @@ static void chatApply(ChatMsg *m)
 }
 
 /* ---------------------------------------------------------------- quick commands, here in C */
-static int chatHas(const wchar_t *s, const wchar_t *const *w) { for (; *w; w++) if (wcsstr(s, *w)) return 1; return 0; }
+/* 1.1.25: a keyword counts only at the start of a word ("top" is not in "hotspot", "up" not in "cpu"); English words
+ * must also end there, Greek stems ("\x03bc\x03c0\x03c1\x03bf\x03c3\x03c4") may go on ("\x03bc\x03c0\x03c1\x03bf\x03c3\x03c4\x03ac") */
+static int chatWordCh(wchar_t c) { return iswalnum(c) || c == L'_'; }
+static int chatHas(const wchar_t *s, const wchar_t *const *w)
+{
+    for (; *w; w++) {
+        size_t n = wcslen(*w);
+        int latin = (*w)[0] < 0x80;
+        for (const wchar_t *p = wcsstr(s, *w); p; p = wcsstr(p + 1, *w)) {
+            if (p > s && chatWordCh(p[-1])) continue;
+            if (latin && chatWordCh(p[n])) continue;
+            return 1;
+        }
+    }
+    return 0;
+}
 static int chatQuick(const wchar_t *in, ChatAct *a)
 {
     wchar_t s[300];
@@ -250,6 +272,10 @@ static int chatQuick(const wchar_t *in, ChatAct *a)
     static const wchar_t *const wProf[] = { L"profile", L"\x03c0\x03c1\x03bf\x03c6\x03af\x03bb", L"\x03c0\x03c1\x03bf\x03c6\x03b9\x03bb", NULL };                                   /* προφίλ */
     static const wchar_t *const wUp[] = { L"increase", L"raise", L"more", L"up", L"\x03b1\x03cd\x03be", L"\x03b1\x03c5\x03be", L"\x03b1\x03bd\x03ad\x03b2", L"\x03b1\x03bd\x03b5\x03b2", NULL };   /* αύξ, αυξ, ανέβ, ανεβ */
     static const wchar_t *const wDown[] = { L"decrease", L"lower", L"less", L"down", L"\x03bc\x03b5\x03af\x03c9", L"\x03bc\x03b5\x03b9\x03c9", L"\x03ba\x03b1\x03c4\x03ad\x03b2", L"\x03ba\x03b1\x03c4\x03b5\x03b2", L"\x03bc\x03b5\x03af\x03bf\x03bd", NULL };
+    if (wcschr(s, L'?') || wcschr(s, L';') || wcschr(s, L'\x037e') || wcslen(s) > 60) return 0;   /* 1.1.25, first: a question (Greek ';' too) or a long sentence goes to Gemini */
+    static const wchar_t *const wAsk[] = { L"why", L"what", L"how", L"when", L"is", L"was", L"went", L"hotspot", L"temp", L"temps", L"temperature", L"\x00b0",
+                                           L"\x03b3\x03b9\x03b1\x03c4\x03af", L"\x03b3\x03b9\x03b1\x03c4\x03b9", L"\x03c4\x03b9 ", L"\x03c0\x03ce\x03c2", L"\x03c0\x03c9\x03c2", L"\x03b8\x03b5\x03c1\x03bc", NULL };   /* γιατί, τι, πώς, θερμ */
+    if (chatHas(s, wAsk) || wcschr(s, L'\x00b0')) return 0;   /* talks about a reading or asks something: Gemini */
     const wchar_t *d = s; int num = -1, sign = 0;
     for (; *d; d++) if (*d >= L'0' && *d <= L'9') { if (d > s && (d[-1] == L'-' || d[-1] == L'\x2212')) sign = -1; else if (d > s && d[-1] == L'+') sign = 1; num = _wtoi(d); break; }
     if (num < 0) return 0;
@@ -259,7 +285,7 @@ static int chatQuick(const wchar_t *in, ChatAct *a)
     int tgt = chatHas(s, wFront) ? CT_FRONT : chatHas(s, wTop) ? CT_TOP : chatHas(s, wPump) ? CT_PUMP : chatHas(s, wGpu) ? CT_GPU : -1;
     if (tgt < 0) return 0;
     if (!sign) sign = chatHas(s, wDown) ? -1 : chatHas(s, wUp) ? 1 : 0;
-    if (!sign || wcschr(s, L'?') || wcslen(s) > 60) return 0;   /* no direction, a question or a long sentence: Gemini */
+    if (!sign) return 0;                                 /* no direction: Gemini */
     a->kind = CA_SHIFT; a->tgt = tgt; a->delta = sign * num;
     return 1;
 }
@@ -449,7 +475,8 @@ static void chatParse(ChatRes *r, const wchar_t *body)
     WB tx = { 0 };
     for (JNode *p = parts ? parts->kid : NULL; p; p = p->next) {
         JNode *t = jget(p, L"text"), *fc = jget(p, L"functionCall");
-        if (t && t->str && !jget(p, L"thought")) wbAdd(&tx, t->str);
+        JNode *th = jget(p, L"thought");                /* 1.1.25: "thought": false is an ordinary answer part */
+        if (t && t->str && !(th && th->num)) wbAdd(&tx, t->str);
         if (!fc || r->nact >= CHAT_MAXACT) continue;
         JNode *nm = jget(fc, L"name"), *ar = jget(fc, L"args");
         if (!nm || !nm->str) continue;
@@ -484,11 +511,13 @@ static DWORD WINAPI chatThread(LPVOID p)
     if (!r) { free(body); InterlockedExchange(&g_chatBusy, 0); return 0; }
     wchar_t key[256], model[64] = CHAT_MODEL, path[160];
     {
-        HKEY k; DWORD ty, sz = sizeof model;
+        HKEY k; DWORD ty, sz = sizeof model - sizeof(wchar_t);   /* 1.1.25: room for a NUL the registry may not store */
         if (RegOpenKeyExW(HKEY_CURRENT_USER, APP_KEY, 0, KEY_QUERY_VALUE, &k) == ERROR_SUCCESS) {
             if (RegQueryValueExW(k, L"ChatModel", NULL, &ty, (BYTE *)model, &sz) != ERROR_SUCCESS || ty != REG_SZ) lstrcpyW(model, CHAT_MODEL);
+            else model[sz / sizeof(wchar_t)] = 0;
             RegCloseKey(k);
         }
+        if (!model[0]) lstrcpyW(model, CHAT_MODEL);
         for (wchar_t *c = model; *c; c++) if (!iswalnum(*c) && *c != L'-' && *c != L'.' && *c != L'_') { lstrcpyW(model, CHAT_MODEL); break; }
     }
     swprintf(path, 160, L"/v1beta/models/%ls:generateContent", model);
@@ -543,7 +572,7 @@ static void chatResult(ChatRes *r)                        /* on the UI thread */
     chatDropWait();
     int req, tok, hit;
     chatUse(&req, &tok, &hit);
-    if (r->http) { regSet(L"ChatReq", (DWORD)(req + 1)); regSet(L"ChatTok", (DWORD)(tok + r->tokens)); }
+    if (r->http == 200) { regSet(L"ChatReq", (DWORD)(req + 1)); regSet(L"ChatTok", (DWORD)(tok + r->tokens)); }   /* 1.1.25: only answered requests count */
     if (r->http == 429) {
         regSet(L"ChatHit", 1);
         chatAdd(CM_ERR, L"Today's free Gemini limit is used up. Quick commands (like \"top fans +2\") still work.");
@@ -559,6 +588,10 @@ static void chatResult(ChatRes *r)                        /* on the UI thread */
         wchar_t why[160];
         for (int i = 0; i < r->nact; i++) {               /* clamped and checked before anything is shown; problems first, */
             ChatAct a = r->act[i];                       /* so the preview with its buttons is the last message */
+            int dup = 0;                                 /* 1.1.25: one change per fan (and one GPU profile) per proposal: two moves */
+            for (int k = 0; k < nok; k++)                /* on one curve would add up past the 15% limit */
+                if ((a.kind == CA_GPU) == (ok[k].kind == CA_GPU) && (a.kind == CA_GPU || a.tgt == ok[k].tgt)) dup = 1;
+            if (dup) continue;
             if (chatResolve(&a, why, 160)) ok[nok++] = a;
             else chatAdd(CM_ERR, why);
         }

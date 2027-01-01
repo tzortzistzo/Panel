@@ -708,3 +708,11 @@ v1.1.24 (2.9.180 inside)
   - Every change is shown first (each point: old -> new) and waits for Apply or Cancel. Flux clamps everything before the preview: front fans never under 20%, pump never under 50%, GPU fans never under the card's minimum, at most 15% per move, nothing over 100%.
   - On the right: today's Gemini requests and tokens, and when the free quota resets (midnight Pacific time, shown in your local time). If the limit is reached, quick commands still work.
   - The key is kept encrypted for your Windows user (DPAPI) and sent in a header, never in the web address. Each request runs in the background with timeouts, so the window never freezes.
+
+v1.1.25 (2.9.181 inside)
+- Chat fixes from a code review:
+  - Gemini answers marked "thought": false are no longer dropped ("Gemini gave no answer").
+  - One change per fan (and one GPU profile) per proposal, so two moves on one curve can't add up past the 15% limit.
+  - Quick commands: keywords count only as whole words ("top" is not in "hotspot", "up" not in "cpu"); questions (?, Greek ;), "why/what/γιατί", and sentences about temperatures go to Gemini instead.
+  - The model name from the registry is always terminated; the saved key is checked for length.
+  - Whether a key is saved is remembered instead of asking Windows on every repaint; only answered requests count toward today's use.
