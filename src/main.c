@@ -7976,6 +7976,39 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 else logAdd(LG_INFO, L"Front fans back to their curve (CPU %ls)", ct);
             }
         }
+        {   /* 1.1.21: GPU hotspot over 98 C, or more than 30 C over the edge: the alarm and a voice. Held 5 s, so a single odd reading
+             * or the first seconds of a load don't set it off; again only after it has been 3 C below for a minute, and at most
+             * every 5 min. A stuck or missing reading never sets it off. */
+            static ULONGLONG since[2], okSince[2], last[2];
+            static int armed[2] = { 1, 1 };
+            const FanView *hv = fanView();
+            ULONGLONG nowT = GetTickCount64();
+            float hs = hv->ok && hv->srcShow[FSRC_GHOT] && !hv->srcStuck[FSRC_GHOT] ? hv->src[FSRC_GHOT] : NAN;
+            float ed = hv->ok && hv->srcShow[FSRC_GEDGE] && !hv->srcStuck[FSRC_GEDGE] ? hv->src[FSRC_GEDGE] : NAN;
+            float val[2] = { hs, isnan(hs) || isnan(ed) ? NAN : hs - ed };
+            static const float lim[2] = { 98.0f, 30.0f };
+            for (int k = 0; k < 2; k++) {
+                if (isnan(val[k])) { since[k] = okSince[k] = 0; continue; }
+                if (val[k] > lim[k]) {
+                    okSince[k] = 0;
+                    if (!since[k]) since[k] = nowT;
+                    if (armed[k] && nowT - since[k] >= 5000 && (!last[k] || nowT - last[k] >= 300000)) {
+                        wchar_t m[160], h[16], e[16];
+                        fmtTemp(hs, h); fmtTemp(ed, e);
+                        if (k == 0) swprintf(m, 160, L"GPU hotspot is at %ls (over 98\x00B0). Edge %ls", h, e);
+                        else swprintf(m, 160, L"GPU hotspot is %.0f\x00B0 over the edge (%ls vs %ls, over 30\x00B0)", val[1], h, e);
+                        logAdd(LG_WARN, L"%ls", m);
+                        faultSoundSay(k == 0 ? L"G P U hotspot is too hot. Check logs." : L"G P U hotspot delta is too high. Check logs.");
+                        faultAlarm(2, k == 0 ? L"GPU hotspot too hot" : L"GPU hotspot gap too big", m);
+                        armed[k] = 0; last[k] = nowT;
+                    }
+                } else {
+                    since[k] = 0;
+                    if (val[k] <= lim[k] - 3.0f) { if (!okSince[k]) okSince[k] = nowT; if (nowT - okSince[k] >= 60000) armed[k] = 1; }
+                    else okSince[k] = 0;
+                }
+            }
+        }
         if (g_tab == 2 && IsWindowVisible(hwnd) && !IsIconic(hwnd)) { relayout(); if (g_drag < 0 && !g_dragSlider) redraw(); }
         else if (IsWindowVisible(hwnd) && !IsIconic(hwnd)) {
             /* the header's GPU temperature: other tabs redraw only when the shown value changes */

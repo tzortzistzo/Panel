@@ -593,7 +593,7 @@ void faultAccept(void)
 static int g_snd = 1;
 static volatile LONG g_playing;
 static BYTE *g_wav[2];
-static volatile LONG g_say;                              /* a drive: after the sound, a voice says so */
+static const wchar_t *volatile g_say;                    /* after the sound, a voice says this (a drive, the GPU hotspot) */
 /* 2.9.160: a low, wide call of two notes, with a little room around it: three times and loud for a fault, once and quiet for a
  * warning. Struck tones (partials that die away one after the other), not beeps. */
 static void wavMake(int k)
@@ -669,14 +669,16 @@ static DWORD WINAPI soundThread(LPVOID p)
     if (!g_wav[k]) wavMake(k);
     if (!play || !g_wav[k] || !play((LPCWSTR)g_wav[k], NULL, SND_MEMORY | SND_SYNC | SND_NODEFAULT))
         for (int i = 0; i < (k ? 3 : 1); i++) { MessageBeep(MB_ICONHAND); Sleep(900); }
-    if (InterlockedExchange(&g_say, 0)) say(L"S S D, N V M E error. Check logs.");
+    const wchar_t *sy = InterlockedExchangePointer((PVOID volatile *)&g_say, NULL);
+    if (sy) say(sy);
     InterlockedExchange(&g_playing, 0);
     return 0;
 }
-void faultSoundDrive(void) { g_say = 1; }                /* before faultSound */
+void faultSoundSay(const wchar_t *text) { InterlockedExchangePointer((PVOID volatile *)&g_say, (PVOID)text); }   /* a string literal; before faultSound */
+void faultSoundDrive(void) { faultSoundSay(L"S S D, N V M E error. Check logs."); }
 void faultSound(int sev, int force)
 {
-    if (sev < 1 || (!g_snd && !force)) { g_say = 0; return; }
+    if (sev < 1 || (!g_snd && !force)) { faultSoundSay(NULL); return; }
     if (InterlockedExchange(&g_playing, 1)) return;
     HANDLE h = CreateThread(NULL, 0, soundThread, (LPVOID)(INT_PTR)(sev >= 2), 0, NULL);
     if (h) CloseHandle(h); else InterlockedExchange(&g_playing, 0);

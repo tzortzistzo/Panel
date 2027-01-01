@@ -682,3 +682,6 @@ v1.1.19 (2.9.175 inside)
 
 v1.1.20 (2.9.176 inside)
 - AIO tab: the curve's Table boxes no longer show up over the Pump and LED heat cards after you edit a curve in Table view on Fans & Temps.
+
+v1.1.21 (2.9.177 inside)
+- GPU hotspot alarm: over 98°, or more than 30° over the GPU edge temperature, Flux sounds the alarm and the voice says "GPU hotspot is too hot" or "GPU hotspot delta is too high. Check logs." Same sound as the drive alarm, with a notification and a line in Logs. It must hold for 5 seconds (no alarm from one odd reading or the first seconds of a load), rings again only after it has been 3° lower for a minute, and at most every 5 minutes. Follows the alarm sound switch in Settings.

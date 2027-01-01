@@ -40,6 +40,7 @@ void faultCheckStop(void);
 int  faultCheckBusy(wchar_t *step, int n);         /* 1 while running, with the step */
 const wchar_t *faultCheckLast(int *st);            /* the last result ("" never) */
 
+void faultSoundSay(const wchar_t *text);          /* the next faultSound also says this (a string literal) */
 void faultSoundDrive(void);                       /* the next faultSound also says it is a drive */
 void faultSound(int sev, int force);               /* 1 soft, 2 alarm; silent when switched off unless forced */
 void faultSoundSet(int on);
