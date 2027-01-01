@@ -30,7 +30,12 @@ enum { CM_USER, CM_FLUX, CM_ACT, CM_ERR, CM_WAIT };
 enum { CA_SHIFT, CA_SET, CA_GPU };
 enum { CT_FRONT, CT_TOP, CT_GPU, CT_PUMP, CT_N };
 typedef struct { int kind, tgt, delta, slot; Curve cv; } ChatAct;
-typedef struct { int who; wchar_t *s; int nact, state; ChatAct act[CHAT_MAXACT]; } ChatMsg;   /* state: 0 waiting, 1 applied, 2 cancelled */
+/* state: 0 waiting, 1 applied, 2 cancelled, 3 undone. 1.1.26: what each change replaced is kept, to show "was" and to undo it */
+typedef struct {
+    int who; wchar_t *s; int nact, state; ChatAct act[CHAT_MAXACT];
+    Curve before[CHAT_MAXACT];                    /* the curve each action replaced (at Apply) */
+    GtValues gtPrev; int gtPrevArmed, gtPrevSlot; /* the GPU tuning before a profile was applied */
+} ChatMsg;
 typedef struct { int http; wchar_t *text; wchar_t err[240]; int nact; ChatAct act[CHAT_MAXACT]; int tokens; } ChatRes;
 
 static ChatMsg g_chat[CHAT_MAXMSG];
@@ -194,6 +199,31 @@ static int chatResolve(ChatAct *a, wchar_t *why, int n)
     a->cv = o;
     return 1;
 }
+static void curveText(const Curve *c, wchar_t *o, int n)   /* "40\x00B0 39%, 55\x00B0 51%, ..." */
+{
+    o[0] = 0;
+    for (int i = 0; i < c->n; i++) { size_t l = wcslen(o); swprintf(o + l, n - l, L"%ls%d\x00B0 %d%%", i ? L", " : L"", c->x[i], c->y[i]); }
+}
+/* 1.1.26: two lines per change: "Was:" the curve as it stood (or stands, before Apply) and "Is:" / "Will be:" */
+static void chatWasIs(const ChatMsg *m, int k, wchar_t *was, wchar_t *is, int n)
+{
+    const ChatAct *a = &m->act[k];
+    was[0] = is[0] = 0;
+    if (a->kind == CA_GPU) {
+        const GtView *gv = gtView();
+        wchar_t s1[96] = L"stock";
+        if (m->state == 1 || m->state == 3) { if (m->gtPrevArmed) gtSummary(&m->gtPrev, s1, 96); }
+        else if (gv->ok && gv->armed) gtSummary(&gv->applied, s1, 96);
+        lstrcpynW(was, s1, n);
+        wchar_t s2[96] = L"";
+        if (gv->ok) gtSummary(&gv->prof.slots[a->slot - 1], s2, 96);
+        swprintf(is, n, L"profile %d: %ls", a->slot, s2);
+        return;
+    }
+    if (m->state == 1 || m->state == 3) curveText(&m->before[k], was, n);
+    else { int aio, lo, tmin, tmax; const Curve *c = chatCurve(a->tgt, &aio, &lo, &tmin, &tmax); if (c) curveText(c, was, n); }
+    curveText(&a->cv, is, n);
+}
 static void chatActText(const ChatAct *a, wchar_t *o, int n)
 {
     if (a->kind == CA_GPU) {
@@ -223,6 +253,8 @@ static void chatApply(ChatMsg *m)
         if (!chatResolve(a, why, 120)) { logAdd(LG_WARN, L"Chat: not applied: %ls", why); continue; }   /* again: things may have changed since the preview */
         chatActText(a, t, 400);
         if (a->kind == CA_GPU) {
+            const GtView *gv = gtView();                 /* 1.1.26: what was applied before, to undo it */
+            m->gtPrev = gv->applied; m->gtPrevArmed = gv->ok && gv->armed; m->gtPrevSlot = gv->prof.slot;
             gtEditSync();
             g_gtEdit.slot = a->slot - 1;
             g_gtEdit.cur = g_gtEdit.slots[a->slot - 1];
@@ -232,6 +264,7 @@ static void chatApply(ChatMsg *m)
             int aio, lo, tmin, tmax;
             Curve *c = chatCurve(a->tgt, &aio, &lo, &tmin, &tmax);
             if (!c) continue;
+            m->before[i] = *c;                           /* 1.1.26: the curve it replaces */
             *c = a->cv;
             if (aio) aioTouched = 1; else fansTouched = 1;
         }
@@ -241,6 +274,55 @@ static void chatApply(ChatMsg *m)
     if (aioTouched) titanChanged();
     m->state = 1;
     redraw();
+}
+
+/* 1.1.26 undo: the newest applied change goes back to what it replaced (each curve, the GPU tuning); again and again
+ * goes further back. Only what Flux kept from its own Apply is restored, so it is the same safe values as before. */
+static int chatUndo(void)
+{
+    for (int i = g_chatN - 1; i >= 0; i--) {
+        ChatMsg *m = &g_chat[i];
+        if (m->who != CM_ACT || m->state != 1) continue;
+        int aioTouched = 0, fansTouched = 0;
+        for (int k = m->nact - 1; k >= 0; k--) {
+            ChatAct *a = &m->act[k];
+            if (a->kind == CA_GPU) {
+                gtEditSync();
+                if (m->gtPrevArmed) {
+                    g_gtEdit.slot = m->gtPrevSlot >= 0 && m->gtPrevSlot < GT_SLOTS ? m->gtPrevSlot : g_gtEdit.slot;
+                    g_gtEdit.cur = m->gtPrev;
+                    gtSetProfile(&g_gtEdit);
+                    gtApplyNow();
+                } else gtResetStock();                   /* it was at stock before */
+                continue;
+            }
+            int aio, lo, tmin, tmax;
+            Curve *c = chatCurve(a->tgt, &aio, &lo, &tmin, &tmax);
+            if (!c || m->before[k].n < 2) continue;
+            *c = m->before[k];
+            if (aio) aioTouched = 1; else fansTouched = 1;
+        }
+        if (fansTouched) { fanSetCfg(&g_fcfg); saveFanCfg(); }
+        if (aioTouched) titanChanged();
+        m->state = 3;
+        logAdd(LG_INFO, L"Chat: undone (%d change%ls back as they were)", m->nact, m->nact == 1 ? L"" : L"s");
+        return 1;
+    }
+    return 0;
+}
+static int chatIsUndo(const wchar_t *in)
+{
+    wchar_t s[64];
+    lstrcpynW(s, in, 64);
+    CharLowerW(s);
+    for (wchar_t *e = s + lstrlenW(s); e > s && (e[-1] == L' ' || e[-1] == L'.' || e[-1] == L'!'); ) *--e = 0;
+    static const wchar_t *const w[] = { L"undo", L"revert", L"go back", L"put it back",
+        L"\x03b1\x03bd\x03b1\x03af\x03c1\x03b5\x03c3\x03b7", L"\x03b1\x03bd\x03b1\x03b9\x03c1\x03b5\x03c3\x03b7",   /* αναίρεση, αναιρεση */
+        L"\x03b1\x03bd\x03b1\x03af\x03c1\x03b5\x03c3\x03b5", L"\x03b1\x03bd\x03b1\x03b9\x03c1\x03b5\x03c3\x03b5",   /* αναίρεσε */
+        L"\x03b3\x03cd\x03c1\x03bd\x03b1 \x03c0\x03af\x03c3\x03c9", L"\x03b3\x03c5\x03c1\x03bd\x03b1 \x03c0\x03b9\x03c3\x03c9",   /* γύρνα πίσω */
+        L"\x03c6\x03ad\x03c1\x03c4\x03bf \x03c0\x03af\x03c3\x03c9", L"\x03c6\x03b5\x03c1\x03c4\x03bf \x03c0\x03b9\x03c3\x03c9", NULL };  /* φέρτο πίσω */
+    for (int i = 0; w[i]; i++) if (!lstrcmpW(s, w[i])) return 1;
+    return 0;
 }
 
 /* ---------------------------------------------------------------- quick commands, here in C */
@@ -418,7 +500,7 @@ static wchar_t *chatBody(void)
     wbAdd(&sys, L"You are the assistant inside Flux, a Windows app that runs this PC's fans, AIO cooler pump and Radeon GPU tuning. "
                 L"Reply in the language the user writes in (Greek or English), short and plain. "
                 L"To change something, call a function; Flux shows the user a preview and they press Apply, so never claim a change is done. "
-                L"Only change what was asked. If the request is unclear (which fans? how much?), ask one short question instead of calling a function. "
+                L"The user can type \"undo\" to take back the last applied change; Flux handles that itself. Only change what was asked. If the request is unclear (which fans? how much?), ask one short question instead of calling a function. "
                 L"Targets: front = front/radiator fans, top = top exhaust fans, gpu = graphics card fans, pump = AIO pump. "
                 L"You cannot change voltages, undervolt, power limits or clocks; you may explain and suggest, and the user changes them on the GPU tab. "
                 L"Curves are temperature (C) -> speed (%); Flux clamps every value to safe limits and moves at most 15% per point at a time. "
@@ -436,7 +518,7 @@ static wchar_t *chatBody(void)
         if (m->who == CM_ACT) {
             lstrcpyW(act, L"(Proposed to the user: ");
             for (int k = 0; k < m->nact; k++) { wchar_t t[300]; chatActText(&m->act[k], t, 300); StringCchCatW(act, 600, t); StringCchCatW(act, 600, L"; "); }
-            StringCchCatW(act, 600, m->state == 1 ? L"they applied it)" : m->state == 2 ? L"they cancelled it)" : L"not answered yet)");
+            StringCchCatW(act, 600, m->state == 1 ? L"they applied it)" : m->state == 2 ? L"they cancelled it)" : m->state == 3 ? L"they applied it, then undid it)" : L"not answered yet)");
         }
         wbAdd(&w, first ? L"{\"role\":" : L",{\"role\":");
         first = 0;
@@ -612,6 +694,11 @@ static void chatSend(void)
     SetWindowTextW(g_chatEdit, L"");
     for (int i = 0; i < g_chatN; i++) if (g_chat[i].who == CM_ACT && !g_chat[i].state) g_chat[i].state = 2;   /* a new request: an older preview lapses */
     chatAdd(CM_USER, s);
+    if (chatIsUndo(s)) {                                 /* 1.1.26: undo, here in C */
+        if (!chatUndo()) chatAdd(CM_ERR, L"Nothing to undo.");
+        redraw();
+        return;
+    }
     ChatAct a;
     if (chatQuick(s, &a)) {                              /* quick command: no Gemini */
         wchar_t why[160];
@@ -652,20 +739,44 @@ static void paintChat(void)
     for (int i = g_chatN - 1; i >= 0 && y > top + 16; i--) {
         ChatMsg *m = &g_chat[i];
         if (m->who == CM_ACT) {
-            wchar_t t[CHAT_MAXACT][400];
-            float h = 44 + (m->state ? 0 : 40);
-            int lines[CHAT_MAXACT];
-            for (int k = 0; k < m->nact; k++) { chatActText(&m->act[k], t[k], 400); lines[k] = (int)(textW(t[k], 12, 0) / (inner - 40)) + 1; h += lines[k] * 18 + 4; }
+            /* 1.1.26: per change a title ("Top fans +2%") and two lines: Was / Is (or Will be before Apply) */
+            wchar_t ti[CHAT_MAXACT][160], was[CHAT_MAXACT][300], is[CHAT_MAXACT][300];
+            int lw[CHAT_MAXACT], li[CHAT_MAXACT];
+            float lab = 64, h = 40 + (m->state == 0 || m->state == 1 ? 40 : 0);
+            for (int k = 0; k < m->nact; k++) {
+                const ChatAct *a = &m->act[k];
+                if (a->kind == CA_GPU) swprintf(ti[k], 160, L"GPU profile %d", a->slot);
+                else swprintf(ti[k], 160, a->kind == CA_SHIFT ? L"%ls %+d%%" : L"%ls, new curve", kChatTgt[a->tgt], a->delta);
+                chatWasIs(m, k, was[k], is[k], 300);
+                lw[k] = (int)(textW(was[k], 12, 0) / (inner - 40 - lab)) + 1;
+                li[k] = (int)(textW(is[k], 12, 0) / (inner - 40 - lab)) + 1;
+                h += 22 + (lw[k] + li[k]) * 18 + 8;
+            }
             if (y - h < top + 12) break;
             y -= h;
             fillRR(tx + 16, y, inner, h - 8, 10, T.track);
-            text(m->state == 1 ? L"Applied" : m->state == 2 ? L"Cancelled" : L"Flux will change:", tx + 30, y + 8, inner - 28, 20, 12, 1,
-                 m->state == 1 ? C_GREEN : m->state == 2 ? T.faint : T.text, 0);
-            float ly = y + 32;
-            for (int k = 0; k < m->nact; k++) { textWrap(t[k], tx + 30, ly, inner - 40, lines[k] * 18 + 2, 12, m->state == 2 ? T.faint : T.sub); ly += lines[k] * 18 + 4; }
-            if (!m->state && i == g_chatN - 1) {   /* only the newest preview can be applied */
-                button(H_CHATAPPLY, tx + 30, ly + 4, 92, 30, L"Apply");
-                button(H_CHATCANCEL, tx + 130, ly + 4, 92, 30, L"Cancel");
+            text(m->state == 1 ? L"Applied" : m->state == 2 ? L"Cancelled" : m->state == 3 ? L"Undone" : L"Flux will change:", tx + 30, y + 8, inner - 28, 20, 12, 1,
+                 m->state == 1 ? C_GREEN : m->state == 0 ? T.text : T.faint, 0);
+            float ly = y + 34;
+            int dim = m->state == 2 || m->state == 3;
+            for (int k = 0; k < m->nact; k++) {
+                text(ti[k], tx + 30, ly, inner - 40, 20, 12, 1, dim ? T.faint : T.text, 0);
+                ly += 22;
+                text(L"Was:", tx + 30, ly, lab, 18, 12, 0, T.faint, 0);
+                textWrap(was[k], tx + 30 + lab, ly, inner - 40 - lab, lw[k] * 18 + 2, 12, T.faint);
+                ly += lw[k] * 18;
+                text(m->state == 0 || m->state == 2 ? L"Will be:" : m->state == 3 ? L"Had set:" : L"Is:", tx + 30, ly, lab, 18, 12, m->state == 1, m->state == 1 ? C_GREEN : T.faint, 0);
+                textWrap(is[k], tx + 30 + lab, ly, inner - 40 - lab, li[k] * 18 + 2, 12, dim ? T.faint : T.text);
+                ly += li[k] * 18 + 8;
+            }
+            if (m->state == 0 && i == g_chatN - 1) {    /* only the newest preview can be applied */
+                button(H_CHATAPPLY, tx + 30, ly + 2, 92, 30, L"Apply");
+                button(H_CHATCANCEL, tx + 130, ly + 2, 92, 30, L"Cancel");
+            } else if (m->state == 1) {                  /* 1.1.26: any applied change can be undone from its card */
+                int newest = 1;
+                for (int k = i + 1; k < g_chatN; k++) if (g_chat[k].who == CM_ACT && g_chat[k].state == 1) newest = 0;
+                if (newest) button(H_CHATUNDO, tx + 30, ly + 2, 92, 30, L"Undo");
+                else text(L"Type \"undo\" to go back step by step", tx + 30, ly + 2, inner - 40, 30, 11, 0, T.faint, 0);
             }
             continue;
         }
@@ -684,7 +795,7 @@ static void paintChat(void)
     }
     if (!g_chatN) {
         textWrap(L"Try: \"top fans +2\", \"\x03bc\x03c0\x03c1\x03bf\x03c3\x03c4\x03ac -3\", \"profile 2\", or ask \"why did my drive get hot yesterday?\". "
-                 L"Every change is shown first and waits for Apply.", tx + 24, top + 20, tw - 48, 60, 12, T.faint);
+                 L"Every change is shown first (was / will be) and waits for Apply; \"undo\" takes the last one back.", tx + 24, top + 20, tw - 48, 60, 12, T.faint);
     }
     /* the input */
     fillRR(tx, iy, tw - 104, 42, 10, T.track);
@@ -786,6 +897,7 @@ static void chatClick(int h, int val)
     switch (h) {
     case H_CHATSEND: chatSend(); break;
     case H_CHATAPPLY: if (g_chatN && g_chat[g_chatN - 1].who == CM_ACT && !g_chat[g_chatN - 1].state) chatApply(&g_chat[g_chatN - 1]); break;
+    case H_CHATUNDO: if (!chatUndo()) chatAdd(CM_ERR, L"Nothing to undo."); redraw(); break;   /* 1.1.26 */
     case H_CHATCANCEL: if (g_chatN && g_chat[g_chatN - 1].who == CM_ACT && !g_chat[g_chatN - 1].state) { g_chat[g_chatN - 1].state = 2; redraw(); } break;
     case H_CHATKEY: g_chatKeyOpen = !g_chatKeyOpen; redraw(); if (g_chatKeyOpen && g_chatKeyEdit) SetFocus(g_chatKeyEdit); break;
     case H_CHATKEYSAVE: chatKeySave(); break;

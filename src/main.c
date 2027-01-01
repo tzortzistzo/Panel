@@ -85,7 +85,7 @@ enum { H_NONE, H_TAB, H_EXITINFO, H_PUMPMODE, H_THEME, H_TARGET, H_FX, H_FX2, H_
        H_SENSOR, H_VIEW, H_CURVE, H_POINT, H_GRAPH, H_ADDPT, H_DELPT, H_AUTOSTART, H_QUITICUE, H_CPUINFO, H_TCSAVE, H_TCCHECK, H_TCINFO, H_FCOPY,
        H_FMASTER, H_FEN, H_FCURVE, H_FSENSOR, H_FSTEP, H_FSLIDER, H_FAUTO, H_FRPM, H_FGQUIET, H_SENSORDD, H_PUMPDD, H_FADV, H_RGBON, H_GOCURVES, H_RADROW, H_VERINST, H_THEMESEG, H_SIZESEG,
        H_GTSTEP, H_GTSLIDER, H_GTAPPLY, H_GTRESET, H_GTCUR, H_GTSTART, H_GTCOPY, H_GTSLOT, H_GTSAVE, H_GTCLEAR, H_OSDON, H_OSDITEM, H_GTAUTO, H_RTSSSTART, H_GTLOCK, H_STATUS, H_LOGS, H_CVEDIT, H_CVREVERT, H_CVDONE, H_UPDATE, H_UPDCHECK, H_UPDLOCK, H_UPDVERS, H_LEDCAL, H_LEDCORR, H_REC, H_TESTCOPY, H_SIMBOX, H_SIMAPPLY, H_SIMRESET, H_LOGFULL, H_LOGFILT, H_FCHECK, H_FSOUND, H_FTEST, H_FACCEPT, H_HDR, H_AIOGONE, H_REPORT, H_LOGCLEAR,
-       H_CHATSEND, H_CHATAPPLY, H_CHATCANCEL, H_CHATKEY, H_CHATKEYSAVE, H_CHATCLEAR };
+       H_CHATSEND, H_CHATAPPLY, H_CHATCANCEL, H_CHATKEY, H_CHATKEYSAVE, H_CHATCLEAR, H_CHATUNDO };
 
 #define WM_X_STATUS (WM_APP + 1)
 #define WM_X_EDIT   (WM_APP + 2)
@@ -1635,7 +1635,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             redraw();
             break;
         case H_LOGFULL: logShow(); break;
-        case H_CHATSEND: case H_CHATAPPLY: case H_CHATCANCEL: case H_CHATKEY: case H_CHATKEYSAVE: case H_CHATCLEAR: chatClick(h, val); break;   /* 1.1.24 */
+        case H_CHATSEND: case H_CHATAPPLY: case H_CHATCANCEL: case H_CHATKEY: case H_CHATKEYSAVE: case H_CHATCLEAR: case H_CHATUNDO: chatClick(h, val); break;   /* 1.1.24 */
         case H_LOGCLEAR:                                 /* 1.1.13: a problem that is dealt with (a dead USB drive taken out) can go */
             if (MessageBoxW(hwnd, L"Clear the log, and count the Windows log's problems only from now on?\n\nThe warranty report keeps its history.",
                             L"Flux", MB_YESNO | MB_ICONQUESTION) == IDYES) logClearAll();

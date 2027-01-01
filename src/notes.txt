@@ -716,3 +716,7 @@ v1.1.25 (2.9.181 inside)
   - Quick commands: keywords count only as whole words ("top" is not in "hotspot", "up" not in "cpu"); questions (?, Greek ;), "why/what/γιατί", and sentences about temperatures go to Gemini instead.
   - The model name from the registry is always terminated; the saved key is checked for length.
   - Whether a key is saved is remembered instead of asking Windows on every repaint; only answered requests count toward today's use.
+
+v1.1.26 (2.9.182 inside)
+- Chat: undo. Type "undo" (or "αναίρεση", "αναίρεσε", "γύρνα πίσω", "φέρτο πίσω"), or press Undo on the last applied change, and it goes back exactly as it was; again takes the one before back, step by step. A GPU profile goes back to the tuning that was applied before (or to stock if none was). Done by Flux itself, no Gemini.
+- Chat: every change shows "Was:" (the curve before) and "Will be:" before Apply, "Is:" after it, so the old curve is always there to see.
