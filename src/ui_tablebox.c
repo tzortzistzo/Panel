@@ -126,6 +126,7 @@ static void redraw(void)
     g_dirtyOn = 0;
     if (g_hwnd) {
         syncTable();
+        chatSync();                                  /* 1.1.24: the Chat tab's edit boxes */
         InvalidateRect(g_hwnd, NULL, FALSE);
     }
 }

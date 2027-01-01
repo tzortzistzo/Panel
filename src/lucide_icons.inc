@@ -103,4 +103,8 @@ static const float kIcoTests[] = {
 static const float kIcoLogs[] = {   /* Lucide "list" */
     0, 3, 6, 1, 3.01, 6, 0, 3, 12, 1, 3.01, 12, 0, 3, 18, 1, 3.01, 18, 0, 8, 6, 1, 21, 6, 0, 8, 12, 1, 21, 12, 0, 8, 18, 1, 21, 18, 9
 };
-static const float *const kNavIco[8] = { kIcoAIO, kIcoVolts, kIcoGPU, kIcoFans, kIcoOverlay, kIcoSettings, kIcoTests, kIcoLogs };
+static const float kIcoChat[] = {   /* Lucide "message-square" (the corner arcs as cubic Beziers) */
+    0, 21, 15, 2, 21, 16.1046, 20.1046, 17, 19, 17, 1, 7, 17, 1, 3, 21, 1, 3, 5, 2, 3, 3.8954, 3.8954, 3, 5, 3, 1, 19, 3,
+    2, 20.1046, 3, 21, 3.8954, 21, 5, 3, 9
+};
+static const float *const kNavIco[9] = { kIcoAIO, kIcoVolts, kIcoGPU, kIcoFans, kIcoOverlay, kIcoSettings, kIcoTests, kIcoLogs, kIcoChat };

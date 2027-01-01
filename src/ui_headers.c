@@ -13,10 +13,10 @@ static void paintLineHeader(void)
     drawWordmark(x, y + 4, wmW, wmH);
     x += wmW + 34;
     static const wchar_t *names[5] = { L"AIO", L"Volts", L"GPU", L"Fans & Temps", L"Overlay" };
-    static const int extra[3] = { 6, 7, 5 };
-    static const wchar_t *enames[3] = { L"Tests", L"Logs", L"Settings" };
+    static const int extra[4] = { 6, 7, 8, 5 };
+    static const wchar_t *enames[4] = { L"Tests", L"Logs", L"Chat", L"Settings" };
     tabFix();
-    for (int k = 0; k < 8; k++) {
+    for (int k = 0; k < 9; k++) {
         int i = k < 5 ? k : extra[k - 5];
         if (k < 5 && !tabShown(i)) continue;
         const wchar_t *nm = k < 5 ? names[i] : enames[k - 5];
@@ -75,8 +75,8 @@ static void paintGridHeader(void)
     drawWordmark(x, y + 6, wmW, wmH);
     x += wmW + 40;
     static const wchar_t *names[5] = { L"AIO", L"VOLTS", L"GPU", L"FANS & TEMPS", L"OVERLAY" };
-    static const int extra[3] = { 6, 7, 5 };
-    static const wchar_t *enames[3] = { L"Tests", L"Logs", L"Settings" };
+    static const int extra[4] = { 6, 7, 8, 5 };
+    static const wchar_t *enames[4] = { L"Tests", L"Logs", L"Chat", L"Settings" };
     tabFix();
     float gap = WIN_W < 1100 ? 16 : 28;
     for (int k = 0; k < 5; k++) {
@@ -99,7 +99,7 @@ static void paintGridHeader(void)
     circle(rx + 4, y + 16, 4, st == ST_WARN ? C_AMBER : C_ACCENT());
     text(st == ST_OK ? L"All good" : st == ST_WARN ? msg : L"Checking\x2026", rx + 14, y, sw - 10, 32, 13, 0, st == ST_WARN ? C_AMBER : T.text, 0);
     if (st == ST_WARN && g_stTab >= 0) zone(H_STATUS, rx, y, sw, 32, 0, g_stTab);
-    for (int k = 2; k >= 0; k--) {
+    for (int k = 3; k >= 0; k--) {
         int i = extra[k];
         const wchar_t *nm = enames[k];
         int on = g_tab == i, hot = g_hot == H_TAB && g_hotSeg == i;
@@ -234,9 +234,9 @@ static void paintCardsRail(void)
     }
     float sy = iy + shown * 40 + 16;
     text(L"SYSTEM", x + 22, sy, w - 36, 16, 10, 1, T.faint, 0);
-    static const int extra[3] = { 6, 7, 5 };
-    static const wchar_t *enames[3] = { L"Tests", L"Logs", L"Settings" };
-    for (int k = 0; k < 3; k++) {
+    static const int extra[4] = { 6, 7, 8, 5 };
+    static const wchar_t *enames[4] = { L"Tests", L"Logs", L"Chat", L"Settings" };
+    for (int k = 0; k < 4; k++) {
         int i = extra[k];
         float ry = sy + 22 + k * 40;
         int on = g_tab == i, hot = g_hot == H_TAB && g_hotSeg == i;
@@ -268,6 +268,8 @@ static void paintAll(void)
         paintLighting();
         if (devShown()) paintDevices();
         paintPump();
+    } else if (g_tab == 8) {
+        paintChat();                                     /* 1.1.24 */
     } else if (g_tab == 1) {
         paintTune();
     } else if (g_tab == 3) {

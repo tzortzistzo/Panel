@@ -700,3 +700,11 @@ v1.1.23 (2.9.179 inside)
   - Changing theme no longer leaks fonts: the old ones are deleted once nothing uses them.
   - Warranty report: a very long line in history.txt is cut instead of writing garbage into the report.
   - Updates: the version list is copied under a lock, and Panel.old is never deleted while an update is being installed.
+
+v1.1.24 (2.9.180 inside)
+- New Chat tab. Type what you want changed, in Greek or English:
+  - Quick commands are read by Flux itself, offline and at once: "top fans +2", "front -3", "μπροστά +2", "αντλία +5", "profile 2".
+  - Anything else (questions like "why did my drive get hot?", or "make the fans quieter but keep the GPU cool") goes to Google Gemini with your own free key. Gemini can only pick from three actions: move a curve up or down, set a curve's points, apply a saved GPU profile. It cannot touch voltages or anything else.
+  - Every change is shown first (each point: old -> new) and waits for Apply or Cancel. Flux clamps everything before the preview: front fans never under 20%, pump never under 50%, GPU fans never under the card's minimum, at most 15% per move, nothing over 100%.
+  - On the right: today's Gemini requests and tokens, and when the free quota resets (midnight Pacific time, shown in your local time). If the limit is reached, quick commands still work.
+  - The key is kept encrypted for your Windows user (DPAPI) and sent in a header, never in the web address. Each request runs in the background with timeouts, so the window never freezes.

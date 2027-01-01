@@ -84,7 +84,8 @@ static int g_winW = 880 + 176, g_colW = COLW_BASE;
 enum { H_NONE, H_TAB, H_EXITINFO, H_PUMPMODE, H_THEME, H_TARGET, H_FX, H_FX2, H_FX3, H_FX4, H_GROUP, H_SLOT, H_SWATCH, H_PALETTE, H_BRIGHT, H_SPEED, H_SYNC, H_PROFILE, H_COPY,
        H_SENSOR, H_VIEW, H_CURVE, H_POINT, H_GRAPH, H_ADDPT, H_DELPT, H_AUTOSTART, H_QUITICUE, H_CPUINFO, H_TCSAVE, H_TCCHECK, H_TCINFO, H_FCOPY,
        H_FMASTER, H_FEN, H_FCURVE, H_FSENSOR, H_FSTEP, H_FSLIDER, H_FAUTO, H_FRPM, H_FGQUIET, H_SENSORDD, H_PUMPDD, H_FADV, H_RGBON, H_GOCURVES, H_RADROW, H_VERINST, H_THEMESEG, H_SIZESEG,
-       H_GTSTEP, H_GTSLIDER, H_GTAPPLY, H_GTRESET, H_GTCUR, H_GTSTART, H_GTCOPY, H_GTSLOT, H_GTSAVE, H_GTCLEAR, H_OSDON, H_OSDITEM, H_GTAUTO, H_RTSSSTART, H_GTLOCK, H_STATUS, H_LOGS, H_CVEDIT, H_CVREVERT, H_CVDONE, H_UPDATE, H_UPDCHECK, H_UPDLOCK, H_UPDVERS, H_LEDCAL, H_LEDCORR, H_REC, H_TESTCOPY, H_SIMBOX, H_SIMAPPLY, H_SIMRESET, H_LOGFULL, H_LOGFILT, H_FCHECK, H_FSOUND, H_FTEST, H_FACCEPT, H_HDR, H_AIOGONE, H_REPORT, H_LOGCLEAR };
+       H_GTSTEP, H_GTSLIDER, H_GTAPPLY, H_GTRESET, H_GTCUR, H_GTSTART, H_GTCOPY, H_GTSLOT, H_GTSAVE, H_GTCLEAR, H_OSDON, H_OSDITEM, H_GTAUTO, H_RTSSSTART, H_GTLOCK, H_STATUS, H_LOGS, H_CVEDIT, H_CVREVERT, H_CVDONE, H_UPDATE, H_UPDCHECK, H_UPDLOCK, H_UPDVERS, H_LEDCAL, H_LEDCORR, H_REC, H_TESTCOPY, H_SIMBOX, H_SIMAPPLY, H_SIMRESET, H_LOGFULL, H_LOGFILT, H_FCHECK, H_FSOUND, H_FTEST, H_FACCEPT, H_HDR, H_AIOGONE, H_REPORT, H_LOGCLEAR,
+       H_CHATSEND, H_CHATAPPLY, H_CHATCANCEL, H_CHATKEY, H_CHATKEYSAVE, H_CHATCLEAR };
 
 #define WM_X_STATUS (WM_APP + 1)
 #define WM_X_EDIT   (WM_APP + 2)
@@ -140,6 +141,9 @@ static int g_cpuFansUi;                        /* fans on the board's CPU_FAN (t
 static int g_fcurve;
 static int g_freshInstall;                       /* 2.9.140: first start on this PC */
 static int aioSel(void);                           /* curve shown in the Fans tab editor: FT_CHASSIS or FT_GPU */
+static void paintChat(void);                       /* the Chat tab (chat.c, 1.1.24) */
+static void chatSync(void);
+static void chatClick(int h, int val);
 static DWORD g_tcSavedAt;                      /* Tune Checker: "Saved" shown on the button */
 static int g_tcSignIn;                         /* started at sign-in: show the window if the tuning changed */
 static LkStatus g_st;
@@ -295,7 +299,7 @@ static void paintHeader(void)
     wchar_t sub[160], v[24];
     if (!T.cards) fillRR(LCOL, HY, WIN_W - LCOL - RMARG, HH, 14, T.group);
     /* the page's name; the navigation is on the left now */
-    static const wchar_t *titles[8] = { L"AIO", L"Volts", L"Fans & Temps", L"GPU", L"Game Overlay", L"Settings", L"Tests", L"Logs" };   /* by g_tab */
+    static const wchar_t *titles[9] = { L"AIO", L"Volts", L"Fans & Temps", L"GPU", L"Game Overlay", L"Settings", L"Tests", L"Logs", L"Chat" };   /* by g_tab */
     float after = LCOL + 20;
     text(titles[g_tab], after, HY + 12, 300, 30, 20, 1, T.text, 0);
 
@@ -318,6 +322,8 @@ static void paintHeader(void)
         lstrcpyW(sub, L"Record everything while you play, then compare two runs");
     } else if (g_tab == 7) {
         lstrcpyW(sub, L"What Flux watches, what it saw, and why it thinks so");
+    } else if (g_tab == 8) {
+        lstrcpyW(sub, L"Quick commands here, everything else through your Gemini key \x00B7 every change waits for Apply");
     } else if (g_tab == 4) {
         const OsdView *ov = osdView();
         lstrcpyW(sub, !ov->ok ? L"Reading\x2026" : !ov->rtssProc ? L"RTSS is not running" : ov->rtss == RT_OK ? L"Showing in games through RTSS" :
@@ -595,7 +601,7 @@ static void navMark(float x, float ry, float w)
     if (T.ocean) fillRR(x + w - 26, ry + 15.5f, 5, 5, 2.5f, ARGBC(0x6FD3B0));
     else fillRR(x + 8, ry + 9, 3, 18, 1.5f, C_ACCENT());
 }
-static void navIcon(int i, float cx, float cy, ARGB c) { if (i >= 0 && i < 8) lucide(kNavIco[i], cx, cy, 19, c); }
+static void navIcon(int i, float cx, float cy, ARGB c) { if (i >= 0 && i < 9) lucide(kNavIco[i], cx, cy, 19, c); }
 
 static int recOn(void);
 /* 2.9.140: Flux runs on any PC. A tab for hardware that isn't there is hidden: the AIO tab without a supported hub,
@@ -674,6 +680,14 @@ static void paintSidebar(void)
             text(L"\x25CF", x + w - 34, ry, 16, 36, 11, 1, g_hotAlert && ph ? alpha(C_AMBER, 0x70) : C_AMBER, 1);
         }
         zone(H_TAB, x + 8, ry, w - 16, 36, 0, 7);
+        ry += 42;                                        /* Chat (1.1.24) */
+        on = g_tab == 8; hot = g_hot == H_TAB && g_hotSeg == 8;
+        if (on) { fillRR(x + 8, ry, w - 16, 36, T.ocean ? 18 : 9, T.track); navMark(x, ry, w); }
+        else if (hot) fillRR(x + 8, ry, w - 16, 36, T.ocean ? 18 : 9, T.hover);
+        c = on || hot ? T.text : T.sub;
+        navIcon(8, x + 32, ry + 18, on ? C_ACCENT() : c);
+        text(L"Chat", x + 50, ry, w - 58, 36, 13, on, c, 0);
+        zone(H_TAB, x + 8, ry, w - 16, 36, 0, 8);
     }
     {                                                    /* Settings, at the bottom */
         float ry = g_winH - 18 - 14 - 36;
@@ -1198,6 +1212,8 @@ static void relayout(void)
 
 #include "tray_menu.c"                                   /* step 4: moved out, unchanged */
 
+#include "chat.c"                                        /* the Chat tab (1.1.24) */
+
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     if (g_wmTaskbarCreated && msg == g_wmTaskbarCreated) { g_trayOk = 0; trayEnsure(hwnd); return 0; }   /* Explorer (re)started */
@@ -1619,6 +1635,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             redraw();
             break;
         case H_LOGFULL: logShow(); break;
+        case H_CHATSEND: case H_CHATAPPLY: case H_CHATCANCEL: case H_CHATKEY: case H_CHATKEYSAVE: case H_CHATCLEAR: chatClick(h, val); break;   /* 1.1.24 */
         case H_LOGCLEAR:                                 /* 1.1.13: a problem that is dealt with (a dead USB drive taken out) can go */
             if (MessageBoxW(hwnd, L"Clear the log, and count the Windows log's problems only from now on?\n\nThe warranty report keeps its history.",
                             L"Flux", MB_YESNO | MB_ICONQUESTION) == IDYES) logClearAll();
@@ -2028,6 +2045,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         trayMenu(hwnd);
         return 0;
     }
+    case WM_X_CHAT: chatMsg(wp, lp); return 0;       /* 1.1.24 */
     case WM_COMMAND:
         return 0;
     case WM_TIMER:
