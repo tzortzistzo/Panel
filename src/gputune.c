@@ -232,6 +232,9 @@ static DWORD WINAPI gtWorker(LPVOID unused)
 
     for (;;) {
         ULONGLONG now = GetTickCount64();
+        /* 1.1.29: a session that has run 5 minutes is not a crash loop, whether or not it wrote anything (a start that found
+         * the card already right never wrote, so the count never went back to 0 and three ordinary restarts tripped it) */
+        if (crashStarts && now - start > 300000) { crashStarts = 0; regDwSet(L"CrashStarts", 0); }
         /* ADLX keeps its session's values: a fresh session shows changes made by Adrenalin or Afterburner. Opening one
          * takes a while under tunegpu.c's lock (the Fans loop does not wait for it: it keeps its last reading). Every
          * minute while the GPU tab is on screen (not while RTSS reports a game); every 2 minutes otherwise, but only when RTSS reports no 3D application

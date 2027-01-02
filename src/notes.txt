@@ -726,3 +726,7 @@ v1.1.27 (2.9.183 inside)
 
 v1.1.28 (2.9.184 inside)
 - Chat: the new Gemini keys from AI Studio ("AQ.Ab8R...", with a dot) are accepted. Only letters, digits, dots, - and _ are allowed, so nothing can break the request header.
+
+v1.1.29 (2.9.185 inside)
+- GPU tuning: the "3 starts in a row after a crash" stop no longer trips on ordinary restarts (a start that found the card already set never cleared the count). A session that runs 5 minutes now clears it.
+- That stop no longer adds an extra "driver crash" to the count for the tuning (the crashes were counted when they happened).

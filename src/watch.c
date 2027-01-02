@@ -990,7 +990,8 @@ static void statusTick(void)
                                              L"paused: changed from outside 3 times in a minute", L"apply failed (Copy diagnostics on the GPU tab)", L"no Radeon with manual tuning",
                                              L"not taken by the card (a value past what the driver allows): not applied again" };
         int s = gv->state;
-        if (s == GT_CRASH && gv->resets) {              /* 1.1.22: the 3rd reset: already counted above */
+        if (s == GT_CRASH && (gv->resets || gv->crashStarts >= 3)) {   /* 1.1.22: the 3rd reset: already counted above. 1.1.29: nor the */
+                                                         /* start-up loop guard: those crashes were counted when they happened */
         } else if (s == GT_CRASH) {                      /* 2.9.129: counted for the tuning that was in force */
             if (GetTickCount64() > 90000) { if (!regGet(L"TlCounted", 0)) { tlCrash(); regSet(L"TlCounted", 1); } }   /* seen live, once */
             else if (regGet(L"TlCounted", 0)) regSet(L"TlCounted", 0);              /* at start: counted when it happened */
