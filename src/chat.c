@@ -320,7 +320,8 @@ static int chatIsUndo(const wchar_t *in)
         L"\x03b1\x03bd\x03b1\x03af\x03c1\x03b5\x03c3\x03b7", L"\x03b1\x03bd\x03b1\x03b9\x03c1\x03b5\x03c3\x03b7",   /* αναίρεση, αναιρεση */
         L"\x03b1\x03bd\x03b1\x03af\x03c1\x03b5\x03c3\x03b5", L"\x03b1\x03bd\x03b1\x03b9\x03c1\x03b5\x03c3\x03b5",   /* αναίρεσε */
         L"\x03b3\x03cd\x03c1\x03bd\x03b1 \x03c0\x03af\x03c3\x03c9", L"\x03b3\x03c5\x03c1\x03bd\x03b1 \x03c0\x03b9\x03c3\x03c9",   /* γύρνα πίσω */
-        L"\x03c6\x03ad\x03c1\x03c4\x03bf \x03c0\x03af\x03c3\x03c9", L"\x03c6\x03b5\x03c1\x03c4\x03bf \x03c0\x03b9\x03c3\x03c9", NULL };  /* φέρτο πίσω */
+        L"\x03c6\x03ad\x03c1\x03c4\x03bf \x03c0\x03af\x03c3\x03c9", L"\x03c6\x03b5\x03c1\x03c4\x03bf \x03c0\x03b9\x03c3\x03c9",   /* φέρτο πίσω */
+        L"\x03ac\x03ba\x03c5\x03c1\x03bf", L"\x03b1\x03ba\x03c5\x03c1\x03bf", NULL };                                                                  /* 1.1.27: άκυρο, ακυρο */
     for (int i = 0; w[i]; i++) if (!lstrcmpW(s, w[i])) return 1;
     return 0;
 }
@@ -692,10 +693,12 @@ static void chatSend(void)
     wchar_t *s = in; while (*s == L' ') s++;
     if (!*s || g_chatBusy) return;
     SetWindowTextW(g_chatEdit, L"");
-    for (int i = 0; i < g_chatN; i++) if (g_chat[i].who == CM_ACT && !g_chat[i].state) g_chat[i].state = 2;   /* a new request: an older preview lapses */
+    int undo = chatIsUndo(s), pending = 0;
+    for (int i = 0; i < g_chatN; i++) if (g_chat[i].who == CM_ACT && !g_chat[i].state) { g_chat[i].state = 2; pending = 1; }   /* a new request: an older preview lapses */
     chatAdd(CM_USER, s);
-    if (chatIsUndo(s)) {                                 /* 1.1.26: undo, here in C */
-        if (!chatUndo()) chatAdd(CM_ERR, L"Nothing to undo.");
+    if (undo) {                                          /* 1.1.26: undo, here in C. 1.1.27: with a preview still waiting, */
+        if (pending) chatAdd(CM_FLUX, L"Cancelled: nothing was changed.");   /* undo / άκυρο just cancels it */
+        else if (!chatUndo()) chatAdd(CM_ERR, L"Nothing to undo.");
         redraw();
         return;
     }

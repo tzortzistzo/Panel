@@ -720,3 +720,6 @@ v1.1.25 (2.9.181 inside)
 v1.1.26 (2.9.182 inside)
 - Chat: undo. Type "undo" (or "αναίρεση", "αναίρεσε", "γύρνα πίσω", "φέρτο πίσω"), or press Undo on the last applied change, and it goes back exactly as it was; again takes the one before back, step by step. A GPU profile goes back to the tuning that was applied before (or to stock if none was). Done by Flux itself, no Gemini.
 - Chat: every change shows "Was:" (the curve before) and "Will be:" before Apply, "Is:" after it, so the old curve is always there to see.
+
+v1.1.27 (2.9.183 inside)
+- Chat: "άκυρο" / "ακυρο" works as undo too. If a change is still waiting for Apply, undo (or άκυρο) just cancels it, and nothing that was applied before is touched.
