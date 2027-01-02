@@ -661,7 +661,8 @@ static void chatResult(ChatRes *r)                        /* on the UI thread */
         chatAdd(CM_ERR, L"Today's free Gemini limit is used up. Quick commands (like \"top fans +2\") still work.");
     } else if (r->err[0] && !r->nact && !r->text) {
         wchar_t m[320];
-        if (r->http == 400 || r->http == 401 || r->http == 403) swprintf(m, 320, L"Gemini refused the request (%d): %ls. Check the key.", r->http, r->err);
+        if (r->http == 401 && wcsstr(r->err, L"ACCESS_TOKEN_TYPE")) swprintf(m, 320, L"Gemini didn't accept the key (401): %ls. New \"AQ.\" keys can take a few minutes to start working; if it stays, make a new key in AI Studio.", r->err);
+        else if (r->http == 400 || r->http == 401 || r->http == 403) swprintf(m, 320, L"Gemini refused the request (%d): %ls. Check the key.", r->http, r->err);
         else if (r->http) swprintf(m, 320, L"Gemini: %ls (%d)", r->err, r->http);
         else lstrcpynW(m, r->err, 320);
         chatAdd(CM_ERR, m);
@@ -886,10 +887,10 @@ static void chatKeySave(void)
     GetWindowTextW(g_chatKeyEdit, k, 256);
     wchar_t *s = k; while (*s == L' ') s++;
     for (wchar_t *e = s + lstrlenW(s); e > s && (e[-1] == L' ' || e[-1] == L'\r' || e[-1] == L'\n'); ) *--e = 0;
-    int ok = 1;
-    for (wchar_t *c = s; *c; c++) if (!iswalnum(*c) && *c != L'-' && *c != L'_') ok = 0;   /* Google keys: letters, digits, - and _ */
+    int ok = lstrlenW(s) >= 20;                          /* 1.1.28: the new AI Studio keys ("AQ.Ab8R...") have a dot; older ones are "AIza..." */
+    for (wchar_t *c = s; *c; c++) if (!(*c < 0x80 && (iswalnum(*c) || *c == L'-' || *c == L'_' || *c == L'.'))) ok = 0;   /* nothing that could break the header */
     if (*s && ok) { chatKeySet(s); logAdd(LG_INFO, L"Chat: Gemini key saved (kept encrypted for this Windows user)"); g_chatKeyOpen = 0; }
-    else if (*s) chatAdd(CM_ERR, L"That doesn't look like a Gemini key (letters, digits, - and _ only).");
+    else if (*s) chatAdd(CM_ERR, L"That doesn't look like a Gemini key (letters, digits, dots, - and _; at least 20).");
     SecureZeroMemory(k, sizeof k);
     SetWindowTextW(g_chatKeyEdit, L"");
     redraw();

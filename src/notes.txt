@@ -723,3 +723,6 @@ v1.1.26 (2.9.182 inside)
 
 v1.1.27 (2.9.183 inside)
 - Chat: "άκυρο" / "ακυρο" works as undo too. If a change is still waiting for Apply, undo (or άκυρο) just cancels it, and nothing that was applied before is touched.
+
+v1.1.28 (2.9.184 inside)
+- Chat: the new Gemini keys from AI Studio ("AQ.Ab8R...", with a dot) are accepted. Only letters, digits, dots, - and _ are allowed, so nothing can break the request header.
